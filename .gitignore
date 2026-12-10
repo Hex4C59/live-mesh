@@ -1,15 +1,15 @@
-# RTCPilot vendor build output (sources live under third_party/RTCPilot)
-third_party/RTCPilot/build/
-third_party/RTCPilot/artifacts/
-third_party/RTCPilot/.xmake/
-
 # Local build / IDE artifacts
 build/
-.xmake/
 cmake-build-*/
 out/
 dist/
 node_modules/
+
+# vcpkg manifest install output
+/vcpkg_installed/
+
+# Windows sandbox permission-recovery reports
+/.acl-recovery/
 
 # Local agent tooling
 /.agents/
@@ -25,5 +25,5 @@ node_modules/
 *.log
 *.tmp
 
-# Local test evidence output (summaries & commands recorded in tasks.md)
+# Local test evidence output
 /test-results/
