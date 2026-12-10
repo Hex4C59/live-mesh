@@ -44,7 +44,34 @@
 - **构建工具**：CMake >= 3.20、Ninja 或 MinGW Makefiles（CMake Tools 中选择 GCC 工具链）。
 - [vcpkg](https://github.com/microsoft/vcpkg)（Windows 下使用 `x64-mingw-dynamic` 等 MinGW triplet，配置 `VCPKG_ROOT` 环境变量）。
 
-> 构建与运行命令将在 Phase 1 最小闭环代码落地后补充。当前仓库实时目录结构请查阅根目录 [`AGENTS.md`](./AGENTS.md)。
+### 安装构建工具（MSYS2）
+
+`cmake` 与 `ninja` 装到 MSYS2 的 `mingw64` 仓库，与 `g++` 同源：
+
+```bash
+pacman -Sy
+pacman -S --needed mingw-w64-x86_64-cmake mingw-w64-x86_64-ninja
+```
+
+验证：`cmake --version`（>= 3.20）、`ninja --version`。两者应位于 `D:\Dev\Toolchains\MSYS2\mingw64\bin\`。
+
+### 构建与测试
+
+```powershell
+# 配置（vcpkg 依赖在 configure 阶段自动安装）
+cmake -B build -G Ninja `
+  -DCMAKE_MAKE_PROGRAM=D:/Dev/Toolchains/MSYS2/mingw64/bin/ninja.exe `
+  -DCMAKE_CXX_COMPILER=D:/Dev/Toolchains/MSYS2/mingw64/bin/g++.exe `
+  -DCMAKE_BUILD_TYPE=Debug
+
+# 构建
+cmake --build build
+
+# 单元测试
+ctest --test-dir build --output-on-failure
+```
+
+`CMAKE_TOOLCHAIN_FILE` 与 `VCPKG_TARGET_TRIPLET` 在 [`CMakeLists.txt`](./CMakeLists.txt) 中从 `VCPKG_ROOT` 自动推导，无需手动传参。当前仓库实时目录结构请查阅根目录 [`AGENTS.md`](./AGENTS.md)。
 
 ---
 
