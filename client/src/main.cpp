@@ -1,6 +1,6 @@
 #include <iostream>
 
 int main() {
-    std::cout << "meeting client started.\n";
+    std::cout << "LiveMesh client started.\n";
     return 0;
 }

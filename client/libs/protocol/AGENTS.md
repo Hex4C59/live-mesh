@@ -1,14 +1,14 @@
-# AGENTS.md (`libs/protocol/`)
+# AGENTS.md (`client/libs/protocol/`)
 
-`cm_protocol` 静态库：客户端与服务端共享的协议层契约，当前包含 RTP 头部解析与序列化。
+`cm_protocol` 静态库为客户端与单元测试提供 RTP 头部解析与序列化。不作为跨项目链接依赖。
 
 ## 目录与文件说明
 
 | 名称 | 类型 | 作用说明 |
 | :--- | :--- | :--- |
 | `CMakeLists.txt` | 文件 | 定义 `cm_protocol` 目标、公开 include 路径与 C++20 要求 |
-| `include/cm/protocol/rtp.hpp` | 文件 | `RtpHeader` / `RtpHeaderExtension` / `RtpStatus`、`parse_rtp_header`、`serialize_rtp_header` |
-| `src/rtp.cpp` | 文件 | RTP 头解析与序列化的实现，含大端读写辅助函数 |
+| `include/` | 目录 | RTP 公开头文件，详见其内部 AGENTS.md |
+| `src/` | 目录 | RTP 实现与私有辅助函数，详见其内部 AGENTS.md |
 
 ## 模块约束
 
@@ -17,4 +17,4 @@
 - **零内部依赖**：`cm_protocol` 不得链接 `cm_room`、`src/` 下任何目标或第三方媒体库。
 - **载荷不拷贝**：`RtpHeader` 只描述头部字段，不含 RTP 载荷；载荷由调用方用 `std::span` 切片处理。
 - **字节序**：RTP 多字节字段一律按网络字节序（大端）读写，不得直接 `reinterpret_cast` 到结构体。
-- **测试**：改动必须同步更新 `tests/rtp_test.cpp`，并确保解析与序列化的往返一致性。
+- **测试** 改动必须同步更新 `client/tests/rtp_test.cpp`，并确保解析与序列化的往返一致性。

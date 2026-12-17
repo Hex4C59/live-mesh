@@ -1,0 +1,18 @@
+# AGENTS.md (`docs/`)
+
+本目录记录 LiveMesh 的开发制度、版本范围、技术方案、验收步骤和学习笔记。
+
+## 目录与文件说明
+
+| 名称 | 类型 | 作用说明 |
+| :--- | :--- | :--- |
+| `AGENTS.md` | 文件 | 文档索引与维护约定 |
+| [`baseline.md`](baseline.md) | 文件 | 工程迁移后的构建基线、复核步骤、已知警告及历史测试范围 |
+| [`development.md`](development.md) | 文件 | OpenSpec 规格管理、TDD 开发制度、本地交付与验收归档 |
+| [`cpp-notes.md`](cpp-notes.md) | 文件 | 按项目实例整理 C++ 语法、常见误解和复习题 |
+| [`protobuf-notes.md`](protobuf-notes.md) | 文件 | 用进房消息讲解 Protobuf、C++ 与 Go 编解码、字段兼容和复习题 |
+
+## 模块约束
+
+- 区分待讨论的建议和开发者已确认的规格。需求、验收场景或关键设计变化时，同步更新相应记录。
+- 根据[开发制度](development.md)分别记录技术验证与人工验收。Agent 可依据实测证据记录 `Verified`，仅在开发者明确验收后记录 `Accepted`。注明实际范围和未验证项，模拟结果与真实联调分开记录。

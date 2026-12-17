@@ -11,7 +11,7 @@ if(NOT DEFINED VCPKG_TARGET_TRIPLET)
     set(VCPKG_TARGET_TRIPLET "x64-mingw-dynamic" CACHE STRING "vcpkg triplet")
 endif()
 
-project(caption_meet LANGUAGES CXX)
+project(live_mesh_client LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -37,15 +37,10 @@ find_package(GTest CONFIG REQUIRED)
 # 共享库（必须定义在 cm_apply_warnings 之后，子目录会调用它）
 add_subdirectory(libs)
 
-# 服务端程序
-add_executable(sfu_server src/sfu/main.cpp)
-target_link_libraries(sfu_server PRIVATE cm_protocol)
-cm_apply_warnings(sfu_server)
-
 # 客户端程序
-add_executable(meeting_client src/client/main.cpp)
-target_link_libraries(meeting_client PRIVATE cm_protocol)
-cm_apply_warnings(meeting_client)
+add_executable(live_mesh_client src/main.cpp)
+target_link_libraries(live_mesh_client PRIVATE cm_protocol)
+cm_apply_warnings(live_mesh_client)
 
 # 单元测试程序
 add_executable(unit_tests

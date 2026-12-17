@@ -1,0 +1,4 @@
+# Keep gofmt output stable on Windows with core.autocrlf enabled.
+*.go text eol=lf
+go.mod text eol=lf
+go.sum text eol=lf

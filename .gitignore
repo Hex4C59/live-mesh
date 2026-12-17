@@ -6,7 +6,11 @@ dist/
 node_modules/
 
 # vcpkg manifest install output
-/vcpkg_installed/
+/client/vcpkg_installed/
+
+# Go command output when building without -o
+/livemesh
+/livemesh.exe
 
 # Windows sandbox permission-recovery reports
 /.acl-recovery/
