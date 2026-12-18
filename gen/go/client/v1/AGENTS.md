@@ -1,0 +1,13 @@
+# AGENTS.md (`gen/go/client/v1/`)
+
+protoc-gen-go 生成的 clientv1 包。
+
+## 目录与文件说明
+
+| 名称 | 类型 | 作用说明 |
+| :--- | :--- | :--- |
+| `signaling.pb.go` | 文件 | v1 信封、载荷和描述符 |
+
+## 模块约束
+
+- 禁止手改生成文件。修改 proto 源定义后按根目录 README 复生成并核对差异。

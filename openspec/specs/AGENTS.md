@@ -8,7 +8,9 @@
 | :--- | :--- | :--- |
 | `AGENTS.md` | 文件 | 目录索引与维护约定 |
 | `.gitkeep` | 文件 | OpenSpec 初始化生成的目录占位文件 |
+| [`signaling/`](signaling/AGENTS.md) | 目录 | 已验收的 Go 与 Windows C++ 离线互通规格，详见其内部 AGENTS.md |
+| [`websocket-session/`](websocket-session/AGENTS.md) | 目录 | 已验收的本机 WebSocket 会话、身份独占与心跳规格，详见其内部 AGENTS.md |
 
 ## 模块约束
 
-- 行为变更先在 `../changes/` 中描述增量。仅在验收后同步，核对原有场景和兼容性要求是否保留。
+- 行为变更先在 `../changes/` 中描述增量。仅在验收后同步，按已确认的增删改核对场景和兼容范围，移除已废止的要求。

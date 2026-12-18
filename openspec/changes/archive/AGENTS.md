@@ -8,6 +8,8 @@
 | :--- | :--- | :--- |
 | `AGENTS.md` | 文件 | 目录索引与维护约定 |
 | `.gitkeep` | 文件 | OpenSpec 初始化生成的目录占位文件 |
+| [`2026-12-19-add-signaling-protobuf/`](2026-12-19-add-signaling-protobuf/AGENTS.md) | 目录 | M0 已验收的进房信令离线互通、验证记录和规格增量，详见其内部 AGENTS.md |
+| [`2026-12-19-add-websocket-session/`](2026-12-19-add-websocket-session/AGENTS.md) | 目录 | M1.1 已验收的本机会话、设计与验证记录，详见其内部 AGENTS.md |
 
 ## 模块约束
 

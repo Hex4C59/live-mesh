@@ -1,4 +1,4 @@
-# AGENTS.md (`client/libs/protocol/include/cm/protocol/`)
+# AGENTS.md (`client/libs/protocol/include/livemesh/protocol/`)
 
 本目录定义端侧 RTP 包头结构与编解码接口。
 

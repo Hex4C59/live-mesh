@@ -1,15 +1,15 @@
 #include <gtest/gtest.h>
 
-#include "cm/protocol/rtp.hpp"
+#include "livemesh/protocol/rtp.hpp"
 
 #include <cstdint>
 #include <vector>
 
-using cm::protocol::RtpHeader;
-using cm::protocol::RtpHeaderExtension;
-using cm::protocol::RtpStatus;
-using cm::protocol::parse_rtp_header;
-using cm::protocol::serialize_rtp_header;
+using livemesh::protocol::RtpHeader;
+using livemesh::protocol::RtpHeaderExtension;
+using livemesh::protocol::RtpStatus;
+using livemesh::protocol::parse_rtp_header;
+using livemesh::protocol::serialize_rtp_header;
 
 namespace {
 

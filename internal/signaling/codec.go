@@ -1,0 +1,69 @@
+package signaling
+
+import (
+	"errors"
+
+	clientv1 "github.com/Hex4C59/live-mesh/gen/go/client/v1"
+	"google.golang.org/protobuf/proto"
+)
+
+var (
+	ErrMalformedMessage   = errors.New("MALFORMED_MESSAGE")
+	ErrUnsupportedVersion = errors.New("UNSUPPORTED_VERSION")
+	ErrInvalidEnvelope    = errors.New("INVALID_ENVELOPE")
+	ErrUnexpectedPayload  = errors.New("UNEXPECTED_PAYLOAD")
+)
+
+func parse(data []byte) (*clientv1.Envelope, error) {
+	var request clientv1.Envelope
+	if err := proto.Unmarshal(data, &request); err != nil {
+		return nil, ErrMalformedMessage
+	}
+	if request.Version != 1 {
+		return nil, ErrUnsupportedVersion
+	}
+	if request.RequestId == "" {
+		return nil, ErrInvalidEnvelope
+	}
+	return &request, nil
+}
+
+// DecodeRequest validates the wire format. Authentication belongs to the gateway.
+func DecodeRequest(data []byte) (*clientv1.Envelope, error) {
+	request, err := parse(data)
+	if err != nil {
+		return nil, err
+	}
+	switch request.Payload.(type) {
+	case *clientv1.Envelope_Connect:
+		if request.SessionId != "" || request.RoomId != 0 {
+			return nil, ErrInvalidEnvelope
+		}
+	case *clientv1.Envelope_Ping:
+		if request.RoomId != 0 {
+			return nil, ErrInvalidEnvelope
+		}
+	case *clientv1.Envelope_JoinRoom:
+		if request.RoomId == 0 {
+			return nil, ErrInvalidEnvelope
+		}
+	default:
+		return nil, ErrUnexpectedPayload
+	}
+	return request, nil
+}
+
+// DecodeJoinRoom checks room IDs before payload direction for offline signaling.
+func DecodeJoinRoom(data []byte) (*clientv1.Envelope, error) {
+	request, err := parse(data)
+	if err != nil {
+		return nil, err
+	}
+	if request.RoomId == 0 {
+		return nil, ErrInvalidEnvelope
+	}
+	if request.GetJoinRoom() == nil {
+		return nil, ErrUnexpectedPayload
+	}
+	return request, nil
+}

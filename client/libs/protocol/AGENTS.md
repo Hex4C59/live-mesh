@@ -1,20 +1,20 @@
 # AGENTS.md (`client/libs/protocol/`)
 
-`cm_protocol` 静态库为客户端与单元测试提供 RTP 头部解析与序列化。不作为跨项目链接依赖。
+`livemesh_protocol` 静态库为客户端与单元测试提供 RTP 头部解析与序列化。不作为跨项目链接依赖。
 
 ## 目录与文件说明
 
 | 名称 | 类型 | 作用说明 |
 | :--- | :--- | :--- |
-| `CMakeLists.txt` | 文件 | 定义 `cm_protocol` 目标、公开 include 路径与 C++20 要求 |
+| `CMakeLists.txt` | 文件 | 定义 `livemesh_protocol` 目标、公开 include 路径与 C++20 要求 |
 | `include/` | 目录 | RTP 公开头文件，详见其内部 AGENTS.md |
 | `src/` | 目录 | RTP 实现与私有辅助函数，详见其内部 AGENTS.md |
 
 ## 模块约束
 
-- **命名空间**：一律使用 `cm::protocol`，与头文件路径 `cm/protocol/` 对齐。
+- **命名空间**：一律使用 `livemesh::protocol`，与头文件路径 `livemesh/protocol/` 对齐。
 - **不持有的东西**：本层只处理协议格式，不涉及 socket、线程、内存池或业务状态。保持纯函数与纯数据结构，便于单元测试。
-- **零内部依赖**：`cm_protocol` 不得链接 `cm_room`、`src/` 下任何目标或第三方媒体库。
+- **零内部依赖** `livemesh_protocol` 不得链接房间业务库、`src/` 下任何目标或第三方媒体库。
 - **载荷不拷贝**：`RtpHeader` 只描述头部字段，不含 RTP 载荷；载荷由调用方用 `std::span` 切片处理。
 - **字节序**：RTP 多字节字段一律按网络字节序（大端）读写，不得直接 `reinterpret_cast` 到结构体。
 - **测试** 改动必须同步更新 `client/tests/rtp_test.cpp`，并确保解析与序列化的往返一致性。

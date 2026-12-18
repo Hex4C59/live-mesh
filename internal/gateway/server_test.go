@@ -1,0 +1,424 @@
+package gateway
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	pb "github.com/Hex4C59/live-mesh/gen/go/client/v1"
+	"github.com/coder/websocket"
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
+)
+
+func TestListenAC15(t *testing.T) {
+	for _, bad := range []string{"0.0.0.0:0", "localhost:0", "[::]:0", ":80", "192.0.2.1:1"} {
+		if l, err := Listen(bad); err == nil {
+			l.Close()
+			t.Fatalf("accepted %s", bad)
+		}
+	}
+	l, err := Listen("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if other, err := Listen(l.Addr().String()); err == nil {
+		other.Close()
+		t.Error("duplicate bind")
+	}
+}
+
+func serve(t *testing.T) (*Server, string) {
+	t.Helper()
+	g, err := New("alpha", "bravo", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(g)
+	t.Cleanup(ts.Close)
+	return g, "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws"
+}
+
+func dial(t *testing.T, url string) *websocket.Conn {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	c, _, err := websocket.Dial(ctx, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.CloseNow() })
+	return c
+}
+
+func login(token string) *pb.Envelope {
+	return &pb.Envelope{Version: 1, RequestId: "login", Payload: &pb.Envelope_Connect{Connect: &pb.Connect{Credential: token}}}
+}
+func exchange(t *testing.T, c *websocket.Conn, env *pb.Envelope) *pb.Envelope {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	data, err := proto.Marshal(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Write(ctx, websocket.MessageBinary, data); err != nil {
+		t.Fatal(err)
+	}
+	kind, data, err := c.Read(ctx)
+	if err != nil || kind != websocket.MessageBinary {
+		t.Fatalf("expected binary reply: %v", err)
+	}
+	var got pb.Envelope
+	if err := proto.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Version != 1 || got.RequestId != env.RequestId || got.RoomId != 0 {
+		t.Fatalf("invalid association: %v", &got)
+	}
+	return &got
+}
+
+func TestConnectAC01(t *testing.T) {
+	_, url := serve(t)
+	c := dial(t, url)
+	got := exchange(t, c, login("alpha"))
+	if got.GetConnected().GetHeartbeatIntervalMs() != 5000 || got.SessionId == "" {
+		t.Fatal("session not registered")
+	}
+}
+
+func TestNativeOnly(t *testing.T) {
+	_, url := serve(t)
+	c, res, err := websocket.Dial(t.Context(), url, &websocket.DialOptions{HTTPHeader: http.Header{"Origin": {"http://localhost"}}})
+	if err == nil {
+		c.CloseNow()
+		t.Fatal("accepted browser")
+	}
+	if res == nil || res.StatusCode != 403 {
+		t.Fatalf("expected forbidden: %v", err)
+	}
+}
+
+func ping(id string) *pb.Envelope {
+	return &pb.Envelope{Version: 1, RequestId: "ping1", SessionId: id, Payload: &pb.Envelope_Ping{Ping: &pb.Ping{}}}
+}
+func requireClosed(t *testing.T, c *websocket.Conn) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if _, _, err := c.Read(ctx); err == nil || ctx.Err() != nil {
+		t.Fatal("expected connection to close")
+	}
+}
+func reject(t *testing.T, c *websocket.Conn, req *pb.Envelope, code string) {
+	t.Helper()
+	got := exchange(t, c, req)
+	if got.GetError().GetCode() != code || got.SessionId != "" {
+		t.Fatalf("expected %s, got %v", code, got)
+	}
+	requireClosed(t, c)
+}
+func TestRejectedAC02AC03(t *testing.T) {
+	_, url := serve(t)
+	for _, key := range []string{"", "bogus"} {
+		reject(t, dial(t, url), login(key), "AUTH_FAILED")
+	}
+	reject(t, dial(t, url), ping(""), "UNAUTHENTICATED")
+	reject(t, dial(t, url), &pb.Envelope{Version: 1, RequestId: "join", RoomId: 1, Payload: &pb.Envelope_JoinRoom{JoinRoom: &pb.JoinRoom{Nickname: "alpha"}}}, "UNAUTHENTICATED")
+	for _, keys := range [][2]string{{"a", ""}, {"", "b"}, {"a", "a"}} {
+		if _, err := New(keys[0], keys[1], slog.Default()); err == nil {
+			t.Error("unsafe configuration")
+		}
+	}
+}
+func TestExclusiveAC05(t *testing.T) {
+	s, url := serve(t)
+	a, b := dial(t, url), dial(t, url)
+	first := exchange(t, a, login("alpha")).SessionId
+	second := exchange(t, b, login("bravo")).SessionId
+	if first == "" || second == "" || first == second {
+		t.Fatal("missing distinct sessions")
+	}
+	reject(t, dial(t, url), login("alpha"), "SESSION_IN_USE")
+	checkPong(t, a, first)
+	checkPong(t, b, second)
+	checkActive(t, s, 2)
+}
+func TestRepeatedConnectAC07(t *testing.T) {
+	_, url := serve(t)
+	c := dial(t, url)
+	sid := exchange(t, c, login("alpha")).SessionId
+	for _, token := range []string{"alpha", "bravo"} {
+		if got := exchange(t, c, login(token)); got.GetError().GetCode() != "ALREADY_CONNECTED" {
+			t.Fatal(got)
+		}
+	}
+	if got := exchange(t, dial(t, url), login("bravo")); got.SessionId == "" {
+		t.Fatal("identity changed")
+	}
+	checkPong(t, c, sid)
+}
+
+func TestConcurrentLoginAC06(t *testing.T) {
+	s, url := serve(t)
+	a, b := dial(t, url), dial(t, url)
+	ready := make(chan struct{})
+	type result struct {
+		c     *websocket.Conn
+		reply *pb.Envelope
+		err   error
+	}
+	results := make(chan result, 2)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	for _, c := range []*websocket.Conn{a, b} {
+		go func() {
+			<-ready
+			data, err := proto.Marshal(login("alpha"))
+			var env pb.Envelope
+			if err == nil {
+				err = c.Write(ctx, websocket.MessageBinary, data)
+			}
+			if err == nil {
+				_, data, err = c.Read(ctx)
+			}
+			if err == nil {
+				err = proto.Unmarshal(data, &env)
+			}
+			results <- result{c, &env, err}
+		}()
+	}
+	close(ready)
+	won, lost := 0, 0
+	for range 2 {
+		r := <-results
+		if r.err != nil {
+			t.Fatal(r.err)
+		}
+		if r.reply.GetConnected() != nil && r.reply.SessionId != "" {
+			checkPong(t, r.c, r.reply.SessionId)
+			won++
+		} else if r.reply.GetError().GetCode() == "SESSION_IN_USE" {
+			lost++
+			requireClosed(t, r.c)
+		}
+	}
+	if won != 1 || lost != 1 {
+		t.Fatalf("success %d rejected %d", won, lost)
+	}
+	checkActive(t, s, 1)
+}
+func TestHeartbeatAC08AC09(t *testing.T) {
+	_, url := serve(t)
+	b := dial(t, url)
+	sid := exchange(t, b, login("bravo")).SessionId
+	for _, bad := range []string{"", sid} {
+		a := dial(t, url)
+		exchange(t, a, login("alpha"))
+		reject(t, a, ping(bad), "INVALID_SESSION")
+		pong := exchange(t, b, ping(sid))
+		if pong.GetPong() == nil || pong.SessionId != sid {
+			t.Fatal("heartbeat lost")
+		}
+	}
+}
+func TestReconnectAC12(t *testing.T) {
+	for _, abrupt := range []bool{false, true} {
+		s, url := serve(t)
+		c := dial(t, url)
+		id := exchange(t, c, login("alpha")).SessionId
+		s.mu.Lock()
+		old := s.active["A"]
+		s.mu.Unlock()
+		if abrupt {
+			c.CloseNow()
+		} else {
+			c.Close(websocket.StatusNormalClosure, "")
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			if time.Now().After(deadline) {
+				t.Fatal("session remained after close")
+			}
+			d := dial(t, url)
+			rep := exchange(t, d, login("alpha"))
+			if rep.GetError().GetCode() == "SESSION_IN_USE" {
+				requireClosed(t, d)
+				continue
+			}
+			if rep.SessionId == "" || rep.SessionId == id {
+				t.Fatal("old session not replaced")
+			}
+			s.release(old)
+			checkPong(t, d, rep.SessionId)
+			checkActive(t, s, 1)
+			break
+		}
+	}
+}
+
+func checkPong(t *testing.T, c *websocket.Conn, sid string) {
+	t.Helper()
+	reply := exchange(t, c, ping(sid))
+	if sid == "" || reply.GetPong() == nil || reply.SessionId != sid {
+		t.Fatal("lost existing session")
+	}
+}
+
+func checkActive(t *testing.T, s *Server, want int) {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.active) != want {
+		t.Errorf("got %d active sessions, want %d", len(s.active), want)
+	}
+}
+
+func TestStopAC15(t *testing.T) {
+	var log bytes.Buffer
+	s, _ := New("alpha", "bravo", slog.New(slog.NewTextHandler(&log, nil)))
+	l, err := Listen("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	url := "ws://" + l.Addr().String() + "/ws"
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- s.Serve(ctx, l) }()
+	a, b := dial(t, url), dial(t, url)
+	checkPong(t, a, exchange(t, a, login("alpha")).SessionId)
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("shutdown timed out")
+	}
+	s.mu.Lock()
+	stopped := s.stopping && s.connections == 0 && len(s.active) == 0
+	s.mu.Unlock()
+	if !stopped {
+		t.Fatal("returned without draining connections")
+	}
+	requireClosed(t, a)
+	requireClosed(t, b)
+	if c, _, err := websocket.Dial(t.Context(), url, nil); err == nil {
+		c.CloseNow()
+		t.Fatal("accepted after shutdown")
+	}
+	if !strings.Contains(log.String(), "result=STOPPED connections=0 sessions=0") {
+		t.Fatal("missing final counters")
+	}
+}
+
+func TestLimitsAC13AC14(t *testing.T) {
+	for name, want := range map[string]string{
+		"text": "UNSUPPORTED_DATA", "bad": "MALFORMED_MESSAGE", "large": "MESSAGE_TOO_LARGE", "limit": "CONNECTED",
+		"version": "UNSUPPORTED_VERSION", "request": "INVALID_ENVELOPE", "room": "INVALID_ENVELOPE", "session": "INVALID_ENVELOPE",
+		"direction": "UNEXPECTED_PAYLOAD", "missing": "UNEXPECTED_PAYLOAD",
+	} {
+		t.Run(name, func(t *testing.T) {
+			var logs bytes.Buffer
+			s, _ := New("alpha", "bravo", slog.New(slog.NewTextHandler(&logs, nil)))
+			ts := httptest.NewServer(s)
+			defer ts.Close()
+			url := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws"
+			b := dial(t, url)
+			sid := exchange(t, b, login("bravo")).SessionId
+			a := dial(t, url)
+			req := login("alpha")
+			switch name {
+			case "version":
+				req.Version = 2
+				req.RequestId = ""
+			case "request":
+				req.RequestId = ""
+			case "room":
+				req.RoomId = 7
+			case "session":
+				req.SessionId = "early"
+			case "direction":
+				req.Payload = &pb.Envelope_Pong{Pong: &pb.Pong{}}
+			case "missing":
+				req.Payload = nil
+			}
+			data, err := proto.Marshal(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			kind := websocket.MessageBinary
+			switch name {
+			case "text":
+				kind = websocket.MessageText
+				data = []byte("hi")
+			case "bad":
+				data = []byte{0xff}
+			case "limit", "large":
+				size := 65536
+				if name == "large" {
+					size++
+				}
+				data = protowire.AppendBytes(protowire.AppendTag(data, 100, protowire.BytesType), make([]byte, size-len(data)-5))
+				if len(data) != size {
+					t.Fatal("fixture size")
+				}
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			w, err := a.Writer(ctx, kind)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, chunk := range [][]byte{data[:1], data[1:]} {
+				if _, err := w.Write(chunk); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := w.Close(); err != nil && name != "large" {
+				t.Fatal(err)
+			}
+			if name == "limit" {
+				var reply pb.Envelope
+				_, data, err := a.Read(ctx)
+				if err != nil || proto.Unmarshal(data, &reply) != nil || reply.GetConnected() == nil {
+					t.Fatalf("limit not accepted: %v", err)
+				}
+				checkPong(t, a, reply.SessionId)
+				a.CloseNow()
+			} else {
+				requireClosed(t, a)
+			}
+			checkPong(t, b, sid)
+			b.CloseNow()
+			s.workers.Wait()
+			checkActive(t, s, 0)
+			var hits, logins int
+			for line := range strings.Lines(logs.String()) {
+				if strings.Contains(line, "connection=2 ") && strings.Contains(line, "result="+want+" ") {
+					hits++
+				}
+				if strings.Contains(line, "result=CONNECTED ") {
+					logins++
+				}
+			}
+			expectedLogins := 1
+			if name == "limit" {
+				expectedLogins++
+			}
+			if hits != 1 || logins != expectedLogins {
+				t.Fatalf("want %s on second connection, got %s", want, logs.String())
+			}
+		})
+	}
+}

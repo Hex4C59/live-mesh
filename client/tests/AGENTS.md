@@ -7,7 +7,10 @@
 | 名称 | 类型 | 作用说明 |
 | :--- | :--- | :--- |
 | `test_main.cpp` | 文件 | 构建骨架冒烟测试，验证 GTest 链接与用例发现链路可用 |
-| `rtp_test.cpp` | 文件 | `cm_protocol` 的 RTP 头解析与序列化测试，含往返一致性与截断路径 |
+| `rtp_test.cpp` | 文件 | `livemesh_protocol` 的 RTP 头解析与序列化测试，含往返一致性与截断路径 |
+| `signaling_test.cpp` | 文件 | 业务信令的字段契约和单元测试 |
+| `session_test.cpp` | 文件 | 认证、心跳、响应关联和超时测试 |
+| `signaling_interop.cpp` | 文件 | Go 互通测试单独调用的二进制样例辅助程序，独立目标 `signaling_interop` |
 
 ## 模块约束
 
@@ -15,4 +18,4 @@
 - **测试先行**：涉及状态机、协议解析、媒体并发等可自动验证的行为，必须先写失败测试并确认红灯，再写实现。
 - **按模块拆分**：新增模块测试时使用独立文件名（如 `room_lifecycle_test.cpp`），不得把所有用例堆进 `test_main.cpp`。
 - **不得依赖具体机器**：测试中涉及时间、ID、网络的输入必须可注入（假时钟、确定性生成器），禁止依赖真实时钟或系统状态造成不稳定用例。
-- **新增测试文件时** 在 `client/CMakeLists.txt` 中加入 `unit_tests` 目标，并同步更新本文件。
+- **新增单元测试时** 在 `client/CMakeLists.txt` 中加入 `unit_tests` 目标，并同步更新本文件。

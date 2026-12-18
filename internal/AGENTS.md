@@ -1,0 +1,10 @@
+# AGENTS.md (`internal/`)
+
+Go 后台的内部实现。
+
+## 目录与文件说明
+
+| 名称 | 类型 | 作用说明 |
+| :--- | :--- | :--- |
+| `signaling/` | 目录 | 客户端业务信令解析与契约测试，详见其内部 AGENTS.md |
+| `gateway/` | 目录 | WebSocket 连接与会话，详见其内部 AGENTS.md |

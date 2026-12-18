@@ -1,0 +1,133 @@
+#include "livemesh/signaling/codec.hpp"
+
+#include <gtest/gtest.h>
+
+namespace {
+using livemesh::client::v1::Envelope;
+using livemesh::signaling::DecodeError;
+
+TEST(Signaling, PayloadContract) {
+    const auto* payload = Envelope::descriptor()->FindOneofByName("payload");
+    ASSERT_NE(payload, nullptr);
+    ASSERT_EQ(payload->field_count(), 7);
+    ASSERT_EQ(Envelope::descriptor()->field_count(), 11);
+    const auto* session = Envelope::descriptor()->FindFieldByName("session_id");
+    ASSERT_NE(session, nullptr);
+    EXPECT_EQ(session->number(), 3);
+    EXPECT_EQ(session->type(), google::protobuf::FieldDescriptor::TYPE_STRING);
+    int tag = 20;
+    for (const auto* name : {"connect", "connected", "ping", "pong", "error"}) {
+        const auto* field = Envelope::descriptor()->FindFieldByName(name);
+        ASSERT_NE(field, nullptr);
+        EXPECT_EQ(field->number(), tag++);
+        EXPECT_EQ(field->containing_oneof(), payload);
+        EXPECT_EQ(field->type(), google::protobuf::FieldDescriptor::TYPE_MESSAGE);
+    }
+    EXPECT_EQ(Envelope::kVersionFieldNumber, 1);
+    EXPECT_EQ(Envelope::kRequestIdFieldNumber, 2);
+    EXPECT_EQ(Envelope::kRoomIdFieldNumber, 4);
+    EXPECT_EQ(Envelope::kJoinRoomFieldNumber, 10);
+    EXPECT_EQ(Envelope::kJoinedFieldNumber, 11);
+}
+
+TEST(Signaling, SessionResponseAC01) {
+    Envelope reply;
+    reply.set_version(1);
+    reply.set_request_id("login");
+    reply.set_session_id("session");
+    reply.mutable_connected()->set_heartbeat_interval_ms(5000);
+    const auto result = livemesh::signaling::DecodeSession(reply.SerializeAsString());
+    const auto* got = std::get_if<Envelope>(&result);
+    ASSERT_NE(got, nullptr);
+    EXPECT_EQ(got->session_id(), "session");
+    EXPECT_EQ(got->request_id(), "login");
+    EXPECT_EQ(got->connected().heartbeat_interval_ms(), 5000u);
+}
+
+TEST(Signaling, EncodeJoinRoom) {
+    Envelope request;
+    ASSERT_TRUE(request.ParseFromString(livemesh::signaling::EncodeJoinRoom("join-0007", 9007199254740993ULL, "小林")));
+    EXPECT_EQ(request.version(), 1u);
+    EXPECT_EQ(request.request_id(), "join-0007");
+    EXPECT_EQ(request.room_id(), 9007199254740993ULL);
+    ASSERT_TRUE(request.has_join_room());
+    EXPECT_EQ(request.join_room().nickname(), "小林");
+}
+
+Envelope Response() {
+    Envelope env;
+    env.set_version(1);
+    env.set_request_id("join-0007");
+    env.set_room_id(9007199254740993ULL);
+    env.mutable_joined()->set_room_title("晚间直播");
+    return env;
+}
+
+TEST(Signaling, DecodeJoined) {
+    const auto result = livemesh::signaling::DecodeJoined(Response().SerializeAsString());
+    const auto* response = std::get_if<Envelope>(&result);
+    ASSERT_NE(response, nullptr);
+    EXPECT_EQ(response->version(), 1u);
+    EXPECT_EQ(response->request_id(), "join-0007");
+    EXPECT_EQ(response->room_id(), 9007199254740993ULL);
+    ASSERT_TRUE(response->has_joined());
+    EXPECT_EQ(response->joined().room_title(), "晚间直播");
+}
+
+void ExpectRejected(const std::string& bytes, DecodeError want) {
+    auto result = livemesh::signaling::DecodeJoined(bytes);
+    auto* error = std::get_if<DecodeError>(&result);
+    ASSERT_NE(error, nullptr);
+    EXPECT_EQ(*error, want);
+}
+
+TEST(Signaling, RejectUnsupportedVersion) {
+    auto env = Response();
+    env.set_version(2);
+    ExpectRejected(env.SerializeAsString(), DecodeError::UnsupportedVersion);
+    env.clear_version();
+    ExpectRejected(env.SerializeAsString(), DecodeError::UnsupportedVersion);
+    ExpectRejected(env.SerializeAsString() + std::string{"\x08\x00", 2}, DecodeError::UnsupportedVersion);
+}
+
+TEST(Signaling, TruncatedThenValid) {
+    const auto good = Response().SerializeAsString();
+    // A final Joined tag with a declared length of two but only one byte.
+    ExpectRejected(good + "\x5a\x02\x0a", DecodeError::MalformedMessage);
+    const auto next = livemesh::signaling::DecodeJoined(good);
+    ASSERT_TRUE(std::holds_alternative<Envelope>(next));
+    EXPECT_EQ(std::get<Envelope>(next).joined().room_title(), "晚间直播");
+}
+
+TEST(Signaling, RejectInvalidIds) {
+    auto env = Response();
+    env.clear_request_id();
+    ExpectRejected(env.SerializeAsString(), DecodeError::InvalidEnvelope);
+    env.set_version(2);
+    ExpectRejected(env.SerializeAsString(), DecodeError::UnsupportedVersion);
+    env = Response();
+    env.clear_room_id();
+    ExpectRejected(env.SerializeAsString(), DecodeError::InvalidEnvelope);
+}
+
+TEST(Signaling, RejectUnexpectedPayload) {
+    auto env = Response();
+    env.clear_payload();
+    ExpectRejected(env.SerializeAsString(), DecodeError::UnexpectedPayload);
+    ExpectRejected(env.SerializeAsString() + std::string{"\x62\x00", 2}, DecodeError::UnexpectedPayload);
+    env.mutable_join_room();
+    ExpectRejected(env.SerializeAsString(), DecodeError::UnexpectedPayload);
+    env.clear_room_id();
+    ExpectRejected(env.SerializeAsString(), DecodeError::InvalidEnvelope);
+}
+
+TEST(Signaling, EmptyTitleIsStillJoined) {
+    auto env = Response();
+    env.mutable_joined()->clear_room_title();
+    const auto result = livemesh::signaling::DecodeJoined(env.SerializeAsString());
+    const auto* response = std::get_if<Envelope>(&result);
+    ASSERT_NE(response, nullptr);
+    ASSERT_TRUE(response->has_joined());
+    EXPECT_TRUE(response->joined().room_title().empty());
+}
+}  // namespace

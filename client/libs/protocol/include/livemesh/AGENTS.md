@@ -1,6 +1,6 @@
-# AGENTS.md (`client/libs/protocol/include/cm/`)
+# AGENTS.md (`client/libs/protocol/include/livemesh/`)
 
-本目录按 cm 命名空间组织公开头文件。
+本目录按 livemesh 命名空间组织公开头文件。
 
 ## 目录与文件说明
 

@@ -1,0 +1,46 @@
+syntax = "proto3";
+
+package livemesh.client.v1;
+
+option go_package = "github.com/Hex4C59/live-mesh/gen/go/client/v1;clientv1";
+
+// One complete binary message. Only room requests require room_id.
+message Envelope {
+  uint32 version = 1;
+  string request_id = 2;
+  string session_id = 3;
+  uint64 room_id = 4;
+
+  oneof payload {
+    JoinRoom join_room = 10;
+    Joined joined = 11;
+    Connect connect = 20;
+    Connected connected = 21;
+    Ping ping = 22;
+    Pong pong = 23;
+    Error error = 24;
+  }
+}
+
+message JoinRoom {
+  string nickname = 1;
+}
+
+message Joined {
+  string room_title = 1;
+}
+
+message Connect {
+  string credential = 1;
+}
+
+message Connected {
+  uint32 heartbeat_interval_ms = 1;
+}
+
+message Ping {}
+message Pong {}
+
+message Error {
+  string code = 1;
+}

@@ -1,8 +1,8 @@
-#include "cm/protocol/rtp.hpp"
+#include "livemesh/protocol/rtp.hpp"
 
 #include <algorithm>
 
-namespace cm::protocol {
+namespace livemesh::protocol {
 namespace {
 
 // RTP 所有多字节字段都是网络字节序（大端）。
@@ -146,4 +146,4 @@ std::vector<std::uint8_t> serialize_rtp_header(const RtpHeader& header) {
     return out;
 }
 
-}  // namespace cm::protocol
+}  // namespace livemesh::protocol

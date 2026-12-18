@@ -10,6 +10,9 @@ endif()
 if(NOT DEFINED VCPKG_TARGET_TRIPLET)
     set(VCPKG_TARGET_TRIPLET "x64-mingw-dynamic" CACHE STRING "vcpkg triplet")
 endif()
+if(NOT DEFINED VCPKG_HOST_TRIPLET AND VCPKG_TARGET_TRIPLET STREQUAL "x64-mingw-dynamic")
+    set(VCPKG_HOST_TRIPLET "x64-mingw-dynamic" CACHE STRING "Native MinGW tools including protoc")
+endif()
 
 project(live_mesh_client LANGUAGES CXX)
 
@@ -18,10 +21,10 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-option(CM_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" ON)
+option(LIVEMESH_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" ON)
 
-function(cm_apply_warnings target)
-    if(NOT CM_WARNINGS_AS_ERRORS)
+function(livemesh_apply_warnings target)
+    if(NOT LIVEMESH_WARNINGS_AS_ERRORS)
         return()
     endif()
     if(MSVC)
@@ -34,21 +37,27 @@ endfunction()
 enable_testing()
 find_package(GTest CONFIG REQUIRED)
 
-# 共享库（必须定义在 cm_apply_warnings 之后，子目录会调用它）
+# 共享库（必须定义在 livemesh_apply_warnings 之后，子目录会调用它）
 add_subdirectory(libs)
 
 # 客户端程序
 add_executable(live_mesh_client src/main.cpp)
-target_link_libraries(live_mesh_client PRIVATE cm_protocol)
-cm_apply_warnings(live_mesh_client)
+target_link_libraries(live_mesh_client PRIVATE livemesh_session)
+livemesh_apply_warnings(live_mesh_client)
 
 # 单元测试程序
 add_executable(unit_tests
     tests/test_main.cpp
     tests/rtp_test.cpp
+    tests/signaling_test.cpp
+    tests/session_test.cpp
 )
-target_link_libraries(unit_tests PRIVATE cm_protocol GTest::gtest_main)
-cm_apply_warnings(unit_tests)
+target_link_libraries(unit_tests PRIVATE livemesh_protocol livemesh_session GTest::gtest_main)
+livemesh_apply_warnings(unit_tests)
+
+add_executable(signaling_interop EXCLUDE_FROM_ALL tests/signaling_interop.cpp)
+target_link_libraries(signaling_interop PRIVATE livemesh_signaling)
+livemesh_apply_warnings(signaling_interop)
 
 include(GoogleTest)
 gtest_discover_tests(unit_tests)

@@ -7,7 +7,7 @@
 | 名称 | 类型 | 作用说明 |
 | :--- | :--- | :--- |
 | `AGENTS.md` | 文件 | 目录索引与维护约定 |
-| `archive/` | 目录 | 已验收的历史变更，详见其内部 AGENTS.md |
+| [`archive/`](archive/AGENTS.md) | 目录 | 已验收的历史变更，详见其内部 AGENTS.md |
 
 ## 模块约束
 

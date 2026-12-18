@@ -1,0 +1,100 @@
+package signaling
+
+import (
+	"testing"
+
+	clientv1 "github.com/Hex4C59/live-mesh/gen/go/client/v1"
+	"google.golang.org/protobuf/proto"
+)
+
+func marshal(t *testing.T, env *clientv1.Envelope) []byte {
+	t.Helper()
+	data, err := proto.Marshal(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func joinRequest() *clientv1.Envelope {
+	return &clientv1.Envelope{
+		Version: 1, RequestId: "join-0007", RoomId: 9007199254740993,
+		Payload: &clientv1.Envelope_JoinRoom{JoinRoom: &clientv1.JoinRoom{Nickname: "小林"}},
+	}
+}
+
+func TestDecodeJoinRoom(t *testing.T) {
+	want := joinRequest()
+	got, err := DecodeJoinRoom(marshal(t, want))
+	if err != nil || !proto.Equal(got, want) {
+		t.Fatalf("got %v, %v; want %v", got, err, want)
+	}
+}
+
+func expectRejected(t *testing.T, data []byte, want string) {
+	t.Helper()
+	got, err := DecodeJoinRoom(data)
+	if got != nil || err == nil || err.Error() != want {
+		t.Errorf("Go: got %v, %v; want no message and %s", got, err, want)
+	} else {
+		t.Logf("Go: %s", want)
+	}
+}
+
+func TestDecodeUnsupportedVersion(t *testing.T) {
+	req := joinRequest()
+	req.Version = 2
+	expectRejected(t, marshal(t, req), "UNSUPPORTED_VERSION")
+	req.Version = 0
+	expectRejected(t, marshal(t, req), "UNSUPPORTED_VERSION")
+	expectRejected(t, append(marshal(t, req), 0x08, 0), "UNSUPPORTED_VERSION")
+}
+
+func TestDecodeTruncatedThenValid(t *testing.T) {
+	want := joinRequest()
+	good := marshal(t, want)
+	expectRejected(t, append(good, 0x52, 2, 0x0a), "MALFORMED_MESSAGE")
+	got, err := DecodeJoinRoom(good)
+	if err != nil || !proto.Equal(got, want) {
+		t.Fatalf("after truncation: got %v, %v", got, err)
+	}
+}
+
+func TestDecodeInvalidIDs(t *testing.T) {
+	req := joinRequest()
+	req.RequestId = ""
+	expectRejected(t, marshal(t, req), "INVALID_ENVELOPE")
+	req.Version = 2
+	expectRejected(t, marshal(t, req), "UNSUPPORTED_VERSION")
+	req = joinRequest()
+	req.RoomId = 0
+	expectRejected(t, marshal(t, req), "INVALID_ENVELOPE")
+}
+
+func TestDecodeUnexpectedPayload(t *testing.T) {
+	req := joinRequest()
+	req.Payload = nil
+	expectRejected(t, marshal(t, req), "UNEXPECTED_PAYLOAD")
+	expectRejected(t, append(marshal(t, req), 0x62, 0), "UNEXPECTED_PAYLOAD")
+	req.Payload = &clientv1.Envelope_Joined{Joined: &clientv1.Joined{}}
+	expectRejected(t, marshal(t, req), "UNEXPECTED_PAYLOAD")
+	req.RoomId = 0
+	expectRejected(t, marshal(t, req), "INVALID_ENVELOPE")
+}
+
+func TestDecodeEmptyNickname(t *testing.T) {
+	req := joinRequest()
+	req.GetJoinRoom().Nickname = ""
+	got, err := DecodeJoinRoom(marshal(t, req))
+	if err != nil || !proto.Equal(got, req) {
+		t.Fatalf("got %v, %v; want %v", got, err, req)
+	}
+}
+
+func TestSessionRequestAC01(t *testing.T) {
+	req := &clientv1.Envelope{Version: 1, RequestId: "login", Payload: &clientv1.Envelope_Connect{Connect: &clientv1.Connect{Credential: "local"}}}
+	got, err := DecodeRequest(marshal(t, req))
+	if err != nil || !proto.Equal(got, req) {
+		t.Fatalf("roomless Connect rejected: %v", err)
+	}
+}

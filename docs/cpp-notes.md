@@ -62,9 +62,11 @@ const bool nobody = forward_targets(ready, sender).none();  // 用结果判断�
 
 **容易混淆的地方**　编译器会自行决定是否把函数体展开到调用位置。`inline` 不能保证省去函数调用，也不保证运行得更快。
 
-项目里还有另一种组织方式。[rtp.hpp](../client/libs/protocol/include/cm/protocol/rtp.hpp) 声明函数，[rtp.cpp](../client/libs/protocol/src/rtp.cpp) 提供一份定义。这样修改函数体时，通常只需重新编译对应的实现文件并重新链接。修改头文件中的函数体，则可能让多个包含它的文件重新编译。
+项目里还有另一种组织方式。[rtp.hpp](../client/libs/protocol/include/livemesh/protocol/rtp.hpp) 声明函数，[rtp.cpp](../client/libs/protocol/src/rtp.cpp) 提供一份定义。这样修改函数体时，通常只需重新编译对应的实现文件并重新链接。修改头文件中的函数体，则可能让多个包含它的文件重新编译。
 
 ## 名字从哪里来
+
+当前客户端用 `livemesh::protocol` 和 `livemesh::signaling` 组织两个库的接口，见[信令接口讲解](qa/signaling-codec.md#cm-和-signaling-各是什么意思)。下面的四席位练习沿用归档时的历史名称。
 
 ```cpp
 // forwarding.hpp

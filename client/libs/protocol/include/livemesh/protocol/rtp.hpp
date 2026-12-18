@@ -5,7 +5,7 @@
 #include <span>
 #include <vector>
 
-namespace cm::protocol {
+namespace livemesh::protocol {
 
 // RFC 3550 §5.1
 inline constexpr std::uint8_t kRtpVersion = 2;
@@ -57,4 +57,4 @@ struct RtpParseResult {
 // 序列化 RTP 头。扩展 payload 若不足 4 字节对齐，用 0 补齐。
 [[nodiscard]] std::vector<std::uint8_t> serialize_rtp_header(const RtpHeader& header);
 
-}  // namespace cm::protocol
+}  // namespace livemesh::protocol
