@@ -172,10 +172,8 @@ func TestProcessLifecycleAC05AC08AC12AC16(t *testing.T) {
 	t.Log(log)
 }
 
-func runPeer(t *testing.T, expect string, respond func(context.Context, *websocket.Conn, *pb.Envelope)) {
+func peerServer(t *testing.T, ctx context.Context, respond func(context.Context, *websocket.Conn, *pb.Envelope)) (string, <-chan struct{}) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 23*time.Second)
-	defer cancel()
 	done := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer close(done)
@@ -198,8 +196,16 @@ func runPeer(t *testing.T, expect string, respond func(context.Context, *websock
 		reply := &pb.Envelope{Version: 1, RequestId: req.RequestId, SessionId: "mock-secret", Payload: &pb.Envelope_Connected{Connected: &pb.Connected{HeartbeatIntervalMs: 5000}}}
 		respond(ctx, c, reply)
 	}))
-	defer server.Close()
-	cmd := exec.CommandContext(ctx, executable(t, "LIVEMESH_CLIENT"), "--endpoint", "ws"+strings.TrimPrefix(server.URL, "http")+"/ws", "--heartbeats", "1")
+	t.Cleanup(server.Close)
+	return "ws" + strings.TrimPrefix(server.URL, "http") + "/ws", done
+}
+
+func runPeer(t *testing.T, expect string, respond func(context.Context, *websocket.Conn, *pb.Envelope)) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 23*time.Second)
+	defer cancel()
+	url, done := peerServer(t, ctx, respond)
+	cmd := exec.CommandContext(ctx, executable(t, "LIVEMESH_CLIENT"), "--endpoint", url, "--heartbeats", "1")
 	cmd.Env = append(os.Environ(), "LIVEMESH_TOKEN="+testToken)
 	out, err := cmd.CombinedOutput()
 	cancel()

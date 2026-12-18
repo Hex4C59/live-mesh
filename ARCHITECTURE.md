@@ -8,9 +8,12 @@
 
 - [Go 后台](cmd/livemesh/main.go) 和 [Windows 客户端](client/src/main.cpp) 独立构建，通过[本机 WebSocket](README.md#本机会话演示)交换二进制消息。[Go 网关](internal/gateway/)在单进程内登记测试身份和连接，拒绝同一身份的第二条连接。释放时核对原会话对象，迟到的清理不会删除新会话。
 - [Windows 会话库](client/libs/session/)用 WinHTTP 收发分片，单独的会话逻辑负责请求关联和计时。认证等待 5 秒，业务心跳每 5 秒一次，连续 15 秒未得到有效保活则断开。网络库独立于 [RTP 包头库](client/libs/protocol/src/rtp.cpp)。
-- [业务信令 v1](proto/client/v1/signaling.proto) 在同一个信封内按载荷区分 `Connect`、`Connected`、`Ping`、`Pong` 和 `Error`，建连时无需房间号。`JoinRoom` 与 `Joined` 仍用于[离线互通测试](README.md#单独运行离线互通测试)。
+- [业务信令 v1](proto/client/v1/signaling.proto) 在同一个信封内按载荷区分 `Connect`、`Connected`、`Ping`、`Pong` 和 `Error`，建连时无需房间号。登录后用 `JoinRoom` / `Joined` 和 `LeaveRoom` / `Left` 进退房。后台用 `RoomSnapshot` 推送完整名单。原有[离线互通测试](README.md#单独运行离线互通测试)仍独立执行。
+- [预置房间](internal/room/actor.go)由一个 Go 协程串行处理。A 为主播，B 为观众，成员按已认证用户标识及本次会话绑定。仅实际增减成员时递增版本，给本人排入回复后再向其他成员投递快照。普通命令队列容量为 32，清理单独排队。两人场景下，完整名单便于核对同一版本，人数扩展时须重评传输成本。
+- [每条连接的写入协程](internal/gateway/outbox.go)从容量为 16 的队列中依次发送回复和通知，写入上限 2 秒。队列满或写入失败会取消该连接。回收成员后才释放登录身份。
+- [Windows 控制台](client/src/console.cpp)读取当前可用的输入并显示结构化事件。[会话层](client/libs/session/src/session.cpp)独立关联心跳和房间请求，进退房 5 秒内没收到确认则断开。收到旧版本推送时保留已有名单。详见 [M1.2 双窗口核对](README.md#双窗口核对)。
 - [四席位转发练习](docs/baseline.md#旧练习的测试记录)已移出构建。旧版会议方案只作端侧场景参考。
-- 尚未实现生产账号、房间业务、场次管理、媒体适配器或客户端推拉流，未进行真实媒体联调。
+- 尚未实现生产账号、多房间、场次管理、媒体适配器或客户端推拉流，未进行真实媒体联调。
 
 ## 职责边界
 

@@ -8,3 +8,4 @@ Go 后台的内部实现。
 | :--- | :--- | :--- |
 | `signaling/` | 目录 | 客户端业务信令解析与契约测试，详见其内部 AGENTS.md |
 | `gateway/` | 目录 | WebSocket 连接与会话，详见其内部 AGENTS.md |
+| `room/` | 目录 | 预置房间、成员与角色的串行管理，详见其内部 AGENTS.md |

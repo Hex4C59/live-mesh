@@ -1,4 +1,5 @@
 #include "livemesh/session/session.hpp"
+#include "livemesh/signaling/codec.hpp"
 #include <gtest/gtest.h>
 
 namespace {
@@ -35,7 +36,9 @@ TEST(Session, LoginAC01) {
     EXPECT_EQ(req.connect().credential(), "local");
     EXPECT_TRUE(req.session_id().empty());
     EXPECT_EQ(req.room_id(), 0u);
-    EXPECT_EQ(client.Receive(Connected().SerializeAsString(), start), "CONNECTED connect-1");
+    const auto result = client.Receive(Connected().SerializeAsString(), start);
+    EXPECT_EQ(result.kind, livemesh::session::Kind::Connected);
+    EXPECT_EQ(result.request, "connect-1");
 }
 TEST(Session, AuthDeadlineAC04) {
     Session client(start);
@@ -57,7 +60,9 @@ TEST(Session, HeartbeatAC08) {
         EXPECT_EQ(req.session_id(), "session-A");
         EXPECT_EQ(req.room_id(), 0u);
         req.mutable_pong();
-        EXPECT_EQ(client.Receive(req.SerializeAsString(), now), "PONG " + req.request_id());
+        const auto result = client.Receive(req.SerializeAsString(), now);
+        EXPECT_EQ(result.kind, livemesh::session::Kind::Pong);
+        EXPECT_EQ(result.request, req.request_id());
     }
 }
 TEST(Session, MismatchAC10) {

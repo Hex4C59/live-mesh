@@ -10,6 +10,7 @@
 | `.gitkeep` | 文件 | OpenSpec 初始化生成的目录占位文件 |
 | [`signaling/`](signaling/AGENTS.md) | 目录 | 已验收的 Go 与 Windows C++ 离线互通规格，详见其内部 AGENTS.md |
 | [`websocket-session/`](websocket-session/AGENTS.md) | 目录 | 已验收的本机 WebSocket 会话、身份独占与心跳规格，详见其内部 AGENTS.md |
+| [`room-membership/`](room-membership/AGENTS.md) | 目录 | 已验收的预置房间、角色和成员名单同步规格，详见其内部 AGENTS.md |
 
 ## 模块约束
 

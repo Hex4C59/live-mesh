@@ -8,7 +8,6 @@
 #include <array>
 #include <charconv>
 #include <condition_variable>
-#include <iostream>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -129,7 +128,7 @@ void BeginRead(HINTERNET socket, Events& events) {
 }  // namespace
 
 void Run(const std::string& endpoint, std::string token, std::optional<unsigned> heartbeats,
-         const std::atomic_bool& stop) {
+         const std::atomic_bool& stop, Interface& ui) {
     auto port = Port(endpoint);
     auto http =
         Checked(WinHttpOpen(L"LiveMesh", WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, WINHTTP_FLAG_ASYNC));
@@ -147,6 +146,16 @@ void Run(const std::string& endpoint, std::string token, std::optional<unsigned>
     while (!stop.load()) {
         auto ping = state.Poll(Clock::now());
         if (!ping.empty()) Send(socket.get(), *events, std::move(ping));
+        if (state.Connected()) {
+            if (auto cmd = ui.ReadCommand()) {
+                if (cmd->action == Action::Quit) break;
+                const auto data = state.Issue(*cmd, Clock::now());
+                if (data.empty())
+                    ui.Present({Kind::Rejected, {}, {}, "ROOM_REQUEST_PENDING"});
+                else
+                    Send(socket.get(), *events, data);
+            }
+        }
         if (!events->Wait(WINHTTP_CALLBACK_STATUS_READ_COMPLETE,
                           std::min(state.Next(), Clock::now() + 100ms)))
             continue;
@@ -160,8 +169,8 @@ void Run(const std::string& endpoint, std::string token, std::optional<unsigned>
         if (type == WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE) {
             const auto result = state.Receive(message, Clock::now());
             message.clear();
-            std::cout << result << std::endl;
-            if (result.starts_with("PONG ")) ++received;
+            if (result.kind != Kind::Ignored) ui.Present(result);
+            if (result.kind == Kind::Pong) ++received;
             if (heartbeats && received >= *heartbeats) break;
         }
         BeginRead(socket.get(), *events);

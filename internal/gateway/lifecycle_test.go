@@ -39,6 +39,7 @@ func TestDeadlinesAC04AC11(t *testing.T) {
 	for _, auth := range []bool{false, true} {
 		synctest.Test(t, func(t *testing.T) {
 			s, _ := New("alpha", "bravo", slog.New(slog.NewTextHandler(io.Discard, nil)))
+			defer s.lobby.Close()
 			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 			defer cancel()
 			sid := ""
@@ -91,6 +92,7 @@ func TestWriteFailureAC12AC16(t *testing.T) {
 	var buf bytes.Buffer
 	const key = "unique-test-key"
 	s, _ := New(key, "bravo", slog.New(slog.NewJSONHandler(&buf, nil)))
+	defer s.lobby.Close()
 	var sid string
 	req, _ := proto.Marshal(login(key))
 	sock := scriptedSocket{
@@ -119,6 +121,7 @@ func TestWriteFailureAC12AC16(t *testing.T) {
 func TestRedactionAC16(t *testing.T) {
 	var log bytes.Buffer
 	s, _ := New("alpha", "bravo", slog.New(slog.NewJSONHandler(&log, nil)))
+	defer s.lobby.Close()
 	x := &session{number: 1}
 	s.claim(x, "alpha")
 	defer s.release(x)
@@ -132,5 +135,99 @@ func TestRedactionAC16(t *testing.T) {
 	}
 	if !strings.Contains(log.String(), "req-123") {
 		t.Error("missing safe request id")
+	}
+}
+
+func TestRoomWriteFailureAC11AC13(t *testing.T) {
+	s, url := serve(t)
+	a := dial(t, url)
+	as := exchange(t, a, login("alpha")).SessionId
+	roomRequest(t, a, join(as, "host"))
+	var old *session
+	sock := scriptedSocket{
+		read: func(context.Context) (websocket.MessageType, []byte, error) {
+			req := login("bravo")
+			if old != nil {
+				req = join(old.id, "viewer")
+			}
+			b, _ := proto.Marshal(req)
+			return websocket.MessageBinary, b, nil
+		},
+		send: func(e *pb.Envelope) error {
+			if e.GetConnected() != nil {
+				s.mu.Lock()
+				old = s.active["B"]
+				s.mu.Unlock()
+				return nil
+			}
+			return errors.New("write failed after admission")
+		},
+	}
+	if got := s.run(t.Context(), sock); got != "WRITE_FAILED" {
+		t.Fatal(got)
+	}
+	for _, v := range []uint64{2, 3} {
+		r := snapshot(t, a, as)
+		if r.Revision != v || len(r.Members) != 4-int(v) {
+			t.Fatal("missing cleanup")
+		}
+	}
+	checkPong(t, a, as)
+	b := dial(t, url)
+	bs := exchange(t, b, login("bravo")).SessionId
+	checkPong(t, a, as)
+	if roomRequest(t, b, join(bs, "new")).GetJoined().GetRoster().GetRevision() != 4 {
+		t.Fatal("rejoin failed")
+	}
+	snapshot(t, a, as)
+	s.release(old)
+	checkPong(t, b, bs)
+	checkPong(t, a, as)
+	if roomRequest(t, b, leave(bs)).GetLeft().GetRevision() != 5 {
+		t.Fatal("old session removed new member")
+	}
+	b.CloseNow()
+	if snapshot(t, a, as).Revision != 5 {
+		t.Fatal("bad leave")
+	}
+	checkPong(t, a, as)
+}
+
+func TestInvalidRoomEnvelopeAC03(t *testing.T) {
+	s, _ := New("alpha", "bravo", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	defer s.lobby.Close()
+	for _, enter := range []bool{true, false} {
+		for _, emptyID := range []bool{true, false} {
+			sid := ""
+			sock := scriptedSocket{
+				read: func(context.Context) (websocket.MessageType, []byte, error) {
+					e := login("alpha")
+					if sid != "" {
+						e = leave(sid)
+						if enter {
+							e = join(sid, "viewer")
+						}
+						if emptyID {
+							e.RequestId = ""
+						} else {
+							e.RoomId = 0
+						}
+					}
+					data, _ := proto.Marshal(e)
+					return websocket.MessageBinary, data, nil
+				},
+				send: func(e *pb.Envelope) error {
+					if e.GetConnected() == nil {
+						return errors.New("unexpected reply")
+					}
+					sid = e.SessionId
+					return nil
+				},
+			}
+			if got := s.run(t.Context(), sock); got != "INVALID_ENVELOPE" {
+				t.Fatalf("invalid room envelope: %s", got)
+			}
+			checkActive(t, s, 0)
+		}
 	}
 }

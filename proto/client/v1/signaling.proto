@@ -4,7 +4,7 @@ package livemesh.client.v1;
 
 option go_package = "github.com/Hex4C59/live-mesh/gen/go/client/v1;clientv1";
 
-// One complete binary message. Only room requests require room_id.
+// Room commands, successful replies and pushes carry a nonzero room_id.
 message Envelope {
   uint32 version = 1;
   string request_id = 2;
@@ -19,6 +19,9 @@ message Envelope {
     Ping ping = 22;
     Pong pong = 23;
     Error error = 24;
+    LeaveRoom leave_room = 30;
+    Left left = 31;
+    RoomSnapshot room_snapshot = 32;
   }
 }
 
@@ -28,6 +31,35 @@ message JoinRoom {
 
 message Joined {
   string room_title = 1;
+  string self_user_id = 2;
+  Roster roster = 3;
+}
+
+message LeaveRoom {}
+
+message Left {
+  uint64 revision = 1;
+}
+
+message RoomSnapshot {
+  Roster roster = 1;
+}
+
+message Roster {
+  uint64 revision = 1;
+  repeated Member members = 2;
+}
+
+message Member {
+  string user_id = 1;
+  string nickname = 2;
+  Role role = 3;
+}
+
+enum Role {
+  ROLE_UNSPECIFIED = 0;
+  HOST = 1;
+  VIEWER = 2;
 }
 
 message Connect {

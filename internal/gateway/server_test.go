@@ -42,6 +42,7 @@ func serve(t *testing.T) (*Server, string) {
 		t.Fatal(err)
 	}
 	ts := httptest.NewServer(g)
+	t.Cleanup(func() { g.workers.Wait(); g.lobby.Close() })
 	t.Cleanup(ts.Close)
 	return g, "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws"
 }
@@ -295,7 +296,9 @@ func TestStopAC15(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- s.Serve(ctx, l) }()
 	a, b := dial(t, url), dial(t, url)
-	checkPong(t, a, exchange(t, a, login("alpha")).SessionId)
+	sid := exchange(t, a, login("alpha")).SessionId
+	checkPong(t, a, sid)
+	roomRequest(t, a, join(sid, "host"))
 	cancel()
 	select {
 	case err := <-done:
@@ -317,7 +320,7 @@ func TestStopAC15(t *testing.T) {
 		c.CloseNow()
 		t.Fatal("accepted after shutdown")
 	}
-	if !strings.Contains(log.String(), "result=STOPPED connections=0 sessions=0") {
+	if !strings.Contains(log.String(), "result=STOPPED connections=0 sessions=0 members=0") {
 		t.Fatal("missing final counters")
 	}
 }
@@ -332,6 +335,7 @@ func TestLimitsAC13AC14(t *testing.T) {
 			var logs bytes.Buffer
 			s, _ := New("alpha", "bravo", slog.New(slog.NewTextHandler(&logs, nil)))
 			ts := httptest.NewServer(s)
+			defer s.lobby.Close()
 			defer ts.Close()
 			url := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws"
 			b := dial(t, url)

@@ -9,8 +9,17 @@ using livemesh::signaling::DecodeError;
 TEST(Signaling, PayloadContract) {
     const auto* payload = Envelope::descriptor()->FindOneofByName("payload");
     ASSERT_NE(payload, nullptr);
-    ASSERT_EQ(payload->field_count(), 7);
-    ASSERT_EQ(Envelope::descriptor()->field_count(), 11);
+    ASSERT_EQ(payload->field_count(), 10);
+    ASSERT_EQ(Envelope::descriptor()->field_count(), 14);
+    for (int id : {12, 100}) EXPECT_EQ(Envelope::descriptor()->FindFieldByNumber(id), nullptr);
+    int room_tag = 30;
+    for (const auto* name : {"leave_room", "left", "room_snapshot"}) {
+        const auto* field = Envelope::descriptor()->FindFieldByName(name);
+        ASSERT_NE(field, nullptr);
+        EXPECT_EQ(field->number(), room_tag++);
+        EXPECT_EQ(field->containing_oneof(), payload);
+        EXPECT_EQ(field->type(), google::protobuf::FieldDescriptor::TYPE_MESSAGE);
+    }
     const auto* session = Envelope::descriptor()->FindFieldByName("session_id");
     ASSERT_NE(session, nullptr);
     EXPECT_EQ(session->number(), 3);
@@ -28,6 +37,19 @@ TEST(Signaling, PayloadContract) {
     EXPECT_EQ(Envelope::kRoomIdFieldNumber, 4);
     EXPECT_EQ(Envelope::kJoinRoomFieldNumber, 10);
     EXPECT_EQ(Envelope::kJoinedFieldNumber, 11);
+    using namespace livemesh::client::v1;
+    EXPECT_EQ(Joined::kRoomTitleFieldNumber, 1);
+    EXPECT_EQ(Joined::kSelfUserIdFieldNumber, 2);
+    EXPECT_EQ(Joined::kRosterFieldNumber, 3);
+    EXPECT_EQ(Left::kRevisionFieldNumber, 1);
+    EXPECT_EQ(RoomSnapshot::kRosterFieldNumber, 1);
+    EXPECT_EQ(Roster::kRevisionFieldNumber, 1);
+    EXPECT_EQ(Roster::kMembersFieldNumber, 2);
+    EXPECT_EQ(Member::kUserIdFieldNumber, 1);
+    EXPECT_EQ(Member::kNicknameFieldNumber, 2);
+    EXPECT_EQ(Member::kRoleFieldNumber, 3);
+    EXPECT_EQ(HOST, 1);
+    EXPECT_EQ(VIEWER, 2);
 }
 
 TEST(Signaling, SessionResponseAC01) {
@@ -46,7 +68,8 @@ TEST(Signaling, SessionResponseAC01) {
 
 TEST(Signaling, EncodeJoinRoom) {
     Envelope request;
-    ASSERT_TRUE(request.ParseFromString(livemesh::signaling::EncodeJoinRoom("join-0007", 9007199254740993ULL, "小林")));
+    ASSERT_TRUE(request.ParseFromString(
+        livemesh::signaling::EncodeJoinRoom("join-0007", 9007199254740993ULL, "小林")));
     EXPECT_EQ(request.version(), 1u);
     EXPECT_EQ(request.request_id(), "join-0007");
     EXPECT_EQ(request.room_id(), 9007199254740993ULL);
@@ -131,3 +154,66 @@ TEST(Signaling, EmptyTitleIsStillJoined) {
     EXPECT_TRUE(response->joined().room_title().empty());
 }
 }  // namespace
+
+TEST(Signaling, OnlineRosterAC01AC20) {
+    using namespace livemesh::client::v1;
+    using namespace livemesh::signaling;
+    Envelope e;
+    e.set_version(1);
+    e.set_request_id("room-1");
+    e.set_session_id("current");
+    e.set_room_id(1001);
+    auto* j = e.mutable_joined();
+    j->set_self_user_id("B");
+    j->set_room_title("晚间直播");
+    auto* r = j->mutable_roster();
+    r->set_revision(1);
+    auto* m = r->add_members();
+    m->set_role(VIEWER);
+    m->set_user_id("B");
+    m->set_nickname("小林");
+    EXPECT_TRUE(std::holds_alternative<Envelope>(DecodeSession(e.SerializeAsString())));
+    for (int i = 0; i < 10; ++i) {
+        auto copy = e;
+        auto* b = copy.mutable_joined();
+        auto* list = b->mutable_roster();
+        auto* first = list->mutable_members(0);
+        switch (i) {
+            case 0:
+                b->clear_roster();
+                break;
+            case 1:
+                list->set_revision(0);
+                break;
+            case 2:
+                first->clear_user_id();
+                break;
+            case 3:
+                *list->add_members() = *first;
+                break;
+            case 4:
+                b->set_self_user_id("A");
+                break;
+            case 5:
+                first->clear_role();
+                break;
+            case 6:
+                first->set_role(HOST);
+                *list->add_members() = *first;
+                list->mutable_members(1)->set_user_id("A");
+                break;
+            case 7:
+                b->clear_self_user_id();
+                break;
+            case 8:
+                copy.clear_session_id();
+                break;
+            case 9:
+                copy.clear_room_id();
+                break;
+        }
+        auto bad = DecodeSession(copy.SerializeAsString());
+        ASSERT_TRUE(std::holds_alternative<DecodeError>(bad));
+        EXPECT_EQ(std::get<DecodeError>(bad), DecodeError::InvalidEnvelope) << i;
+    }
+}

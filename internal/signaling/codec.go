@@ -43,10 +43,8 @@ func DecodeRequest(data []byte) (*clientv1.Envelope, error) {
 		if request.RoomId != 0 {
 			return nil, ErrInvalidEnvelope
 		}
-	case *clientv1.Envelope_JoinRoom:
-		if request.RoomId == 0 {
-			return nil, ErrInvalidEnvelope
-		}
+	case *clientv1.Envelope_JoinRoom, *clientv1.Envelope_LeaveRoom:
+		// The gateway checks the session binding before the online room ID.
 	default:
 		return nil, ErrUnexpectedPayload
 	}

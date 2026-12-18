@@ -1,4 +1,4 @@
-#include "livemesh/session/client.hpp"
+#include "console.hpp"
 
 #include <windows.h>
 
@@ -16,15 +16,7 @@ std::atomic_bool stop{false};
 std::string Credential() {
     const auto* value = _wgetenv(L"LIVEMESH_TOKEN");
     if (!value || !*value) throw std::runtime_error("MISSING_CREDENTIAL");
-    const auto length = static_cast<int>(std::wstring_view(value).size());
-    const int size =
-        WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value, length, nullptr, 0, nullptr, nullptr);
-    if (!size) throw std::runtime_error("INVALID_CREDENTIAL");
-    std::string token(size, '\0');
-    if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value, length, token.data(), size, nullptr,
-                            nullptr) != size)
-        throw std::runtime_error("INVALID_CREDENTIAL");
-    return token;
+    return livemesh::Utf8(value);
 }
 
 BOOL WINAPI Interrupt(DWORD signal) {
@@ -52,7 +44,8 @@ int main(int argc, char** argv) {
             }
         }
         SetConsoleCtrlHandler(Interrupt, TRUE);
-        livemesh::session::Run(endpoint, Credential(), count, stop);
+        livemesh::Console console;
+        livemesh::session::Run(endpoint, Credential(), count, stop, console);
         std::cout << "CLOSED" << std::endl;
         return 0;
     } catch (const std::exception& ex) {

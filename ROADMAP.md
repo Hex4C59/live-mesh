@@ -20,13 +20,15 @@
 - [x] 2026-12-18 从候选版本文件重新检出，复核 Go 构建、C++ 的 12 项测试和 OpenSpec 配置。范围与已知警告见[工程基线](docs/baseline.md)。
 - [x] 2026-12-19 开发者验收 [Go 与 C++ 业务信令离线互通](openspec/specs/signaling/spec.md)。[2026-12-18 验证记录](openspec/changes/archive/2026-12-19-add-signaling-protobuf/tasks.md#验证记录)包含 Go 单测 7 项、CTest 20 项、跨语言 AC-01 至 AC-08，全部通过。
 
-M0 的离线交换仅覆盖 `JoinRoom` / `Joined`、请求关联和错误处理。联网从 M1.1 开始，实际入房留到 M1.2。
+M0 的离线交换仅覆盖 `JoinRoom` / `Joined`、请求关联和错误处理。M1.1 验证联网，M1.2 验证实际入房。
 
 ## M1 业务闭环
 
 单进程、内存状态、本机回环网络。预置独立的主播和观众测试身份、房间归属，重启后重新建会话和开播。账号注册、生产凭据和用户自助建房另行定范围。每步交付可运行的两端和对应回归测试。
 
 **M1.1 已于 2026-12-19 验收**　[本机会话演示](README.md#本机会话演示) · [正式规格与 16 个验收场景](openspec/specs/websocket-session/spec.md) · [归档提案](openspec/changes/archive/2026-12-19-add-websocket-session/proposal.md) · [关键设计](openspec/changes/archive/2026-12-19-add-websocket-session/design.md) · [验证记录](openspec/changes/archive/2026-12-19-add-websocket-session/tasks.md#验证记录)
+
+**M1.2 已于 2026-12-19 验收**　[双窗口操作](README.md#进入预置房间) · [20 个验收场景](openspec/specs/room-membership/spec.md) · [变更提案](openspec/changes/archive/2026-12-19-add-room-membership/proposal.md) · [关键设计](openspec/changes/archive/2026-12-19-add-room-membership/design.md) · [验证记录](openspec/changes/archive/2026-12-19-add-room-membership/tasks.md#验证记录)
 
 | 顺序 | 本步交付 | 可观察的验收条件 |
 | --- | --- | --- |

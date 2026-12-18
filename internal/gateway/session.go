@@ -4,14 +4,15 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	pb "github.com/Hex4C59/live-mesh/gen/go/client/v1"
+	"github.com/Hex4C59/live-mesh/internal/room"
 	"github.com/Hex4C59/live-mesh/internal/signaling"
 	"github.com/coder/websocket"
-	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -23,6 +24,8 @@ const (
 
 // Each connection owns its state. Only the registry and counters are shared.
 type session struct {
+	out      *outbox
+	peer     *room.Peer
 	number   uint64
 	user, id string
 	deadline time.Time
@@ -40,20 +43,28 @@ func (s *Server) claim(x *session, credential string) string {
 		return "SESSION_IN_USE"
 	}
 	x.user, x.id = user, id
+	x.peer = &room.Peer{User: user, Notify: func(r *pb.Roster) {
+		x.out.enqueue(&pb.Envelope{Version: 1, RequestId: "room-event-" + strconv.FormatUint(r.Revision, 10), SessionId: id, RoomId: room.ID,
+			Payload: &pb.Envelope_RoomSnapshot{RoomSnapshot: &pb.RoomSnapshot{Roster: r}}}, nil)
+	}}
 	s.active[user] = x
 	return ""
 }
 
-func (s *Server) release(x *session) {
+func (s *Server) release(x *session) (r room.Result) {
+	if x.peer != nil {
+		r = s.lobby.Detach(x.peer)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// A stale callback must never evict a later login of the same user.
 	if s.active[x.user] == x {
 		delete(s.active, x.user)
 	}
+	return r
 }
 
-func (s *Server) event(x *session, delta int, id, result string) {
+func (s *Server) event(x *session, delta int, id, result string, detail ...any) {
 	s.mu.Lock()
 	s.connections += delta
 	count, n := s.connections, len(s.active)
@@ -72,48 +83,109 @@ func (s *Server) event(x *session, delta int, id, result string) {
 			id = ""
 		}
 	}
-	s.log.Info("ws", "connection", x.number, "request_id", id, "result", result, "connections", count, "sessions", n)
+	attrs := []any{"connection", x.number, "request_id", id, "result", result, "connections", count, "sessions", n}
+	s.log.Info("ws", append(attrs, detail...)...)
 }
 
-func (s *Server) handle(x *session, req *pb.Envelope, now time.Time) (*pb.Envelope, string, bool) {
+type disposition struct {
+	code   string
+	keep   bool
+	sent   <-chan struct{}
+	fields []any
+}
+
+// dispatch authenticates the connection before examining room arguments.
+// A terminal protocol violation has no reply. Other rejections must be
+// written before the connection is closed or reused.
+func (s *Server) dispatch(x *session, req *pb.Envelope, now time.Time) disposition {
 	res := &pb.Envelope{Version: 1, RequestId: req.RequestId}
-	code := ""
+	sent := make(chan struct{})
+	reply := func(code string, keep bool) disposition {
+		if res.Payload == nil {
+			res.Payload = &pb.Envelope_Error{Error: &pb.Error{Code: code}}
+		}
+		x.out.enqueue(res, sent)
+		return disposition{code: code, keep: keep, sent: sent}
+	}
 	switch {
 	case x.id == "":
 		if req.GetConnect() == nil {
-			code = "UNAUTHENTICATED"
-		} else {
-			code = s.claim(x, req.GetConnect().Credential)
+			return reply("UNAUTHENTICATED", false)
 		}
-		if code == "" {
-			x.deadline = now.Add(idle)
-			res.SessionId = x.id
-			res.Payload = &pb.Envelope_Connected{Connected: &pb.Connected{HeartbeatIntervalMs: uint32(heartbeat.Milliseconds())}}
-			return res, "CONNECTED", true
-		}
-	case req.GetConnect() != nil:
-		code = "ALREADY_CONNECTED"
-	case req.GetPing() != nil:
-		if req.SessionId != x.id {
-			code = "INVALID_SESSION"
-			break
+		if code := s.claim(x, req.GetConnect().Credential); code != "" {
+			return reply(code, false)
 		}
 		x.deadline = now.Add(idle)
 		res.SessionId = x.id
+		res.Payload = &pb.Envelope_Connected{Connected: &pb.Connected{HeartbeatIntervalMs: uint32(heartbeat.Milliseconds())}}
+		return reply("CONNECTED", true)
+	case req.GetConnect() != nil:
+		return reply("ALREADY_CONNECTED", true)
+	case req.SessionId != x.id:
+		return reply("INVALID_SESSION", false)
+	case req.GetPing() != nil:
+		x.deadline = now.Add(idle)
+		res.SessionId = x.id
 		res.Payload = &pb.Envelope_Pong{Pong: &pb.Pong{}}
-		return res, "PONG", true
+		return reply("PONG", true)
+	case req.GetJoinRoom() != nil || req.GetLeaveRoom() != nil:
+		if req.RoomId == 0 {
+			return disposition{code: "INVALID_ENVELOPE"}
+		}
+		return s.roomCommand(x, req, sent)
 	default:
-		return nil, "UNEXPECTED_PAYLOAD", false
+		return disposition{code: "UNEXPECTED_PAYLOAD"}
 	}
-	res.Payload = &pb.Envelope_Error{Error: &pb.Error{Code: code}}
-	return res, code, code == "ALREADY_CONNECTED"
 }
 
-func (s *Server) run(ctx context.Context, c socket) (reason string) {
+func roomFields(id uint64, r room.Result) []any {
+	if r.Roster == nil {
+		return []any{"room_id", id}
+	}
+	return []any{"room_id", id, "revision", r.Roster.Revision, "members", len(r.Roster.Members)}
+}
+
+func (s *Server) roomCommand(x *session, req *pb.Envelope, sent chan struct{}) disposition {
+	join := req.GetJoinRoom() != nil
+	result := s.lobby.Apply(x.peer, req.RoomId, join, req.GetJoinRoom().GetNickname(), func(r room.Result) {
+		res := &pb.Envelope{Version: 1, RequestId: req.RequestId}
+		if r.Roster == nil {
+			res.Payload = &pb.Envelope_Error{Error: &pb.Error{Code: r.Code}}
+		} else {
+			res.SessionId, res.RoomId = x.id, req.RoomId
+			if join {
+				res.Payload = &pb.Envelope_Joined{Joined: &pb.Joined{RoomTitle: room.Title, SelfUserId: x.user, Roster: r.Roster}}
+			} else {
+				res.Payload = &pb.Envelope_Left{Left: &pb.Left{Revision: r.Roster.Revision}}
+			}
+		}
+		x.out.enqueue(res, sent)
+	})
+	return disposition{code: result.Code, keep: result.Code != "INVALID_SESSION", sent: sent, fields: roomFields(req.RoomId, result)}
+}
+
+func (s *Server) run(parent context.Context, c socket) (reason string) {
+	ctx, stop := context.WithCancelCause(parent)
 	x := &session{number: s.serial.Add(1), deadline: time.Now().Add(authWait)}
+	x.out = &outbox{queue: make(chan delivery, 16), cancel: stop, done: make(chan struct{})}
+	go x.out.writeLoop(ctx, c)
 	s.event(x, 1, "", "OPEN")
 	last := ""
-	defer func() { s.release(x); s.event(x, -1, last, reason) }()
+	defer func() {
+		if parent.Err() != nil {
+			reason = "STOPPING"
+		} else if ctx.Err() != nil {
+			reason = context.Cause(ctx).Error()
+		}
+		stop(nil)
+		<-x.out.done
+		r := s.release(x)
+		var detail []any
+		if r.Changed {
+			detail = roomFields(room.ID, r)
+		}
+		s.event(x, -1, last, reason, detail...)
+	}()
 	for {
 		read, cancel := context.WithDeadline(ctx, x.deadline)
 		kind, data, err := c.Read(read)
@@ -150,24 +222,18 @@ func (s *Server) run(ctx context.Context, c socket) (reason string) {
 				last = ""
 			}
 		}
-		res, result, keep := s.handle(x, req, now)
-		if res == nil {
-			return result
+		response := s.dispatch(x, req, now)
+		if response.sent != nil {
+			select {
+			case <-ctx.Done():
+				return "STOPPING"
+			case <-response.sent:
+			}
 		}
-		out, err := proto.Marshal(res)
-		if err != nil {
-			return "ENCODE_FAILED"
+		if !response.keep {
+			return response.code
 		}
-		write, finish := context.WithTimeout(ctx, writeWait)
-		err = c.Write(write, websocket.MessageBinary, out)
-		finish()
-		if err != nil {
-			return "WRITE_FAILED"
-		}
-		if !keep {
-			return result
-		}
-		s.event(x, 0, last, result)
+		s.event(x, 0, last, response.code, response.fields...)
 		last = ""
 	}
 }

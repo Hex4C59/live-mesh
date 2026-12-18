@@ -11,10 +11,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Hex4C59/live-mesh/internal/room"
 	"github.com/coder/websocket"
 )
 
 type Server struct {
+	lobby       *room.Actor
 	identity    map[string]string
 	log         *slog.Logger
 	serial      atomic.Uint64
@@ -29,7 +31,7 @@ func New(a, b string, log *slog.Logger) (*Server, error) {
 	if a == "" || b == "" || a == b {
 		return nil, errors.New("two distinct test credentials required")
 	}
-	return &Server{identity: map[string]string{a: "A", b: "B"}, active: make(map[string]*session), log: log}, nil
+	return &Server{lobby: room.New(), identity: map[string]string{a: "A", b: "B"}, active: make(map[string]*session), log: log}, nil
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -86,15 +88,15 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 	s.stopping = true
 	s.mu.Unlock()
 	cancel()
-	done := make(chan struct{})
+	done := make(chan int, 1)
 	go func() {
 		h.Close()
 		s.workers.Wait()
-		close(done)
+		done <- s.lobby.Close()
 	}()
 	select {
-	case <-done:
-		s.log.Info("ws", "result", "STOPPED", "connections", s.connections, "sessions", len(s.active))
+	case remaining := <-done:
+		s.log.Info("ws", "result", "STOPPED", "connections", s.connections, "sessions", len(s.active), "members", remaining)
 		if ctx.Err() != nil && errors.Is(err, net.ErrClosed) {
 			return nil
 		}
