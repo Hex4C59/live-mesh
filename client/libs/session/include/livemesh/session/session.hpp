@@ -5,6 +5,7 @@
 #include <deque>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -12,11 +13,24 @@ namespace livemesh::session {
 using Clock = std::chrono::steady_clock;
 using Time = Clock::time_point;
 
-enum class Action { Join, Leave, Start, Stop, Query, WatchQuery, Quit };
+enum class Action {
+    Join,
+    Leave,
+    Start,
+    Stop,
+    Query,
+    WatchQuery,
+    MicApply,
+    MicApprove,
+    MicReject,
+    MicLeave,
+    MicQuery,
+    Quit
+};
 struct Command {
     Action action;
     std::uint64_t room = 0;
-    std::string nickname{}, target{};
+    std::string nickname{}, target{}, live{};
 };
 struct Member {
     std::string id;
@@ -35,11 +49,20 @@ struct Watch {
     std::string id, live, state, reason, revoke, revoke_reason;
     std::uint64_t generation = 0, revision = 0;
 };
+struct Mic {
+    std::string id, live, user, state, reason, revoke, revoke_reason;
+    std::uint64_t revision = 0;
+};
+struct Seat {
+    std::string user;
+    std::uint64_t revision = 0;
+};
 struct View {
     std::uint64_t room = 0, revision = 0;
     std::string title, self;
     std::vector<Member> members;
     Broadcast live{};
+    Seat seat{};
 };
 
 enum class Kind {
@@ -52,6 +75,8 @@ enum class Kind {
     Operation,
     Access,
     WatchUpdate,
+    Mic,
+    Seat,
     Rejected,
     Ignored
 };
@@ -62,6 +87,7 @@ struct Event {
     std::string error{};
     Receipt receipt{};
     Watch watch{};
+    Mic mic{};
 };
 
 class Session {
@@ -81,7 +107,7 @@ private:
         std::string request;
         std::uint64_t room;
         Time expires;
-        std::string target;
+        std::string target, live;
     };
     void CheckDeadline(Time now) const;
     std::string id_;
@@ -92,6 +118,10 @@ private:
     Event WatchUpdate(Watch next, std::uint64_t joined);
     std::uint64_t joined_ = 0;
     std::optional<Watch> watch_;
+    bool IsHost() const;
+    Event MicReply(Mic result, const std::string& request);
+    Event MicUpdate(Mic next, bool requested, bool access);
+    std::unordered_map<std::string, Mic> mics_;
     View view_;
     Time expires_;
     Time next_ping_;

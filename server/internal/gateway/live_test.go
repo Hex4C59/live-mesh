@@ -89,7 +89,7 @@ func TestLiveFirstAC03AC19(t *testing.T) {
 
 func TestLivePrivateAC06AC07AC23(t *testing.T) {
 	var buf bytes.Buffer
-	s, err := New("test-token-a", "test-token-b", slog.New(slog.NewJSONHandler(&buf, nil)), adapters.Mock{Mode: adapters.Normal, Address: "path"})
+	s, err := New(Credentials{"A": "test-token-a", "B": "test-token-b"}, slog.New(slog.NewJSONHandler(&buf, nil)), adapters.Mock{Mode: adapters.Normal, Address: "path"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,4 +205,20 @@ func TestWatchQueryAC16AC17(t *testing.T) {
 	b := dial(t, url)
 	exchange(t, b, login("bravo"))
 	reject(t, b, watchRequest("wrong", "W1"), "INVALID_SESSION")
+}
+
+func TestMicGatewayAC02AC03(t *testing.T) {
+	_, url := serve(t)
+	c := dial(t, url)
+	sid := exchange(t, c, login("bravo")).SessionId
+	req := start(sid)
+	req.Payload = &pb.Envelope_ApplyMic{ApplyMic: &pb.ApplyMic{LiveId: "L1"}}
+	if roomRequest(t, c, req).GetError().GetCode() != "NOT_IN_ROOM" {
+		t.Fatal("room membership not checked")
+	}
+	roomRequest(t, c, join(sid, ""))
+	if roomRequest(t, c, req).GetError().GetCode() != "LIVE_NOT_ACTIVE" {
+		t.Fatal("ended live")
+	}
+	checkPong(t, c, sid)
 }

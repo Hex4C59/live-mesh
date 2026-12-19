@@ -37,7 +37,7 @@ func TestListenAC15(t *testing.T) {
 }
 
 func testGateway(a, b string, log *slog.Logger) (*Server, error) {
-	return New(a, b, log, adapters.Mock{Mode: adapters.HoldReady, Address: "path"})
+	return New(Credentials{"A": a, "B": b}, log, adapters.Mock{Mode: adapters.HoldReady, Address: "path"})
 }
 func serve(t *testing.T) (*Server, string) {
 	t.Helper()
@@ -428,5 +428,34 @@ func TestLimitsAC13AC14(t *testing.T) {
 				t.Fatalf("want %s on second connection, got %s", want, logs.String())
 			}
 		})
+	}
+}
+
+func TestMicIdentitiesAC25(t *testing.T) {
+	_, old := serve(t)
+	reject(t, dial(t, old), login("charlie"), "AUTH_FAILED")
+	s, err := New(Credentials{"A": "alpha", "B": "bravo", "C": "charlie"}, slog.New(slog.DiscardHandler), adapters.Mock{Mode: adapters.Normal, Address: "path"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s)
+	t.Cleanup(func() { ts.Close(); s.workers.Wait(); s.lobby.Close() })
+	url := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws"
+	for i, token := range []string{"alpha", "bravo", "charlie"} {
+		c := dial(t, url)
+		id := exchange(t, c, login(token)).SessionId
+		j := roomRequest(t, c, join(id, "主播")).GetJoined()
+		if j.GetSelfUserId() != string(rune('A'+i)) || len(j.Roster.Members) != i+1 {
+			t.Fatal("wrong roster")
+		}
+		for k, m := range j.Roster.Members {
+			if (m.Role == pb.Role_HOST) != (k == 0) {
+				t.Error("unexpected role")
+			}
+		}
+		if i == 2 {
+			reject(t, dial(t, url), login(token), "SESSION_IN_USE")
+			checkPong(t, c, id)
+		}
 	}
 }

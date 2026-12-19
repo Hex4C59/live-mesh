@@ -24,6 +24,7 @@ import (
 )
 
 const testToken = "local-account-A-not-a-real-secret"
+const thirdToken = "third-guest-simulation"
 const secondToken = "本机身份乙-test"
 
 func executable(t *testing.T, key string) string {
@@ -64,9 +65,21 @@ func TestProcessAC15(t *testing.T) {
 
 func startServer(t *testing.T, ctx context.Context, options ...string) (string, func() string) {
 	t.Helper()
+	return startTestServer(t, ctx, false, options...)
+}
+func startTestServer(t *testing.T, ctx context.Context, third bool, options ...string) (string, func() string) {
+	t.Helper()
 	args := append([]string{"-listen", "127.0.0.1:0", "-stdin-stop"}, options...)
 	cmd := exec.CommandContext(ctx, executable(t, "LIVEMESH_SERVER"), args...)
-	cmd.Env = append(os.Environ(), "LIVEMESH_TOKEN_A="+testToken, "LIVEMESH_TOKEN_B="+secondToken)
+	for _, v := range os.Environ() {
+		if !strings.HasPrefix(strings.ToUpper(v), "LIVEMESH_TOKEN_") {
+			cmd.Env = append(cmd.Env, v)
+		}
+	}
+	cmd.Env = append(cmd.Env, "LIVEMESH_TOKEN_A="+testToken, "LIVEMESH_TOKEN_B="+secondToken)
+	if third {
+		cmd.Env = append(cmd.Env, "LIVEMESH_TOKEN_C="+thirdToken)
+	}
 	input, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -88,7 +101,7 @@ func startServer(t *testing.T, ctx context.Context, options ...string) (string, 
 			t.Errorf("server shutdown: %v", err)
 		}
 		result := log.String()
-		if strings.Contains(result, testToken) || strings.Contains(result, secondToken) || containsAccess(result) {
+		if strings.Contains(result, testToken) || strings.Contains(result, secondToken) || strings.Contains(result, thirdToken) || containsAccess(result) {
 			t.Fatal("credential in logs")
 		}
 		if !strings.Contains(result, "\"result\":\"STOPPED\",\"connections\":0,\"sessions\":0,\"members\":0") {
@@ -455,4 +468,15 @@ func TestProcessIdleAC04AC11AC15AC16(t *testing.T) {
 		}
 	}
 	t.Log(log)
+}
+
+func TestMicStartupAC25(t *testing.T) {
+	for _, token := range []string{"", testToken, secondToken} {
+		cmd := exec.CommandContext(t.Context(), executable(t, "LIVEMESH_SERVER"), "-listen", "127.0.0.1:0", "-stdin-stop")
+		cmd.Env = append(os.Environ(), "LIVEMESH_TOKEN_A="+testToken, "LIVEMESH_TOKEN_B="+secondToken, "LIVEMESH_TOKEN_C="+token)
+		out, err := cmd.CombinedOutput()
+		if err == nil || !bytes.Contains(out, []byte("START_FAILED")) || bytes.Contains(out, []byte(testToken)) || bytes.Contains(out, []byte(secondToken)) {
+			t.Error("invalid C must fail at startup without exposing tokens")
+		}
+	}
 }

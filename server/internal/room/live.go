@@ -9,12 +9,6 @@ import (
 
 const operationWait = 5 * time.Second
 
-type receipt struct {
-	action Action
-	target string
-	op     *operation
-}
-
 // Results are room-owned, independent of the connection and of the active live.
 // Every wire response is a fresh snapshot, never mutated after enqueueing.
 type operation struct {
@@ -118,10 +112,7 @@ func (b *broadcasts) stop(id string) (*operation, string) {
 func (s *state) control(c command) Result {
 	p := c.peer
 	if old, ok := p.requests[c.RequestID]; ok {
-		if c.Action != old.action || c.Target != old.target {
-			return Result{Code: "REQUEST_CONFLICT"}
-		}
-		return old.op.response()
+		return old.replay(c)
 	}
 	var op *operation
 	switch c.Action {
@@ -136,9 +127,17 @@ func (s *state) control(c command) Result {
 		if code != "" {
 			return Result{Code: code}
 		}
+		for _, q := range s.micByUser {
+			if q.live == c.Target {
+				if q == s.seat {
+					q.revoke = op
+				}
+				s.endMic(q, "LIVE_ENDED", "")
+			}
+		}
 		for _, w := range s.activeWatchByUser {
 			if w.job.LiveID == c.Target {
-				s.invalidate(w.user)
+				s.invalidate(w.user, watching)
 				s.endWatch(w, pb.WatchState_WATCH_EXPIRED, "", false)
 				w.revoke = op
 			}
@@ -151,17 +150,14 @@ func (s *state) control(c command) Result {
 	default:
 		return Result{Code: "UNEXPECTED_PAYLOAD"}
 	}
-	if p.requests == nil {
-		p.requests = make(map[string]receipt)
-	}
-	p.requests[c.RequestID] = receipt{c.Action, c.Target, op}
+	p.remember(c, receipt{op: op})
 	return op.response()
 }
 
 func (s *state) announce() {
 	for user, m := range s.members {
 		if s.live.current.Phase == pb.LivePhase_ENDED {
-			s.invalidate(user)
+			s.invalidateAll(user)
 		}
 		if m.peer.Notify != nil {
 			m.peer.Notify(Update{Live: s.live.current})

@@ -204,6 +204,10 @@ TEST_F(BroadcastTest, StopQueryAC15AC20) {
 }
 TEST_F(BroadcastTest, LateJoinAC18AC19) {
     *joined.mutable_joined()->mutable_live() = Snapshot(2, pb::LIVE).live_snapshot();
+    auto* seat = joined.mutable_joined()->mutable_mic();
+    seat->set_live_id("L1");
+    seat->set_seat(1);
+    seat->set_revision(1);
     joined.set_request_id("room-2");
     s.Issue({Action::Join, 1001}, base);
     EXPECT_EQ(feed(joined).view.live.phase, "LIVE");

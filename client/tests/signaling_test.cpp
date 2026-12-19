@@ -9,9 +9,21 @@ using livemesh::signaling::DecodeError;
 TEST(Signaling, PayloadContract) {
     const auto* payload = Envelope::descriptor()->FindOneofByName("payload");
     ASSERT_NE(payload, nullptr);
-    ASSERT_EQ(payload->field_count(), 19);
-    ASSERT_EQ(Envelope::descriptor()->field_count(), 23);
+    ASSERT_EQ(payload->field_count(), 27);
+    ASSERT_EQ(Envelope::descriptor()->field_count(), 31);
     for (int id : {12, 100}) EXPECT_EQ(Envelope::descriptor()->FindFieldByNumber(id), nullptr);
+    int mic_tag = 60;
+    for (const auto* name : {"apply_mic", "decide_mic", "leave_mic", "mic_query", "mic_status",
+                             "mic_requested", "mic_updated", "mic_changed"}) {
+        const auto* f = Envelope::descriptor()->FindFieldByName(name);
+        ASSERT_NE(f, nullptr);
+        EXPECT_EQ(f->number(), mic_tag++);
+        EXPECT_EQ(f->containing_oneof(), payload);
+    }
+    const auto* mic = livemesh::client::v1::Joined::descriptor()->FindFieldByName("mic");
+    ASSERT_NE(mic, nullptr);
+    EXPECT_EQ(mic->number(), 5);
+    EXPECT_EQ(mic->message_type()->name(), "MicChanged");
     int watch_tag = 50;
     for (const auto* name : {"watch_query", "watch_status", "watch_changed"}) {
         const auto* field = Envelope::descriptor()->FindFieldByName(name);
@@ -237,4 +249,40 @@ TEST(Signaling, OnlineRosterAC01AC20) {
         ASSERT_TRUE(std::holds_alternative<DecodeError>(bad));
         EXPECT_EQ(std::get<DecodeError>(bad), DecodeError::InvalidEnvelope) << i;
     }
+}
+
+TEST(Signaling, MicAC26) {
+    using namespace livemesh::client::v1;
+    Envelope e;
+    e.set_version(1);
+    e.set_request_id("event");
+    e.set_session_id("s");
+    e.set_room_id(1001);
+    auto valid = [&] {
+        return std::holds_alternative<Envelope>(livemesh::signaling::DecodeSession(e.SerializeAsString()));
+    };
+    auto* m = e.mutable_mic_changed();
+    m->set_live_id("L1");
+    m->set_revision(1);
+    m->set_seat(1);
+    EXPECT_TRUE(valid());
+    m->set_seat(2);
+    EXPECT_FALSE(valid());
+    auto* u = e.mutable_mic_updated();
+    u->set_joined_revision(2);
+    auto* s = u->mutable_status();
+    s->set_user_id("B");
+    s->set_application_id("Q1");
+    s->set_live_id("L1");
+    s->set_revision(1);
+    s->set_state(MIC_WAITING);
+    EXPECT_TRUE(valid());
+    u->set_access("invalid");
+    EXPECT_FALSE(valid());
+    s->set_state(MIC_ACTIVE);
+    EXPECT_TRUE(valid());
+    s->clear_application_id();
+    EXPECT_FALSE(valid());
+    e.mutable_apply_mic()->set_live_id("L1");
+    EXPECT_FALSE(valid());
 }

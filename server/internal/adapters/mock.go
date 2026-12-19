@@ -8,6 +8,7 @@ import (
 )
 
 type Mock struct {
+	RTC     string
 	Mode    string
 	Address string
 }
@@ -20,7 +21,18 @@ const (
 	DenyRevoke = "deny-revoke"
 )
 
+func (m Mock) SupportsRTC() bool {
+	switch m.RTC {
+	case Normal, "hold-grant", "deny-grant", DenyRevoke, HoldRevoke:
+		return true
+	}
+	return false
+}
+
 func (m Mock) Valid() bool {
+	if m.RTC != "" && m.RTC != "off" && !m.SupportsRTC() {
+		return false
+	}
 	switch m.Mode {
 	case Normal, HoldReady, HoldRevoke, DenyWatch, DenyRevoke:
 		return m.Address == "path" || m.Address == "query"
@@ -37,6 +49,7 @@ type simulatedWatch struct {
 type simulation struct {
 	Mock
 	live      map[string]string
+	mics      map[string]string
 	watches   map[string]simulatedWatch
 	cancelled map[string]bool
 }
@@ -45,6 +58,7 @@ func newSimulation(m Mock) *simulation {
 	return &simulation{
 		Mock:      m,
 		live:      make(map[string]string),
+		mics:      make(map[string]string),
 		watches:   make(map[string]simulatedWatch),
 		cancelled: make(map[string]bool),
 	}
@@ -68,6 +82,11 @@ func (s *simulation) process(j room.MediaJob) []room.MediaEvent {
 		if j.Action == room.RevokeLive {
 			s.cancelled[j.LiveID] = true
 			delete(s.live, j.LiveID)
+			for id, live := range s.mics {
+				if live == j.LiveID {
+					delete(s.mics, id)
+				}
+			}
 			for id, w := range s.watches {
 				if w.live == j.LiveID {
 					delete(s.watches, id)
@@ -78,6 +97,31 @@ func (s *simulation) process(j room.MediaJob) []room.MediaEvent {
 			delete(s.watches, j.WatchID)
 		}
 		if s.Mode == HoldRevoke {
+			return nil
+		}
+		event.Result = room.Revoked
+	case room.RequestMic:
+		if s.cancelled[j.ApplicationID] || s.cancelled[j.LiveID] || s.mics[j.ApplicationID] != "" {
+			return nil
+		}
+		event.Reference = j.Reference
+		if !s.SupportsRTC() || s.RTC == "deny-grant" || j.Reference == "" || s.live[j.LiveID] != j.Reference {
+			event.Result = room.MicDenied
+			break
+		}
+		s.mics[j.ApplicationID] = j.LiveID
+		if s.RTC == "hold-grant" {
+			return nil
+		}
+		event.Result, event.Access = room.Granted, s.access("mic")
+	case room.RevokeMic:
+		if s.RTC == DenyRevoke {
+			event.Result = room.RevokeDenied
+			break
+		}
+		s.cancelled[j.ApplicationID] = true
+		delete(s.mics, j.ApplicationID)
+		if s.RTC == HoldRevoke {
 			return nil
 		}
 		event.Result = room.Revoked

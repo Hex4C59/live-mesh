@@ -35,6 +35,18 @@ std::optional<Command> Parse(const std::string& line) {
     if (!(input >> verb)) return {};
     if (verb == "quit" && !(input >> tail)) return Command{Action::Quit};
     if (verb == "start" && !(input >> tail)) return Command{Action::Start};
+    if (verb == "mic-apply" && (input >> number) && !(input >> tail))
+        return Command{Action::MicApply, 0, {}, {}, number};
+    if (verb == "mic-status" && (input >> number) && !(input >> tail))
+        return Command{Action::MicQuery, 0, {}, number};
+    std::string application;
+    if ((verb == "mic-approve" || verb == "mic-reject" || verb == "mic-leave") &&
+        (input >> number >> application) && !(input >> tail)) {
+        const auto action = verb == "mic-approve"  ? Action::MicApprove
+                            : verb == "mic-reject" ? Action::MicReject
+                                                   : Action::MicLeave;
+        return Command{action, 0, {}, application, number};
+    }
     if (verb == "watch-status" && (input >> number) && !(input >> tail))
         return Command{Action::WatchQuery, 0, {}, number};
     if ((verb == "stop" || verb == "op") && (input >> number) && !(input >> tail))
@@ -49,7 +61,8 @@ std::optional<Command> Parse(const std::string& line) {
     }
     Print(
         "COMMANDS  join <room> [nickname] | leave <room> | start | stop <live_id> | op <operation_id> | "
-        "watch-status <watch_id> | quit");
+        "watch-status <watch_id> | mic-apply <live> | mic-approve <live> <id> | mic-reject <live> <id> | "
+        "mic-leave <live> <id> | mic-status <id> | quit");
     return {};
 }
 }  // namespace
@@ -161,6 +174,18 @@ void Console::Present(const Event& e) {
             if (!e.request.empty()) out << " revoke=" << e.watch.revoke;
             if (!e.watch.revoke_reason.empty()) out << " " << e.watch.revoke_reason;
             break;
+        case Kind::Mic:
+            out << "MOCK_MIC " << e.mic.id << " " << e.mic.live << " " << e.mic.state
+                << " user=" << e.mic.user;
+            if (!e.mic.reason.empty()) out << " " << e.mic.reason;
+            if (e.mic.revoke != "NONE") out << " revoke=" << e.mic.revoke;
+            if (!e.mic.revoke_reason.empty()) out << " " << e.mic.revoke_reason;
+            break;
+        case Kind::Seat:
+            out << "MOCK_SEAT " << e.view.live.id
+                << " guest=" << (e.view.seat.user.empty() ? "empty" : e.view.seat.user)
+                << " revision=" << e.view.seat.revision;
+            break;
         case Kind::Operation:
             out << "OP " << e.receipt.kind << " " << e.receipt.live << " " << e.receipt.operation << " "
                 << e.receipt.status;
@@ -180,6 +205,8 @@ void Console::Present(const Event& e) {
         for (const auto& m : v.members)
             out << " [" << m.id << (m.host ? " HOST " : " VIEWER ") << std::quoted(m.nickname) << "]";
     }
+    if (e.kind == Kind::Joined && v.seat.revision)
+        out << " mock_seat=" << (v.seat.user.empty() ? "empty" : v.seat.user);
     if (!typed_.empty()) Write(L"\r\n");
     Print(out.str());
     if (!typed_.empty()) Write(typed_);

@@ -34,6 +34,8 @@ M0 的离线交换仅覆盖 `JoinRoom` / `Joined`、请求关联和错误处理�
 
 **M1.4 已于 2026-12-19 验收本机模拟授权与撤权**　[变更提案](openspec/changes/archive/2026-12-19-add-media-authorization/proposal.md) · [21 个新增场景](openspec/specs/media-authorization/spec.md) · [原场次规格调整](openspec/changes/archive/2026-12-19-add-media-authorization/specs/live-lifecycle/spec.md) · [关键设计](openspec/changes/archive/2026-12-19-add-media-authorization/design.md) · [验证记录](openspec/changes/archive/2026-12-19-add-media-authorization/tasks.md#验证记录) · [本机观看演示](README.md#观看授权与撤权)。本步只验模拟授权、断线换发与撤权结果，真实播放和媒体鉴权仍需独立验收。
 
+**M1.5 本机模拟麦位 · 已验收**　[提案](openspec/changes/archive/2026-12-19-add-mic-seats/proposal.md) · [麦位场景](openspec/specs/mic-seats/spec.md) · [测试身份](openspec/specs/room-membership/spec.md) · [消息可见范围](openspec/specs/live-lifecycle/spec.md) · [关键设计](openspec/changes/archive/2026-12-19-add-mic-seats/design.md) · [验证记录](openspec/changes/archive/2026-12-19-add-mic-seats/tasks.md#验证记录) · [三窗口演示](README.md#模拟嘉宾麦位)。A 不占嘉宾席。B 和可选观众 C 取得本场观看授权后竞争一个麦位。断线立即释放麦位，10 秒窗口只用于恢复观看。
+
 | 顺序 | 本步交付 | 可观察的验收条件 |
 | --- | --- | --- |
 | M1.1 会话 | Go 监听，C++ 客户端用二进制 WebSocket 建连、验证测试凭据、收发心跳。记录请求、结果、连接数和断开原因 | 未进房也能认证和保活。错误凭据和未认证操作被拒。同一身份拒绝第二条连接，保留原会话，断开或超时后可重新连接 |
@@ -42,7 +44,7 @@ M0 的离线交换仅覆盖 `JoinRoom` / `Joined`、请求关联和错误处理�
 | M1.4 授权与撤权 | 补齐发布权限校验、观看申请、私发接入信息、拒绝与撤销结果。用两套地址规则重放同一流程 | 无权限不发凭据，其他连接看不到授权。关播立即拒绝新授权。撤权失败或超时单独可查。更换地址规则不改变房间决策 |
 | M1.5 麦位 | 申请、主播审批、能力检查、预占、确认、释放与下麦 | 最后一席并发审批不超占。模拟拒绝释放预占，确认后才广播。无 RTC 时明确拒绝且不占位，普通观看资格保留 |
 
-**M1 联合验收**　重放两端真实进程的主播和观众流程，覆盖建连、进房、准备、开播、观看申请、上下麦、关播、重开及断开。注入拒绝、超时、旧通知和无 RTC 能力，按操作记录核对。汇总各步证据，不重复立项。模拟结果仅证明业务决策，真实首帧和媒体容量单独验收。
+**M1 联合验收**　[本机联合演示](openspec/changes/archive/2026-12-19-add-mic-seats/tasks.md#m1-联合演示)已于 2026-12-19 [验收](openspec/changes/archive/2026-12-19-add-mic-seats/tasks.md#开发者验收)。重放两端真实进程的主播和观众流程，覆盖建连、进房、准备、开播、观看申请、上下麦、关播、重开及断开。注入拒绝、超时、旧通知和无 RTC 能力，按操作记录核对。汇总各步证据，不重复立项。模拟结果仅证明业务决策，真实首帧和媒体容量单独验收。
 
 ## Windows 客户端
 

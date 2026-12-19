@@ -47,8 +47,12 @@ func (v *virtualSocket) Write(ctx context.Context, k websocket.MessageType, data
 		<-ctx.Done()
 		return ctx.Err()
 	}
-	v.output <- e
-	return nil
+	select {
+	case v.output <- e:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 func (v *virtualSocket) exchange(e *pb.Envelope) *pb.Envelope {
 	v.input <- e
@@ -147,7 +151,7 @@ func TestLiveIdleAC17AC24(t *testing.T) {
 	for _, mode := range []string{adapters.Normal, adapters.HoldReady} {
 		t.Run(string(mode), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				s, err := New("alpha", "bravo", slog.New(slog.DiscardHandler), adapters.Mock{Mode: mode, Address: "path"})
+				s, err := New(Credentials{"A": "alpha", "B": "bravo"}, slog.New(slog.DiscardHandler), adapters.Mock{Mode: mode, Address: "path"})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -249,7 +253,7 @@ func TestLiveSlowViewerAC22(t *testing.T) {
 func TestWatchQueuedAC02AC19AC23(t *testing.T) {
 	for _, stop := range []bool{false, true} {
 		synctest.Test(t, func(t *testing.T) {
-			s, err := New("alpha", "bravo", slog.New(slog.DiscardHandler), adapters.Mock{Mode: adapters.Normal, Address: "path"})
+			s, err := New(Credentials{"A": "alpha", "B": "bravo"}, slog.New(slog.DiscardHandler), adapters.Mock{Mode: adapters.Normal, Address: "path"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -314,7 +318,7 @@ func TestWatchHeartbeatWindowAC09AC10AC11(t *testing.T) {
 		delay := tc.delay
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				s, err := New("alpha", "bravo", slog.New(slog.DiscardHandler), adapters.Mock{Mode: adapters.Normal, Address: "path"})
+				s, err := New(Credentials{"A": "alpha", "B": "bravo"}, slog.New(slog.DiscardHandler), adapters.Mock{Mode: adapters.Normal, Address: "path"})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -368,6 +372,116 @@ func TestWatchHeartbeatWindowAC09AC10AC11(t *testing.T) {
 				<-a.done
 				<-next.done
 				s.lobby.Close()
+			})
+		})
+	}
+}
+
+// Hold the reserved notification in the socket. The grant behind it must
+// never be delivered after removal, even though public updates still drain.
+func TestMicTransportAC23AC27AC30(t *testing.T) {
+	for _, mode := range []string{"queued", "slow", "idle"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s, err := New(Credentials{"A": "alpha", "B": "bravo"}, slog.New(slog.DiscardHandler), adapters.Mock{Mode: adapters.Normal, RTC: adapters.Normal, Address: "path"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				ctx, cancel := context.WithCancel(t.Context())
+				a := virtualLogin(ctx, s, "alpha", false)
+				b := virtualLogin(ctx, s, "bravo", false)
+				defer func() {
+					cancel()
+					<-a.done
+					if mode == "queued" {
+						<-b.done
+					}
+					s.lobby.Close()
+				}()
+				a.exchange(join(a.sid, "A"))
+				a.exchange(start(a.sid))
+				for range 3 {
+					<-a.output
+				}
+				b.exchange(join(b.sid, "B"))
+				<-a.output
+				<-b.output
+				if (<-b.output).GetWatchChanged().GetAccess() == "" {
+					t.Fatal("no watch")
+				}
+				if mode == "idle" {
+					time.Sleep(12 * time.Second)
+					a.exchange(ping(a.sid))
+				}
+				apply := start(b.sid)
+				apply.RequestId = "apply"
+				apply.Payload = &pb.Envelope_ApplyMic{ApplyMic: &pb.ApplyMic{LiveId: "L1"}}
+				if b.exchange(apply).GetMicStatus().GetApplicationId() != "Q1" || (<-a.output).GetMicRequested() == nil {
+					t.Fatal("request not routed")
+				}
+				if mode != "idle" {
+					for range cap(b.output) {
+						b.output <- &pb.Envelope{}
+					}
+				}
+				yes := start(a.sid)
+				yes.RequestId = "yes"
+				yes.Payload = &pb.Envelope_DecideMic{DecideMic: &pb.DecideMic{LiveId: "L1", ApplicationId: "Q1", Decision: pb.MicDecision_MIC_APPROVE}}
+				if a.exchange(yes).GetMicStatus().GetState() != pb.MicState_MIC_RESERVED {
+					t.Fatal("not reserved")
+				}
+				if u := (<-a.output).GetMicUpdated(); u.GetStatus().GetState() != pb.MicState_MIC_ACTIVE || u.Access != "" {
+					t.Fatal("private grant leaked to host")
+				}
+				if (<-a.output).GetMicChanged().GetUserId() != "B" {
+					t.Fatal("missing public update")
+				}
+				synctest.Wait()
+				if mode == "queued" {
+					leave := start(a.sid)
+					leave.RequestId = "remove"
+					leave.Payload = &pb.Envelope_LeaveMic{LeaveMic: &pb.LeaveMic{LiveId: "L1", ApplicationId: "Q1"}}
+					a.input <- leave
+					synctest.Wait()
+					if (<-a.output).GetMicChanged().GetRevision() != 3 || (<-a.output).GetMicStatus().GetReason() != "REMOVED" {
+						t.Fatal("removal not ordered")
+					}
+					for range cap(b.output) {
+						<-b.output
+					}
+					synctest.Wait()
+					if len(b.output) != 4 {
+						t.Fatal("missing updates")
+					}
+					for range 4 {
+						if (<-b.output).GetMicUpdated().GetAccess() != "" {
+							t.Fatal("queued access survived")
+						}
+					}
+					if b.exchange(watchRequest(b.sid, "W1")).GetWatchStatus().GetState() != pb.WatchState_WATCH_GRANTED {
+						t.Fatal("watch cancelled")
+					}
+				} else {
+					want := "WRITE_FAILED"
+					if mode == "idle" {
+						want = "HEARTBEAT_TIMEOUT"
+						<-b.output
+						if (<-b.output).GetMicUpdated().GetAccess() == "" {
+							t.Fatal("no grant")
+						}
+						<-b.output
+					}
+					start := time.Now()
+					if result := <-b.done; result != want || mode == "idle" && time.Since(start) != 3*time.Second {
+						t.Fatalf("cleanup: %s after %v", result, time.Since(start))
+					}
+					if (<-a.output).GetMicChanged().GetRevision() != 3 || (<-a.output).GetMicUpdated().GetStatus().GetReason() != "DEPARTED" || (<-a.output).GetRoomSnapshot() == nil {
+						t.Fatal("seat or member not released")
+					}
+				}
+				if a.exchange(ping(a.sid)).GetPong() == nil || a.exchange(stopLive(a.sid)).GetOperationStatus() == nil {
+					t.Fatal("host blocked")
+				}
 			})
 		})
 	}

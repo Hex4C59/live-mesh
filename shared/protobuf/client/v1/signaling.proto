@@ -31,6 +31,14 @@ message Envelope {
     GetWatchStatus watch_query = 50;
     WatchStatus watch_status = 51;
     WatchChanged watch_changed = 52;
+    ApplyMic apply_mic = 60;
+    DecideMic decide_mic = 61;
+    LeaveMic leave_mic = 62;
+    GetMicStatus mic_query = 63;
+    MicStatus mic_status = 64;
+    MicRequested mic_requested = 65;
+    MicUpdated mic_updated = 66;
+    MicChanged mic_changed = 67;
   }
 }
 
@@ -43,6 +51,7 @@ message Joined {
   string self_user_id = 2;
   Roster roster = 3;
   LiveSnapshot live = 4;  // Absent before the first broadcast.
+  MicChanged mic = 5;  // Present while live.
 }
 
 message LeaveRoom {}
@@ -158,6 +167,70 @@ message WatchChanged {
   uint64 joined_revision = 1;
   WatchStatus status = 2;
   string access = 3;
+}
+
+enum MicDecision {
+  MIC_DECISION_UNSPECIFIED = 0;
+  MIC_APPROVE = 1;
+  MIC_REJECT = 2;
+}
+
+enum MicState {
+  MIC_UNSPECIFIED = 0;
+  MIC_WAITING = 1;
+  MIC_RESERVED = 2;
+  MIC_ACTIVE = 3;
+  MIC_ENDED = 4;
+}
+
+message ApplyMic {
+  string live_id = 1;
+}
+
+message DecideMic {
+  string live_id = 1;
+  string application_id = 2;
+  MicDecision decision = 3;
+}
+
+message LeaveMic {
+  string live_id = 1;
+  string application_id = 2;
+}
+
+message GetMicStatus {
+  string application_id = 1;
+}
+
+message MicStatus {
+  string application_id = 1;
+  string live_id = 2;
+  string user_id = 3;
+  uint64 revision = 4;
+  MicState state = 5;
+  string reason = 6;
+  OperationState revoke = 7;
+  string revoke_reason = 8;
+}
+
+message MicRequested {
+  uint64 joined_revision = 1;
+  MicStatus status = 2;
+}
+
+// Access is delivered once, only to the approved viewer.
+message MicUpdated {
+  uint64 joined_revision = 1;
+  MicStatus status = 2;
+  string access = 3;
+}
+
+// Public seat only. Empty user_id means vacant.
+message MicChanged {
+  string live_id = 1;
+  uint64 revision = 2;
+  uint32 seat = 3;
+  string user_id = 4;
 }
 
 message Connect {

@@ -43,6 +43,23 @@ func DecodeRequest(data []byte) (*clientv1.Envelope, error) {
 		if request.RoomId != 0 {
 			return nil, ErrInvalidEnvelope
 		}
+	case *clientv1.Envelope_ApplyMic:
+		if request.GetApplyMic().LiveId == "" {
+			return nil, ErrInvalidEnvelope
+		}
+	case *clientv1.Envelope_DecideMic:
+		d := request.GetDecideMic()
+		if d.LiveId == "" || d.ApplicationId == "" || (d.Decision != clientv1.MicDecision_MIC_APPROVE && d.Decision != clientv1.MicDecision_MIC_REJECT) {
+			return nil, ErrInvalidEnvelope
+		}
+	case *clientv1.Envelope_LeaveMic:
+		if d := request.GetLeaveMic(); d.LiveId == "" || d.ApplicationId == "" {
+			return nil, ErrInvalidEnvelope
+		}
+	case *clientv1.Envelope_MicQuery:
+		if request.GetMicQuery().ApplicationId == "" {
+			return nil, ErrInvalidEnvelope
+		}
 	case *clientv1.Envelope_JoinRoom, *clientv1.Envelope_LeaveRoom,
 		*clientv1.Envelope_StartLive, *clientv1.Envelope_StopLive, *clientv1.Envelope_GetOperation, *clientv1.Envelope_WatchQuery:
 		// The gateway checks the session binding before the online room ID.

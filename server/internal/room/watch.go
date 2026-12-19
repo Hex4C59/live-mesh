@@ -36,7 +36,7 @@ func (s *state) notifyWatch(w *watch, access string) {
 	}
 	var invalid <-chan struct{}
 	if access != "" {
-		invalid = s.delivery(w.user)
+		invalid = s.delivery(w.user, watching)
 	}
 	m.peer.Notify(Update{Invalid: invalid, Watch: &pb.WatchChanged{JoinedRevision: w.joined, Status: w.status(), Access: access}})
 }
@@ -50,9 +50,8 @@ func (s *state) applyWatch(m member) {
 	if stream.reference == "" {
 		return
 	}
-	// One stop per live and one cleanup per outstanding watch must always fit.
 	// The actor is the only producer. Replacing an existing grant reuses its slot.
-	free := cap(s.live.jobs) - len(s.live.jobs) - 1 - len(s.activeWatchByUser)
+	free := s.freeJobs()
 	prior := s.activeWatchByUser[m.peer.User]
 	if prior != nil && prior.state == pb.WatchState_WATCH_RECOVERABLE && prior.job.LiveID == live.LiveId {
 		if free < 1 {
@@ -111,6 +110,7 @@ func (s *state) consumeWatch(e MediaEvent) {
 }
 
 func (s *state) endWatch(w *watch, state pb.WatchState, reason string, revoke bool) {
+	s.endMic(s.micByUser[w.user], "WATCH_REQUIRED", "")
 	delete(s.activeWatchByUser, w.user)
 	w.state, w.reason, w.deadline = state, reason, time.Time{}
 	w.revision++
@@ -123,35 +123,6 @@ func (s *state) endWatch(w *watch, state pb.WatchState, reason string, revoke bo
 	if reason != "" {
 		s.notifyWatch(w, "")
 	}
-}
-
-// Recheck deadlines before consuming an event even if the timer and input
-// were ready together. The timer also wakes an otherwise idle room.
-func (s *state) expire(now time.Time) {
-	for _, w := range s.activeWatchByUser {
-		if !w.deadline.IsZero() && !now.Before(w.deadline) {
-			if w.state == pb.WatchState_WATCH_RECOVERABLE {
-				s.endWatch(w, pb.WatchState_WATCH_EXPIRED, "", true)
-			} else {
-				s.endWatch(w, pb.WatchState_WATCH_FAILED, "WATCH_TIMEOUT", true)
-			}
-		}
-	}
-}
-
-func (s *state) wake(timer *time.Timer) <-chan time.Time {
-	var next time.Time
-	for _, w := range s.activeWatchByUser {
-		if !w.deadline.IsZero() && (next.IsZero() || w.deadline.Before(next)) {
-			next = w.deadline
-		}
-	}
-	if next.IsZero() {
-		timer.Stop()
-		return nil
-	}
-	timer.Reset(time.Until(next))
-	return timer.C
 }
 
 func (s *state) leaveWatch(user string, exit Departure) {

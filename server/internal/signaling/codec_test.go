@@ -98,3 +98,29 @@ func TestSessionRequestAC01(t *testing.T) {
 		t.Fatalf("roomless Connect rejected: %v", err)
 	}
 }
+
+func TestMicDirectionAC26(t *testing.T) {
+	e := joinRequest()
+	check := func(want error) {
+		t.Helper()
+		_, err := DecodeRequest(marshal(t, e))
+		if err != want {
+			t.Errorf("got %v want %v", err, want)
+		}
+	}
+	e.Payload = &clientv1.Envelope_ApplyMic{ApplyMic: &clientv1.ApplyMic{LiveId: "L1"}}
+	check(nil)
+	d := &clientv1.DecideMic{LiveId: "L1", ApplicationId: "Q1"}
+	e.Payload = &clientv1.Envelope_DecideMic{DecideMic: d}
+	check(ErrInvalidEnvelope)
+	d.Decision = clientv1.MicDecision_MIC_APPROVE
+	check(nil)
+	e.Payload = &clientv1.Envelope_LeaveMic{LeaveMic: &clientv1.LeaveMic{LiveId: "L1", ApplicationId: "Q1"}}
+	check(nil)
+	e.Payload = &clientv1.Envelope_MicQuery{MicQuery: &clientv1.GetMicStatus{ApplicationId: "Q1"}}
+	check(nil)
+	e.GetMicQuery().ApplicationId = ""
+	check(ErrInvalidEnvelope)
+	e.Payload = &clientv1.Envelope_MicUpdated{MicUpdated: &clientv1.MicUpdated{Access: "fake"}}
+	check(ErrUnexpectedPayload)
+}

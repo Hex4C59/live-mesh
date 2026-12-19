@@ -82,7 +82,7 @@ func (p *console) expect(t *testing.T, prefix string, want ...string) string {
 			if !ok {
 				t.Fatalf("exited waiting for %s", prefix)
 			}
-			if strings.Contains(line, testToken) || strings.Contains(line, secondToken) || strings.Contains(line, "mock-secret") || containsAccess(line) {
+			if strings.Contains(line, testToken) || strings.Contains(line, secondToken) || strings.Contains(line, thirdToken) || strings.Contains(line, "mock-secret") || containsAccess(line) {
 				t.Fatal("credential leaked")
 			}
 			if strings.HasPrefix(line, "PONG ") && !strings.HasPrefix(prefix, "PONG") {

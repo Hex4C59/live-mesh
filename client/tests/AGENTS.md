@@ -6,10 +6,11 @@
 
 | 名称 | 类型 | 作用说明 |
 | :--- | :--- | :--- |
+| `mic_test.cpp` | 文件 | 麦位命令关联、快照、私有接入、权限和超时测试 |
 | `watch_test.cpp` | 文件 | 验证观看私发、换发、查询、错配与过期消息处理 |
 | `test_main.cpp` | 文件 | 构建骨架冒烟测试，验证 GTest 链接与用例发现链路可用 |
 | `rtp_test.cpp` | 文件 | `livemesh_protocol` 的 RTP 头解析与序列化测试，含往返一致性与截断路径 |
-| `signaling_test.cpp` | 文件 | 业务信令的字段契约和单元测试 |
+| `signaling_test.cpp` | 文件 | 业务信令的字段契约、麦位载荷和单元测试 |
 | `session_test.cpp` | 文件 | 认证、心跳、响应关联和超时测试 |
 | `room_test.cpp` | 文件 | 房间请求、成员快照、心跳交错、迟到消息和操作超时 |
 | `signaling_interop.cpp` | 文件 | Go 互通测试单独调用的二进制样例辅助程序，独立目标 `signaling_interop` |

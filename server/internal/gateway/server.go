@@ -27,14 +27,24 @@ type Server struct {
 	workers     sync.WaitGroup
 }
 
-func New(a, b string, log *slog.Logger, media room.Media) (*Server, error) {
-	if a == "" || b == "" || a == b {
-		return nil, errors.New("two distinct test credentials required")
+// Credentials maps preset user IDs to loopback-only test tokens.
+type Credentials map[string]string
+
+func New(tokens Credentials, log *slog.Logger, media room.Media) (*Server, error) {
+	identity := make(map[string]string, len(tokens))
+	if tokens["A"] == "" || tokens["B"] == "" {
+		return nil, errors.New("missing host or viewer credential")
+	}
+	for user, token := range tokens {
+		if (user != "A" && user != "B" && user != "C") || token == "" || identity[token] != "" {
+			return nil, errors.New("invalid or duplicate test credential")
+		}
+		identity[token] = user
 	}
 	if media == nil {
 		return nil, errors.New("missing media adapter")
 	}
-	return &Server{lobby: room.New(media), identity: map[string]string{a: "A", b: "B"}, active: make(map[string]*session), log: log}, nil
+	return &Server{lobby: room.New(media), identity: identity, active: make(map[string]*session), log: log}, nil
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {

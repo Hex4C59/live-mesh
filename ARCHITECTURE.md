@@ -9,11 +9,12 @@
 - [Go 后台](server/main.go) 和 [Windows 客户端](client/src/main.cpp) 独立构建，通过[本机 WebSocket](README.md#本机会话演示)交换二进制消息。[Go 网关](server/internal/gateway/)在单进程内登记测试身份和连接，拒绝同一身份的第二条连接。释放时核对原会话对象，迟到的清理不会删除新会话。
 - [Windows 会话库](client/libs/session/)用 WinHTTP 收发分片，单独的会话逻辑负责请求关联和计时。认证等待 5 秒，业务心跳每 5 秒一次，连续 15 秒未得到有效保活则断开。网络库独立于 [RTP 包头库](client/libs/protocol/src/rtp.cpp)。
 - [业务信令 v1](shared/protobuf/client/v1/signaling.proto) 在同一个信封内按载荷区分 `Connect`、`Connected`、`Ping`、`Pong` 和 `Error`，建连时无需房间号。登录后用 `JoinRoom` / `Joined` 和 `LeaveRoom` / `Left` 进退房。后台用 `RoomSnapshot` 推送完整名单。原有[离线互通测试](README.md#单独运行离线互通测试)仍独立执行。
-- [预置房间](server/internal/room/actor.go)由一个 Go 协程串行处理。A 为主播，B 为观众，成员按已认证用户标识及本次会话绑定。仅实际增减成员时递增版本，给本人排入回复后再向其他成员投递快照。普通命令队列容量为 32，关播与连接清理各有容量为 2 的独立队列。两人场景下，完整名单便于核对同一版本，人数扩展时须重评传输成本。
+- [预置房间](server/internal/room/actor.go)由一个 Go 协程串行处理。A 为主播，B 和可选的 C 为观众，成员按已认证用户标识及本次会话绑定。仅实际增减成员时递增版本，给本人排入回复后再向其他成员投递快照。普通命令队列容量为 32，关播与连接清理各有容量为 2 的独立队列。本机小房间中，完整名单便于核对同一版本，人数扩展时须重评传输成本。
 - [每条连接的写入协程](server/internal/gateway/outbox.go)从容量为 16 的队列中依次发送回复和通知，写入上限 2 秒。队列满或写入失败会取消该连接。回收成员后才释放登录身份。
-- [Windows 控制台](client/src/console.cpp)读取当前可用的输入并显示结构化事件。[会话层](client/libs/session/src/session.cpp)独立关联心跳和房间请求，进退房和场次命令共用一个待答位置，5 秒内没收到确认则断开。名单和场次按各自版本更新。详见 [M1.2 双窗口核对](README.md#双窗口核对)。
+- [Windows 控制台](client/src/console.cpp)读取当前可用的输入并显示结构化事件。[会话层](client/libs/session/src/session.cpp)独立关联心跳和房间请求，进退房、场次、观看和麦位命令共用一个待答位置，5 秒内没收到确认则断开。名单、场次和麦位按各自版本更新。详见 [M1.2 双窗口核对](README.md#双窗口核对)。
 - [四席位转发练习](docs/baseline.md#旧练习的测试记录)已移出构建。旧版会议方案只作端侧场景参考。
-- [M1.3 本机演示](README.md#开播与关播演示)用[房间内的场次记录](server/internal/room/live.go)保存当前公开状态和历史操作。[模拟适配器](server/internal/adapters/mock.go)独立消费任务，以站内事件通知房间。客户端无权提交这些事件。房间不等待模拟结果，32 个媒体任务位置中为关播预留一位，每个在途或获准的观看另留一位用于个人清理。
+- [M1.3 本机演示](README.md#开播与关播演示)用[房间内的场次记录](server/internal/room/live.go)保存当前公开状态和历史操作。[模拟适配器](server/internal/adapters/mock.go)独立消费任务，以站内事件通知房间。客户端无权提交这些事件。房间不等待模拟结果，32 个媒体任务位置中为关播预留一位，每个在途或获准的观看和连麦授权另留一位用于个人清理。
+- [M1.5 模拟嘉宾麦位](README.md#模拟嘉宾麦位)由[麦位记录](server/internal/room/mic.go)关联本次进房及观看代次。模拟 RTC 默认关闭。发布、观看和连麦使用独立的待发接入失效标记。
 - 暂未实现生产账号、多房间、重启恢复或客户端推拉流，未进行真实媒体联调。
 
 ## 职责边界
@@ -105,7 +106,7 @@ sequenceDiagram
 
 **M1.4 本机观看时序**　房间在首次进入直播中时检查在房观众，或在新观众进房时检查当前场次。先给 B 排入直播快照或进房回复，再私发观看申请和结果。重复进房不改变原进房版本。授权过程不增加名单或场次版本。[观看记录](server/internal/room/watch.go)在异常断开后最多保留 10 秒恢复资格，同一身份进同一场后换发。已结束的业务资格与模拟撤权结果分开查询。
 
-**后续真实联调目标**　M1.5 将另行接入麦位能力。下图展示支持授权和状态确认的真实服务，模拟流程只验证控制消息。仅支持地址配置的联调范围见[媒体接入](#媒体接入)。
+**后续真实联调目标**　M1.5 的麦位只验证本机模拟授权，真实连麦还需要支持 RTC 的外部服务。下图展示支持授权和状态确认的真实服务，模拟流程只验证控制消息。仅支持地址配置的联调范围见[媒体接入](#媒体接入)。
 
 ```mermaid
 sequenceDiagram
@@ -141,7 +142,7 @@ sequenceDiagram
 
 ### 连麦、重连和互动
 
-1. **上麦**　观众申请，主播审批。房间 Actor 检查角色、空位和 RTC 能力，预占麦位。外部授权确认后提交并广播，拒绝则释放预占。下麦撤销业务权限并请求上游撤权，未确认时单独标记。无 RTC 能力时返回不支持，保留普通观看和互动。
+1. **上麦**　M1.5 有 1 个嘉宾席。持有本场观看授权的观众可申请，30 秒无人审批则过期。主播同意时，房间重新核对资格、RTC 能力和空位，预占并等待授权，确认后才广播。无 RTC 时明确拒绝并保留观看。拒绝或等满 5 秒释放预占，仍在途的授权安排撤权。下麦或断线立即释放，10 秒恢复窗口只适用于观看。主播暂离取消待批与预占，保留已确认嘉宾。主播和原申请人在房时可查询撤权结果，关播统一使用整场撤权。
 2. **重连**　客户端携带恢复凭据与最后确认的 `event_seq`。Go 验证会话、使旧连接失效，按当前场次补发有序控制事件。超出保留窗口时返回带序号的完整快照，再发增量。凭据过期明确要求重新认证。媒体接入信息过期时重新申请。
 3. **互动**　网关验证会话与房间资格，对点赞和弹幕分别限流。聚合器生成互动批次和计分增量，向有订阅的网关发布，网关分发给本地连接。榜单读取返回快照时间。互动缺失不阻塞上麦或关播。
 
@@ -217,7 +218,7 @@ M1 的内存状态随进程退出而丢失。M2 先持久化房间资料，再�
 | 房间 | `JoinRoom`、`LeaveRoom`、`GetRoom` | `Joined`、`Left`、`RoomSnapshot`、`MemberChanged` | 房间 ID、角色、成员摘要、状态版本 |
 | 开关播 | `StartLive`、`StopLive`、`GetOperation` | `LiveSnapshot`、`OperationStatus`、`PublishAccess` | 场次、操作 ID、状态、失败原因 |
 | M1.4 观看授权 | `GetWatchStatus`（50） | `WatchStatus`（51）、`WatchChanged`（52） | 场次、观看编号、代次、私有版本、授权和撤权状态。仅发给本次进房成员的授权成功推送带接入值 |
-| 麦位协商 | `ApplyMic`、`DecideMic`、`LeaveMic` | `MicRequested`、`MicChanged` | 申请 ID、席位、审批结果、版本 |
+| M1.5 麦位协商 | `ApplyMic`、`DecideMic`、`LeaveMic`、`GetMicStatus`（60–63） | `MicStatus`、`MicRequested`、`MicUpdated`、`MicChanged`（64–67） | 申请号、场次、席位、结果和版本。`Joined.mic`（5）携带直播中公开麦位。请求按会话与请求号去重 |
 | 后续真实媒体接入候选 | `Publish`、`Unpublish`、`Subscribe`、`Unsubscribe` | `MediaGrant`、`StreamChanged`、`MediaRevoked` | 媒体引用、用途、接入协议、地址及可选凭据、有效期。私发给获准连接 |
 | 互动 | `SendChat`、`Like` | `InteractionAck`、`InteractionBatch`、`DegradationChanged` | 事件 ID、文本、聚合计数、批次 ID、降级档位 |
 | 榜单 | `GetHotRooms`、`GetRoomRank` | `RankSnapshot`、`RankDelta` | 榜类型、窗口、Top K、名次、分值、快照时间与版本 |

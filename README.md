@@ -2,7 +2,7 @@
 
 **分布式实时互动直播应用**　目标是用 Go 处理直播间、场次、权限、长连接和高并发互动，用 C/C++ 开发 Windows 主播端与观众端。客户端直接连接外部媒体服务，音视频数据不经过业务后台。
 
-> **当前状态**　M1.4 [观看授权与撤权](#观看授权与撤权)已于 2026-12-19 验收。[正式规格](openspec/specs/media-authorization/spec.md) · [验证与验收记录](openspec/changes/archive/2026-12-19-add-media-authorization/tasks.md#验证记录)。当前支持一个本机后台和两个独立 Windows 控制台，尚未接入真实音视频。请使用同批构建的 Go 后台和 Windows 客户端，旧客户端不能识别新增推送。
+> **当前状态**　M1.4 [观看授权与撤权](#观看授权与撤权)已于 2026-12-19 验收。[正式规格](openspec/specs/media-authorization/spec.md) · [验证与验收记录](openspec/changes/archive/2026-12-19-add-media-authorization/tasks.md#验证记录)。M1.5 [模拟嘉宾麦位](#模拟嘉宾麦位)与 M1 本机业务联合演示已于 2026-12-19 验收。[麦位规格](openspec/specs/mic-seats/spec.md) · [验证与验收记录](openspec/changes/archive/2026-12-19-add-mic-seats/tasks.md#验证记录)。可使用一个本机后台和最多三个独立 Windows 控制台，尚未接入真实音视频。请使用同批构建的 Go 后台和 Windows 客户端，旧客户端不能识别新增推送。
 
 M1.3 [模拟开关播](#开播与关播演示)已于 2026-12-19 验收。[24 个验收场景](openspec/specs/live-lifecycle/spec.md) · [验证记录](openspec/changes/archive/2026-12-19-add-live-lifecycle/tasks.md#验证记录)。
 
@@ -36,6 +36,7 @@ live-mesh/
 | Go 后台怎么启动 | [server/main.go](server/main.go) 读取配置、创建网关并开始监听 |
 | 谁能开播，场次如何变化 | [server/internal/room/actor.go](server/internal/room/actor.go) 检查身份与权限，[live.go](server/internal/room/live.go) 管理开关播 |
 | 谁能观看，断线后如何换发 | [watch.go](server/internal/room/watch.go) 管理当前观看资格与历史，[mock.go](server/internal/adapters/mock.go) 模拟接入与撤权 |
+| 上麦如何避免超占 | [mic.go](server/internal/room/mic.go) 管理申请、预占、确认和释放，[mic_test.go](server/internal/room/mic_test.go) 核对并发与超时 |
 | 连接和心跳怎么处理 | [server/internal/gateway/session.go](server/internal/gateway/session.go) 管理会话并分发请求 |
 | Go 与 C++ 约定了哪些消息 | [shared/protobuf/client/v1/signaling.proto](shared/protobuf/client/v1/signaling.proto) 是双方共用的消息定义 |
 | 消息在 Go 里对应什么类型 | [generated/go/client/v1/signaling.pb.go](generated/go/client/v1/signaling.pb.go) 由工具生成，修改字段时从上面的协议定义入手 |
@@ -45,7 +46,7 @@ live-mesh/
 
 ## Go 后台
 
-本机预置两个独立测试用户。使用同一身份再次连接会收到 `SESSION_IN_USE`，原连接保留。已认证的连接再次发出建连请求会收到 `ALREADY_CONNECTED`，身份不变。用户退出或心跳超时后才可重新登录。
+本机预置主播 A、观众 B，可选增加观众 C。使用同一身份再次连接会收到 `SESSION_IN_USE`，原连接保留。已认证的连接再次发出建连请求会收到 `ALREADY_CONNECTED`，身份不变。用户退出或心跳超时后才可重新登录。
 
 使用 Go 1.26 或更高版本，从仓库根目录执行以下命令。`go.mod` 保留在根目录，后台入口为 `./server`。单独构建 Go 后台无需 CMake、MinGW 或 StreamRelay。
 
@@ -100,7 +101,7 @@ cmake --build client/build
 ctest --test-dir client/build --no-tests=error --output-on-failure
 ```
 
-[`client/CMakeLists.txt`](client/CMakeLists.txt) 首次配置从 `VCPKG_ROOT` 选择工具链。宿主工具和目标库默认都用 `x64-mingw-dynamic`。CTest 覆盖 1 项构建冒烟、11 项 RTP 测试、10 项信令测试、6 项会话测试、7 项房间测试、9 项开关播测试和 6 项观看授权测试。客户端的 WebSocket 传输使用系统 WinHTTP。目录索引见 [AGENTS.md](AGENTS.md)。
+[`client/CMakeLists.txt`](client/CMakeLists.txt) 首次配置从 `VCPKG_ROOT` 选择工具链。宿主工具和目标库默认都用 `x64-mingw-dynamic`。CTest 覆盖 1 项构建冒烟、11 项 RTP 测试、11 项信令测试、6 项会话测试、7 项房间测试、9 项开关播测试、6 项观看授权测试和 10 项麦位测试。客户端的 WebSocket 传输使用系统 WinHTTP。目录索引见 [AGENTS.md](AGENTS.md)。
 
 ## 本机会话演示
 
@@ -178,7 +179,7 @@ B 主动离房或正常退出立即失去观看资格。异常中断、写失败
 | 诊断 | 处理 |
 | --- | --- |
 | `ROOM_BUSY` | 房间队列已满，操作未受理，可稍后重新输入 |
-| `ROOM_REQUEST_PENDING` | 已有进退房或场次请求在等待结果，后续操作没有发出 |
+| `ROOM_REQUEST_PENDING` | 已有进退房、场次、观看或麦位请求在等待结果，后续操作没有发出 |
 | `ROOM_REQUEST_TIMEOUT` | 进退房等待满 5 秒仍未确认，客户端断开。重新登录后手动操作 |
 | `SLOW_CONSUMER`、`WRITE_FAILED` | 待发队列已满或写入失败（含 2 秒超时），后台清理该连接 |
 | `INVALID_ENVELOPE`、`CORRELATION_MISMATCH` | 名单无效或回复与请求不符，客户端断开，不展示异常名单 |
@@ -259,11 +260,37 @@ B 重新入房后可输入 `watch-status W1` 核对本人旧记录。个人撤�
 | `LIVE_REQUEST_TIMEOUT` | 客户端等满 5 秒仍未收到场次命令回执，断开且不自动重发。重新登录并入房核对状态 |
 | `HEARTBEAT_TIMEOUT` | 15 秒没有有效业务保活。场次推送不延长心跳期限 |
 
+### 模拟嘉宾麦位
+
+本机演示使用一个后台、三个独立 Windows 客户端。先停止上个演示后台。在同一终端保留上方设置的 A、B 临时凭据，另设可选的 C。A 不占嘉宾席。使用全新后台时下表的编号从 1 开始，重试时请用窗口实际显示的编号。
+
+```powershell
+$env:LIVEMESH_TOKEN_C = Read-Host '临时测试值 C' -MaskInput
+.\out\livemesh.exe -listen 127.0.0.1:8787 -mock-rtc normal -mock-address path
+```
+
+分别在三个客户端窗口设置 `LIVEMESH_TOKEN`，输入对应的 A、B、C 测试值。按上文运行客户端，省略 `--heartbeats`。每步等到出现预期结果再继续。
+
+| 窗口与操作 | 核对结果 |
+| --- | --- |
+| A 输入 `join 1001`，再输入 `start` | L1 先准备，再进入 LIVE |
+| B 和 C 依次输入 `join 1001` | 两人各自看到自己的 WATCH GRANTED，首次快照显示 `mock_seat=empty` |
+| B 输入 `mic-apply L1`，再由 C 输入同一命令 | A 收到两条 WAITING，B 只看见 Q1，C 只看见 Q2 |
+| A 输入 `mic-approve L1 Q1` | A、B 看到 RESERVED，再看到 ACTIVE。三个窗口都只在确认后显示 `MOCK_SEAT L1 guest=B` |
+| A 输入 `mic-approve L1 Q2` | A 和 C 看到 MIC_FULL，C 仍能观看 |
+| B 输入 `mic-leave L1 Q1`，再输入 `mic-status Q1` | 三端显示空席。A 和 B 可查询该笔撤权，C 查询会收到 MIC_NOT_FOUND |
+| C 再申请，A 输入 `mic-approve L1 Q3` | C 成为嘉宾。A 输入 `mic-leave L1 Q3` 移除。B 再申请后，A 输入 `mic-reject L1 Q4` 拒绝 |
+| A 输入 `stop L1`，再输入 `start` | 新场从空席开始。上场申请只可查询历史 |
+
+观众可以用 `mic-leave` 撤回待审批申请。30 秒无人审批会过期。主播暂离取消待批与预占，保留已确认嘉宾。观众异常断开立即释放麦位，10 秒内重新登录、进入同一场次并换发观看接入后，仍需重新申请上麦。主动离房同时撤销观看。
+
+默认 `-mock-rtc off` 返回 `RTC_UNSUPPORTED`。模拟模式 `deny-grant` 和 `hold-grant` 分别验证拒绝与等满 5 秒释放预占。个人下麦使用 `deny-revoke` 或 `hold-revoke` 验证撤权失败或 5 秒后未决。整场撤权沿用 `-mock-media`。更换为 `-mock-address query` 后重复流程，角色与决策相同。MOCK_MIC 和 MOCK_SEAT 只代表本机模拟结果，真实媒体接入与音视频播放另验。
+
 ### 自动验证本机会话
 
 若用脚本启动后台并将标准错误重定向到管道，脚本应持续读取日志。管道写满会阻塞同步日志输出，可能导致客户端等不到回复。
 
-在已配置 MinGW 路径的终端执行。测试自备临时凭据和随机回环端口，启动真实进程及受控对端，普通 Go 测试和 CTest 不启动对端。两个可执行文件都必须存在。`sessiontest` 共 17 组，含 7 组会话测试、3 组房间测试、5 组场次测试和 2 组观看测试。观看测试分别用 `path` 和 `query` 核对换发、到期、明确拒绝和未决撤权。覆盖双客户端演示、受控对端、异常断开与单侧心跳超时。
+在已配置 MinGW 路径的终端执行。测试自备临时凭据和随机回环端口，启动真实进程及受控对端，普通 Go 测试和 CTest 不启动对端。两个可执行文件都必须存在。`sessiontest` 共 21 组，含 7 组会话测试、3 组房间测试、5 组场次测试、2 组观看测试和 4 组麦位及身份测试。三客户端场景按两种地址规则分别验证满席、断开换人、观看恢复和立即重开。观看测试分别用 `path` 和 `query` 核对换发、到期、明确拒绝和未决撤权。覆盖双客户端演示、受控对端、异常断开与单侧心跳超时。
 
 ```powershell
 go build -o ./out/livemesh.exe ./server
@@ -272,7 +299,7 @@ cmake --build client/build
 if ($LASTEXITCODE) { throw '客户端构建失败' }
 $env:LIVEMESH_SERVER = (Resolve-Path './out/livemesh.exe' -ErrorAction Stop).Path
 $env:LIVEMESH_CLIENT = (Resolve-Path './client/build/live_mesh_client.exe' -ErrorAction Stop).Path
-go test -tags sessiontest -count=1 -timeout 120s -v ./server
+go test -tags sessiontest -count=1 -timeout 180s -v ./server
 if ($LASTEXITCODE) { throw '本机会话验证失败' }
 ```
 

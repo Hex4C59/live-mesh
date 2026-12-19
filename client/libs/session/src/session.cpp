@@ -33,6 +33,31 @@ Envelope Request(const std::string& id) {
     value.set_request_id(id);
     return value;
 }
+bool IsMicCommand(Action action) {
+    return action == Action::MicApply || action == Action::MicApprove || action == Action::MicReject ||
+           action == Action::MicLeave || action == Action::MicQuery;
+}
+bool MicError(const std::string& code) {
+    for (auto known : {"MIC_NOT_FOUND", "MIC_FULL", "MIC_CLOSED", "MIC_EXISTS", "RTC_UNSUPPORTED",
+                       "WATCH_REQUIRED", "LIVE_NOT_ACTIVE", "HOST_ABSENT", "VIEWER_REQUIRED", "HOST_REQUIRED",
+                       "NOT_IN_ROOM", "REQUEST_CONFLICT"}) {
+        if (code == known) return true;
+    }
+    return false;
+}
+Mic DescribeMic(const client::v1::MicStatus& s) {
+    return {s.application_id(),
+            s.live_id(),
+            s.user_id(),
+            client::v1::MicState_Name(s.state()).substr(4),
+            s.reason(),
+            s.revoke() == client::v1::OPERATION_STATE_UNSPECIFIED
+                ? "NONE"
+                : client::v1::OperationState_Name(s.revoke()),
+            s.revoke_reason(),
+            s.revision()};
+}
+
 bool IsLiveCommand(Action action) {
     return action == Action::Start || action == Action::Stop || action == Action::Query;
 }
@@ -53,6 +78,10 @@ Watch DescribeWatch(const client::v1::WatchStatus& s) {
             s.revision()};
 }
 
+bool HasViewer(const View& view, const std::string& user) {
+    return std::any_of(view.members.begin(), view.members.end(),
+                       [&](const Member& m) { return !m.host && m.id == user; });
+}
 View MakeView(const client::v1::Roster& roster, std::uint64_t room, std::string title, std::string self) {
     View view{room, roster.revision(), std::move(title), std::move(self), {}};
     bool includes_self = false;
@@ -75,16 +104,18 @@ std::string Session::Connect(std::string credential) {
 
 void Session::CheckDeadline(Time now) const {
     if (operation_ && operation_->expires < expires_ && now >= operation_->expires)
-        throw std::runtime_error(operation_->action == Action::WatchQuery ? "WATCH_REQUEST_TIMEOUT"
-                                 : IsLiveCommand(operation_->action)      ? "LIVE_REQUEST_TIMEOUT"
-                                                                          : "ROOM_REQUEST_TIMEOUT");
+        throw std::runtime_error(IsMicCommand(operation_->action)           ? "MIC_REQUEST_TIMEOUT"
+                                 : operation_->action == Action::WatchQuery ? "WATCH_REQUEST_TIMEOUT"
+                                 : IsLiveCommand(operation_->action)        ? "LIVE_REQUEST_TIMEOUT"
+                                                                            : "ROOM_REQUEST_TIMEOUT");
     if (now >= expires_) throw std::runtime_error(id_.empty() ? "AUTH_TIMEOUT" : "HEARTBEAT_TIMEOUT");
 }
 
 std::string Session::Issue(const Command& cmd, Time now) {
     CheckDeadline(now);
     if (!Connected() || Busy() || cmd.action == Action::Quit) return {};
-    const bool live = IsLiveCommand(cmd.action) || cmd.action == Action::WatchQuery;
+    const bool live =
+        IsMicCommand(cmd.action) || IsLiveCommand(cmd.action) || cmd.action == Action::WatchQuery;
     const auto room = live ? view_.room : cmd.room;
     if (!room) return {};
     auto msg = Request(live ? "live-" + std::to_string(++live_sequence_)
@@ -104,6 +135,25 @@ std::string Session::Issue(const Command& cmd, Time now) {
         case Action::Stop:
             msg.mutable_stop_live()->set_live_id(cmd.target);
             break;
+        case Action::MicApply:
+            msg.mutable_apply_mic()->set_live_id(cmd.live);
+            break;
+        case Action::MicApprove:
+        case Action::MicReject: {
+            auto* d = msg.mutable_decide_mic();
+            d->set_application_id(cmd.target);
+            d->set_live_id(cmd.live);
+            d->set_decision(cmd.action == Action::MicApprove ? client::v1::MIC_APPROVE
+                                                             : client::v1::MIC_REJECT);
+            break;
+        }
+        case Action::MicLeave:
+            msg.mutable_leave_mic()->set_live_id(cmd.live);
+            msg.mutable_leave_mic()->set_application_id(cmd.target);
+            break;
+        case Action::MicQuery:
+            msg.mutable_mic_query()->set_application_id(cmd.target);
+            break;
         case Action::WatchQuery:
             msg.mutable_watch_query()->set_watch_id(cmd.target);
             break;
@@ -113,7 +163,7 @@ std::string Session::Issue(const Command& cmd, Time now) {
         case Action::Quit:
             return {};
     }
-    operation_ = Operation{cmd.action, msg.request_id(), room, now + 5s, cmd.target};
+    operation_ = Operation{cmd.action, msg.request_id(), room, now + 5s, cmd.target, cmd.live};
     return msg.SerializeAsString();
 }
 
@@ -136,6 +186,73 @@ Event Session::WatchUpdate(Watch next, std::uint64_t joined) {
     return {Kind::WatchUpdate, {}, {}, {}, {}, *watch_};
 }
 
+bool Session::IsHost() const {
+    return std::any_of(view_.members.begin(), view_.members.end(),
+                       [this](const Member& m) { return m.id == view_.self && m.host; });
+}
+
+Event Session::MicReply(Mic m, const std::string& request) {
+    if (!operation_ || !IsMicCommand(operation_->action) || request != operation_->request ||
+        operation_->room != view_.room)
+        throw std::runtime_error("CORRELATION_MISMATCH");
+    const auto action = operation_->action;
+    const bool host = IsHost();
+    if ((host ? m.user == view_.self : m.user != view_.self) ||
+        (action != Action::MicApply && operation_->target != m.id))
+        throw std::runtime_error("CORRELATION_MISMATCH");
+
+    // History is read-only, including when the application belongs to an older live.
+    if (action != Action::MicQuery) {
+        if (operation_->live != m.live || view_.live.id != m.live || view_.live.phase != "LIVE" ||
+            !HasViewer(view_, m.user))
+            throw std::runtime_error("CORRELATION_MISMATCH");
+        auto old = mics_.find(m.id);
+        if (action == Action::MicApply) {
+            if (host || m.state != "WAITING" || old != mics_.end())
+                throw std::runtime_error("CORRELATION_MISMATCH");
+        } else {
+            if (old == mics_.end() || old->second.user != m.user || old->second.state == "ENDED" ||
+                m.revision <= old->second.revision)
+                throw std::runtime_error("CORRELATION_MISMATCH");
+            if (action != Action::MicLeave && (!host || old->second.state != "WAITING"))
+                throw std::runtime_error("CORRELATION_MISMATCH");
+            if (m.state != "ENDED" && !(action == Action::MicApprove && m.state == "RESERVED"))
+                throw std::runtime_error("CORRELATION_MISMATCH");
+        }
+        mics_[m.id] = m;
+    }
+    operation_.reset();
+    Event e{Kind::Mic, request};
+    e.mic = std::move(m);
+    return e;
+}
+
+Event Session::MicUpdate(Mic next, bool requested, bool access) {
+    if (next.live != view_.live.id || view_.live.phase != "LIVE") return {Kind::Ignored};
+    const bool host = IsHost();
+    if (requested && !HasViewer(view_, next.user)) throw std::runtime_error("CORRELATION_MISMATCH");
+    if (host ? access || next.user == view_.self : requested || next.user != view_.self)
+        throw std::runtime_error("CORRELATION_MISMATCH");
+    auto prior = mics_.find(next.id);
+    if (prior != mics_.end()) {
+        const auto& old = prior->second;
+        if (old.user != next.user) throw std::runtime_error("CORRELATION_MISMATCH");
+        if (next.revision <= old.revision) return {Kind::Ignored};
+        if (old.state == "ENDED" || requested ||
+            (next.state != "ENDED" && !(old.state == "WAITING" && next.state == "RESERVED") &&
+             !(old.state == "RESERVED" && next.state == "ACTIVE")))
+            throw std::runtime_error("CORRELATION_MISMATCH");
+    } else if (!host || (!requested && (next.state != "ACTIVE" || view_.seat.user != next.user))) {
+        throw std::runtime_error("CORRELATION_MISMATCH");
+    }
+    if (!host && next.state == "ACTIVE" && (!access || !watch_ || watch_->state != "GRANTED"))
+        throw std::runtime_error("CORRELATION_MISMATCH");
+    mics_[next.id] = next;
+    Event e{Kind::Mic};
+    e.mic = std::move(next);
+    return e;
+}
+
 Event Session::Receive(const std::string& bytes, Time now) {
     CheckDeadline(now);
     const auto result = signaling::DecodeSession(bytes);
@@ -144,6 +261,37 @@ Event Session::Receive(const std::string& bytes, Time now) {
 
     const auto& msg = std::get<Envelope>(result);
     const auto& request = msg.request_id();
+    if (msg.has_mic_status()) {
+        if (msg.session_id() != id_ || msg.room_id() != view_.room)
+            throw std::runtime_error("CORRELATION_MISMATCH");
+        return MicReply(DescribeMic(msg.mic_status()), request);
+    }
+    if (msg.has_mic_requested() || msg.has_mic_updated() || msg.has_mic_changed()) {
+        if (!Connected() || msg.session_id() != id_) throw std::runtime_error("CORRELATION_MISMATCH");
+        if (!view_.room) return {Kind::Ignored};
+        if (msg.room_id() != view_.room) throw std::runtime_error("CORRELATION_MISMATCH");
+        if (msg.has_mic_changed()) {
+            const auto& m = msg.mic_changed();
+            if (m.live_id() != view_.live.id || view_.live.phase != "LIVE" ||
+                m.revision() <= view_.seat.revision)
+                return {Kind::Ignored};
+            if (!m.user_id().empty() && !HasViewer(view_, m.user_id()))
+                throw std::runtime_error("CORRELATION_MISMATCH");
+            view_.seat = {m.user_id(), m.revision()};
+            View v{};
+            v.live = view_.live;
+            v.seat = view_.seat;
+            return {Kind::Seat, {}, std::move(v)};
+        }
+        if (msg.has_mic_requested()) {
+            const auto& q = msg.mic_requested();
+            if (q.joined_revision() != joined_) return {Kind::Ignored};
+            return MicUpdate(DescribeMic(q.status()), true, false);
+        }
+        const auto& u = msg.mic_updated();
+        if (u.joined_revision() != joined_) return {Kind::Ignored};
+        return MicUpdate(DescribeMic(u.status()), false, !u.access().empty());
+    }
     if (msg.has_watch_status()) {
         const auto& status = msg.watch_status();
         if (!operation_ || operation_->action != Action::WatchQuery || operation_->request != request ||
@@ -197,9 +345,13 @@ Event Session::Receive(const std::string& bytes, Time now) {
         if (msg.has_live_snapshot()) {
             if (msg.live_snapshot().revision() <= view_.live.revision) return {Kind::Ignored};
             if (view_.live.id != msg.live_snapshot().live_id() ||
-                msg.live_snapshot().phase() != client::v1::LIVE)
+                msg.live_snapshot().phase() != client::v1::LIVE) {
                 watch_.reset();
+                mics_.clear();
+                view_.seat = {};
+            }
             view_.live = FromSnapshot(msg.live_snapshot());
+            if (view_.live.phase == "LIVE" && !view_.seat.revision) view_.seat.revision = 1;
             if (view_.live.phase == "ENDED" || view_.live.id != publishing_) {
                 publishing_.clear();
                 publish_operation_.clear();
@@ -213,6 +365,7 @@ Event Session::Receive(const std::string& bytes, Time now) {
         if (roster.revision() <= view_.revision) return {Kind::Ignored};
         auto next = MakeView(roster, view_.room, view_.title, view_.self);
         next.live = view_.live;
+        next.seat = view_.seat;
         view_ = std::move(next);
         // A push does not complete any outstanding operation.
         return {Kind::Snapshot, "room-event-" + std::to_string(view_.revision), view_};
@@ -228,6 +381,7 @@ Event Session::Receive(const std::string& bytes, Time now) {
             operation_.reset();
             watch_.reset();
             joined_ = 0;
+            mics_.clear();
             view_ = {};
             publishing_.clear();
             publish_operation_.clear();
@@ -238,10 +392,22 @@ Event Session::Receive(const std::string& bytes, Time now) {
             throw std::runtime_error("CORRELATION_MISMATCH");
         if (!view_.room) joined_ = j.roster().revision();
         auto live = view_.live;
+        auto seat = view_.seat;
+        const auto old_live = live.id;
         if (j.has_live() && j.live().revision() > live.revision) live = FromSnapshot(j.live());
         if (!view_.room || j.roster().revision() > view_.revision)
             view_ = MakeView(j.roster(), msg.room_id(), j.room_title(), j.self_user_id());
-        if (live.id != view_.live.id || live.phase != "LIVE") watch_.reset();
+        if (live.id != old_live || live.phase != "LIVE") {
+            watch_.reset();
+            mics_.clear();
+            seat = {};
+        }
+        if (j.has_mic() && j.mic().live_id() == live.id && live.phase == "LIVE" &&
+            j.mic().revision() > seat.revision)
+            seat = {j.mic().user_id(), j.mic().revision()};
+        if (!seat.user.empty() && !HasViewer(view_, seat.user))
+            throw std::runtime_error("CORRELATION_MISMATCH");
+        view_.seat = std::move(seat);
         view_.live = std::move(live);
         operation_.reset();
         return {Kind::Joined, request, view_};
@@ -257,7 +423,7 @@ Event Session::Receive(const std::string& bytes, Time now) {
             (code == "HOST_REQUIRED" || code == "NOT_IN_ROOM" || code == "REQUEST_CONFLICT" ||
              code == "LIVE_ENDED" || code == "LIVE_NOT_FOUND" || code == "OPERATION_NOT_FOUND");
         if (code != "ROOM_BUSY" && code != "ROOM_NOT_FOUND" && code != "INVALID_NICKNAME" && !liveError &&
-            !watchError)
+            !watchError && !(IsMicCommand(operation_->action) && MicError(code)))
             throw std::runtime_error("INVALID_ENVELOPE");
         operation_.reset();
         return {Kind::Rejected, request, {}, code};

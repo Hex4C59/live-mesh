@@ -17,14 +17,19 @@ func main() {
 	stdin := flag.Bool("stdin-stop", false, "stop when stdin closes or receives input")
 	mode := flag.String("mock-media", adapters.Normal, "local simulation: normal, hold-ready, hold-revoke, deny-watch, deny-revoke")
 	format := flag.String("mock-address", "path", "mock address format: path or query")
+	rtc := flag.String("mock-rtc", "off", "local RTC simulation: off, normal, hold-grant, deny-grant, hold-revoke, deny-revoke")
 	flag.Parse()
-	media := adapters.Mock{Mode: *mode, Address: *format}
-	if !media.Valid() {
+	media := adapters.Mock{Mode: *mode, Address: *format, RTC: *rtc}
+	if *rtc == "" || !media.Valid() {
 		fmt.Fprintln(os.Stderr, "START_FAILED invalid mock media mode or address format")
 		os.Exit(1)
 	}
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
-	g, err := gateway.New(os.Getenv("LIVEMESH_TOKEN_A"), os.Getenv("LIVEMESH_TOKEN_B"), logger, media)
+	tokens := gateway.Credentials{"A": os.Getenv("LIVEMESH_TOKEN_A"), "B": os.Getenv("LIVEMESH_TOKEN_B")}
+	if token, ok := os.LookupEnv("LIVEMESH_TOKEN_C"); ok {
+		tokens["C"] = token
+	}
+	g, err := gateway.New(tokens, logger, media)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "START_FAILED", err)
 		os.Exit(1)
@@ -39,7 +44,7 @@ func main() {
 	if *stdin {
 		go func() { var input [1]byte; os.Stdin.Read(input[:]); stop() }()
 	}
-	logger.Info("simulated media", "mock_media", *mode)
+	logger.Info("simulated media", "mock_media", *mode, "mock_rtc", *rtc)
 	fmt.Printf("READY ws://%s/ws\n", l.Addr())
 	if err := g.Serve(ctx, l); err != nil {
 		fmt.Fprintln(os.Stderr, "SERVE_FAILED", err)

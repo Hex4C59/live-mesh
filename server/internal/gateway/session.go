@@ -52,6 +52,16 @@ func (s *Server) claim(x *session, credential string) string {
 		case u.Live != nil:
 			msg.RequestId = "live-event-" + strconv.FormatUint(u.Live.Revision, 10)
 			msg.Payload = &pb.Envelope_LiveSnapshot{LiveSnapshot: u.Live}
+		case u.Requested != nil:
+			msg.RequestId = "mic-request-" + u.Requested.Status.ApplicationId
+			msg.Payload = &pb.Envelope_MicRequested{MicRequested: u.Requested}
+		case u.Updated != nil:
+			m := u.Updated.Status
+			msg.RequestId = "mic-update-" + m.ApplicationId + "-" + strconv.FormatUint(m.Revision, 10)
+			msg.Payload = &pb.Envelope_MicUpdated{MicUpdated: u.Updated}
+		case u.Seat != nil:
+			msg.RequestId = "mic-seat-" + u.Seat.LiveId + "-" + strconv.FormatUint(u.Seat.Revision, 10)
+			msg.Payload = &pb.Envelope_MicChanged{MicChanged: u.Seat}
 		case u.Watch != nil:
 			status := u.Watch.Status
 			msg.RequestId = "watch-event-" + status.WatchId + "-" + strconv.FormatUint(status.Revision, 10)
@@ -161,6 +171,9 @@ func (s *Server) dispatch(x *session, req *pb.Envelope, now time.Time) dispositi
 }
 
 func roomFields(id uint64, r room.Result) []any {
+	if m := r.Mic; m != nil {
+		return []any{"room_id", id, "live_id", m.LiveId, "application_id", m.ApplicationId, "status", m.State.String(), "revoke", m.Revoke.String()}
+	}
 	if w := r.Watch; w != nil {
 		return []any{"room_id", id, "live_id", w.LiveId, "watch_id", w.WatchId, "status", w.State.String(), "generation", w.Generation, "revoke", w.Revoke.String()}
 	}
@@ -184,6 +197,17 @@ func (s *Server) roomCommand(x *session, req *pb.Envelope, sent chan struct{}) d
 		cmd.Action = room.Start
 	case *pb.Envelope_StopLive:
 		cmd.Action, cmd.Target = room.Stop, v.StopLive.LiveId
+	case *pb.Envelope_MicQuery:
+		cmd.Action, cmd.Target = room.QueryMic, v.MicQuery.ApplicationId
+	case *pb.Envelope_DecideMic:
+		cmd.Action, cmd.LiveID, cmd.Target = room.ApproveMic, v.DecideMic.LiveId, v.DecideMic.ApplicationId
+		if v.DecideMic.Decision == pb.MicDecision_MIC_REJECT {
+			cmd.Action = room.RejectMic
+		}
+	case *pb.Envelope_LeaveMic:
+		cmd.Action, cmd.LiveID, cmd.Target = room.LeaveMic, v.LeaveMic.LiveId, v.LeaveMic.ApplicationId
+	case *pb.Envelope_ApplyMic:
+		cmd.Action, cmd.LiveID = room.ApplyMic, v.ApplyMic.LiveId
 	case *pb.Envelope_WatchQuery:
 		cmd.Action, cmd.Target = room.QueryWatch, v.WatchQuery.WatchId
 	case *pb.Envelope_GetOperation:
@@ -196,7 +220,10 @@ func (s *Server) roomCommand(x *session, req *pb.Envelope, sent chan struct{}) d
 	}
 	result := s.lobby.Apply(x.peer, cmd, func(r room.Result) {
 		res := &pb.Envelope{Version: 1, RequestId: req.RequestId}
-		if r.Watch != nil {
+		if r.Mic != nil {
+			res.SessionId, res.RoomId = x.id, req.RoomId
+			res.Payload = &pb.Envelope_MicStatus{MicStatus: r.Mic}
+		} else if r.Watch != nil {
 			res.SessionId, res.RoomId = x.id, req.RoomId
 			res.Payload = &pb.Envelope_WatchStatus{WatchStatus: r.Watch}
 		} else if r.Operation != nil {
@@ -208,7 +235,7 @@ func (s *Server) roomCommand(x *session, req *pb.Envelope, sent chan struct{}) d
 			res.SessionId, res.RoomId = x.id, req.RoomId
 			if cmd.Action == room.Join {
 				res.Payload = &pb.Envelope_Joined{Joined: &pb.Joined{
-					RoomTitle: room.Title, SelfUserId: x.user, Roster: r.Roster, Live: r.Live,
+					RoomTitle: room.Title, SelfUserId: x.user, Roster: r.Roster, Live: r.Live, Mic: r.Seat,
 				}}
 			} else {
 				res.Payload = &pb.Envelope_Left{Left: &pb.Left{Revision: r.Roster.Revision}}

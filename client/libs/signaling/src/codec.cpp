@@ -55,6 +55,40 @@ bool ValidOperation(const client::v1::OperationStatus& op) {
     }
 }
 
+bool ValidSeat(const client::v1::MicChanged& m) {
+    return !m.live_id().empty() && m.seat() == 1 && m.revision();
+}
+bool ValidMic(const client::v1::MicStatus& m) {
+    using namespace client::v1;
+    if (m.application_id().empty() || m.user_id().empty() || m.live_id().empty() || !m.revision())
+        return false;
+    if (m.state() != MIC_ENDED)
+        return (m.state() == MIC_WAITING || m.state() == MIC_RESERVED || m.state() == MIC_ACTIVE) &&
+               m.reason().empty() && m.revoke() == OPERATION_STATE_UNSPECIFIED && m.revoke_reason().empty();
+    // Never pass arbitrary diagnostic text through to a terminal.
+    bool known = false;
+    for (const char* reason : {"WITHDRAWN", "REJECTED", "MIC_FULL", "MIC_BUSY", "MIC_DENIED", "MIC_TIMEOUT",
+                               "RTC_UNSUPPORTED", "WATCH_REQUIRED", "APPROVAL_TIMEOUT", "DEPARTED", "LEFT",
+                               "REMOVED", "LIVE_ENDED", "HOST_ABSENT", "LIVE_NOT_ACTIVE"}) {
+        if (m.reason() == reason) {
+            known = true;
+            break;
+        }
+    }
+    if (!known) return false;
+    switch (m.revoke()) {
+        case OPERATION_STATE_UNSPECIFIED:
+        case PROCESSING:
+        case SUCCEEDED:
+        case PENDING:
+            return m.revoke_reason().empty();
+        case FAILED:
+            return m.revoke_reason() == "REVOKE_DENIED";
+        default:
+            return false;
+    }
+}
+
 bool ValidWatch(const client::v1::WatchStatus& w, bool push) {
     using namespace client::v1;
     if (w.watch_id().empty() || w.live_id().empty() || !w.generation() || !w.revision()) return false;
@@ -104,12 +138,33 @@ DecodeResult DecodeSession(const std::string& data) {
     auto result = Parse(data);
     const auto* response = std::get_if<Envelope>(&result);
     if (!response) return result;
-    if (response->has_joined() || response->has_left() || response->has_room_snapshot() ||
-        response->has_live_snapshot() || response->has_watch_changed() || response->has_watch_status() ||
-        response->has_operation_status() || response->has_publish_access()) {
+    if (response->has_mic_changed() || response->has_mic_status() || response->has_mic_updated() ||
+        response->has_mic_requested() || response->has_joined() || response->has_left() ||
+        response->has_room_snapshot() || response->has_live_snapshot() || response->has_watch_changed() ||
+        response->has_watch_status() || response->has_operation_status() || response->has_publish_access()) {
         if (!response->room_id() || response->session_id().empty()) return DecodeError::InvalidEnvelope;
+        if (response->has_mic_changed() && !ValidSeat(response->mic_changed()))
+            return DecodeError::InvalidEnvelope;
+        if (response->has_mic_status() && !ValidMic(response->mic_status()))
+            return DecodeError::InvalidEnvelope;
+        if (response->has_mic_updated()) {
+            const auto& u = response->mic_updated();
+            if (!u.joined_revision() || !ValidMic(u.status()) ||
+                (!u.access().empty() && u.status().state() != client::v1::MIC_ACTIVE))
+                return DecodeError::InvalidEnvelope;
+        }
+        if (response->has_mic_requested()) {
+            const auto& q = response->mic_requested();
+            if (!q.joined_revision() || !ValidMic(q.status()) ||
+                q.status().state() != client::v1::MIC_WAITING)
+                return DecodeError::InvalidEnvelope;
+        }
         if (response->has_joined()) {
             const auto& j = response->joined();
+            if (j.has_mic() != (j.live().phase() == client::v1::LIVE)) return DecodeError::InvalidEnvelope;
+            if (j.has_mic() && (!ValidSeat(j.mic()) || j.live().phase() != client::v1::LIVE ||
+                                j.mic().live_id() != j.live().live_id()))
+                return DecodeError::InvalidEnvelope;
             if (j.has_live() && !ValidLive(j.live())) return DecodeError::InvalidEnvelope;
             if (j.self_user_id().empty() || !ValidRoster(j.roster(), j.self_user_id()))
                 return DecodeError::InvalidEnvelope;

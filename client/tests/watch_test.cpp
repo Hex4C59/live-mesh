@@ -58,6 +58,10 @@ struct WatchTest : testing::Test {
         l->set_live_id("L1");
         l->set_revision(2);
         l->set_phase(pb::LIVE);
+        auto* seat = j->mutable_mic();
+        seat->set_live_id("L1");
+        seat->set_revision(1);
+        seat->set_seat(1);
         receive(joined);
     }
 };

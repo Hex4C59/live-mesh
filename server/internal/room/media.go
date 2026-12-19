@@ -9,6 +9,7 @@ import (
 // Media runs outside the actor. Job and event identifiers are internal;
 // no WebSocket request can supply a provider event.
 type Media interface {
+	SupportsRTC() bool
 	Run(context.Context, <-chan MediaJob, chan<- MediaEvent)
 }
 
@@ -20,9 +21,12 @@ const (
 	RenewWatch
 	RevokeWatch
 	RevokeLive
+	RequestMic
+	RevokeMic
 )
 
 type MediaJob struct {
+	ApplicationID                  string
 	RoomID                         uint64
 	LiveID, OperationID, PublishID string
 	Revision                       uint64
@@ -38,6 +42,7 @@ const (
 	Ready
 	PublishDenied
 	WatchDenied
+	MicDenied
 	Revoked
 	RevokeDenied
 )
@@ -63,6 +68,10 @@ func (o *operation) receiveRevoke(e MediaEvent) {
 // Only the actor consumes provider events. A late revoke belongs to its own
 // operation even when another broadcast is already on the air.
 func (s *state) consume(e MediaEvent) {
+	if e.Job.ApplicationID != "" {
+		s.consumeMic(e)
+		return
+	}
 	if e.Job.WatchID != "" {
 		s.consumeWatch(e)
 		return
@@ -88,7 +97,7 @@ func (s *state) consume(e MediaEvent) {
 		current.reference = e.Reference
 		m, ok := s.members[owner]
 		if ok && m.joined == current.applicant && m.peer.Notify != nil {
-			m.peer.Notify(Update{Invalid: s.delivery(owner), Access: &pb.PublishAccess{LiveId: e.Job.LiveID, OperationId: e.Job.OperationID, Access: e.Access}})
+			m.peer.Notify(Update{Invalid: s.delivery(owner, publishing), Access: &pb.PublishAccess{LiveId: e.Job.LiveID, OperationId: e.Job.OperationID, Access: e.Access}})
 		}
 	case Ready:
 		if current.reference == "" || current.reference != e.Reference {
@@ -103,4 +112,14 @@ func (s *state) consume(e MediaEvent) {
 		op.status, op.reason = pb.OperationState_FAILED, "PUBLISH_DENIED"
 		b.transition(e.Job.LiveID, pb.LivePhase_ENDED)
 	}
+}
+
+// The actor is the only producer. Reserve one stop and one cleanup per
+// outstanding watch or guest authorization before admitting any new job.
+func (s *state) freeJobs() int {
+	free := cap(s.live.jobs) - len(s.live.jobs) - 1 - len(s.activeWatchByUser)
+	if s.seat != nil {
+		free--
+	}
+	return free
 }

@@ -17,7 +17,7 @@ func TestMockOrderAC06AC07AC10AC13(t *testing.T) {
 				defer cancel()
 				jobs := make(chan room.MediaJob, 4)
 				events := make(chan room.MediaEvent, 8)
-				go (Mock{mode, "path"}).Run(ctx, jobs, events)
+				go (Mock{Mode: mode, Address: "path"}).Run(ctx, jobs, events)
 				jobs <- room.MediaJob{LiveID: "L1", OperationID: "S1", PublishID: "P1", Action: room.RevokeLive}
 				jobs <- room.MediaJob{Action: room.Publish, LiveID: "L1", OperationID: "P1", PublishID: "P1"}
 				jobs <- room.MediaJob{Action: room.Publish, LiveID: "L2", OperationID: "P2", PublishID: "P2"}
@@ -60,7 +60,7 @@ func TestMockShutdownAC22(t *testing.T) {
 		jobs := make(chan room.MediaJob)
 		events := make(chan room.MediaEvent)
 		done := make(chan struct{})
-		go func() { (Mock{Normal, "path"}).Run(ctx, jobs, events); close(done) }()
+		go func() { (Mock{Mode: Normal, Address: "path"}).Run(ctx, jobs, events); close(done) }()
 		jobs <- room.MediaJob{Action: room.Publish, LiveID: "L1", OperationID: "P1", PublishID: "P1"}
 		synctest.Wait()
 		// Nobody can receive this event during shutdown.
@@ -80,7 +80,7 @@ func TestWatchUnknownActionAC01AC02AC13(t *testing.T) {
 		defer cancel()
 		jobs := make(chan room.MediaJob, 1)
 		events := make(chan room.MediaEvent, 2)
-		go (Mock{Normal, "path"}).Run(ctx, jobs, events)
+		go (Mock{Mode: Normal, Address: "path"}).Run(ctx, jobs, events)
 		jobs <- room.MediaJob{RoomID: room.ID, LiveID: "L1", OperationID: "P1", PublishID: "P1"}
 		synctest.Wait()
 		if len(events) > 0 {
@@ -95,7 +95,7 @@ func TestWatchGrantAC06AC12AC20(t *testing.T) {
 		defer cancel()
 		jobs := make(chan room.MediaJob, 1)
 		events := make(chan room.MediaEvent, 4)
-		go (Mock{Normal, "path"}).Run(ctx, jobs, events)
+		go (Mock{Mode: Normal, Address: "path"}).Run(ctx, jobs, events)
 		pub := room.MediaJob{Action: room.Publish, LiveID: "L1", OperationID: "P1", PublishID: "P1"}
 		jobs <- pub
 		synctest.Wait()
@@ -123,12 +123,12 @@ func TestWatchGrantAC06AC12AC20(t *testing.T) {
 }
 
 func TestWatchMockRulesAC06AC12AC20(t *testing.T) {
-	if (Mock{"other", "path"}).Valid() || (Mock{Normal, "other"}).Valid() {
+	if (Mock{Mode: "other", Address: "path"}).Valid() || (Mock{Mode: Normal, Address: "other"}).Valid() {
 		t.Fatal("invalid config")
 	}
 	for format, prefix := range map[string]string{"path": "mock://one.invalid/", "query": "mock://two.invalid/access?kind="} {
 		for _, mode := range []string{Normal, DenyWatch, DenyRevoke} {
-			conf := Mock{mode, format}
+			conf := Mock{Mode: mode, Address: format}
 			if !conf.Valid() {
 				t.Fatal("invalid mode")
 			}
@@ -170,6 +170,54 @@ func TestWatchMockRulesAC06AC12AC20(t *testing.T) {
 			watch.Generation = 1
 			if len(sim.process(watch)) != 0 || len(sim.watches) != 0 {
 				t.Fatal("late watch survived cancellation")
+			}
+		}
+	}
+}
+
+func TestMicCapabilityAC03AC30(t *testing.T) {
+	for _, mode := range []string{"", "off", "normal", "hold-grant", "deny-grant", "deny-revoke", "hold-revoke", "unknown"} {
+		m := Mock{Mode: Normal, Address: "path", RTC: mode}
+		if m.Valid() != (mode != "unknown") || m.SupportsRTC() != (mode != "" && mode != "off" && mode != "unknown") {
+			t.Errorf("bad mode %q", mode)
+		}
+	}
+}
+
+func TestMockMicAC12AC13AC14AC19(t *testing.T) {
+	for _, format := range []string{"path", "query"} {
+		for _, mode := range []string{Normal, "hold-grant", "deny-grant", HoldRevoke, DenyRevoke} {
+			s := newSimulation(Mock{Mode: Normal, RTC: mode, Address: format})
+			ref := s.process(room.MediaJob{Action: room.Publish, LiveID: "L1"})[0].Reference
+			j := room.MediaJob{LiveID: "L1", Action: room.RequestMic, ApplicationID: "Q1", Reference: ref}
+			e := s.process(j)
+			switch mode {
+			case "deny-grant":
+				if len(e) != 1 || e[0].Result != room.MicDenied {
+					t.Fatal("no denial")
+				}
+				continue
+			case "hold-grant":
+				if len(e) != 0 {
+					t.Fatal("not held")
+				}
+			default:
+				if len(e) != 1 || e[0].Access == "" || e[0].Result != room.Granted || strings.Contains(e[0].Access, "?") != (format == "query") {
+					t.Fatal("no private grant")
+				}
+			}
+			r := j
+			r.Action = room.RevokeMic
+			e = s.process(r)
+			if mode == HoldRevoke {
+				if len(e) != 0 {
+					t.Fatal("not held")
+				}
+			} else if len(e) != 1 || (e[0].Result == room.RevokeDenied) != (mode == DenyRevoke) {
+				t.Fatal("wrong revoke")
+			}
+			if mode != DenyRevoke && len(s.process(j)) != 0 {
+				t.Fatal("revived grant")
 			}
 		}
 	}

@@ -1,4 +1,4 @@
-// Package room serializes membership and broadcast changes for the single preset room.
+// Package room serializes membership, broadcast and mic changes for the single preset room.
 package room
 
 import (
@@ -27,11 +27,14 @@ type Peer struct {
 
 // All payloads are immutable after a room turn. The gateway adds per-peer headers.
 type Update struct {
-	Invalid <-chan struct{}
-	Roster  *pb.Roster
-	Live    *pb.LiveSnapshot
-	Access  *pb.PublishAccess
-	Watch   *pb.WatchChanged
+	Requested *pb.MicRequested
+	Updated   *pb.MicUpdated
+	Seat      *pb.MicChanged
+	Invalid   <-chan struct{}
+	Roster    *pb.Roster
+	Live      *pb.LiveSnapshot
+	Access    *pb.PublishAccess
+	Watch     *pb.WatchChanged
 }
 
 type Action uint8
@@ -43,9 +46,15 @@ const (
 	Stop
 	Query
 	QueryWatch
+	ApplyMic
+	ApproveMic
+	RejectMic
+	LeaveMic
+	QueryMic
 )
 
 type Command struct {
+	LiveID    string
 	Action    Action
 	RoomID    uint64
 	RequestID string
@@ -54,6 +63,8 @@ type Command struct {
 }
 
 type Result struct {
+	Seat      *pb.MicChanged
+	Mic       *pb.MicStatus
 	Watch     *pb.WatchStatus
 	Live      *pb.LiveSnapshot
 	Operation *pb.OperationStatus
@@ -65,6 +76,35 @@ type Result struct {
 // A nonzero loss time marks an unexpected disconnect, not a regular departure.
 type Departure struct{ LostAt time.Time }
 
+type receipt struct {
+	action       Action
+	target, live string
+	op           *operation
+	mic          *micApplication
+	code         string
+}
+
+func (p *Peer) remember(c command, r receipt) {
+	if p.requests == nil {
+		p.requests = make(map[string]receipt)
+	}
+	r.action, r.target, r.live = c.Action, c.Target, c.LiveID
+	p.requests[c.RequestID] = r
+}
+
+func (r receipt) replay(c command) Result {
+	if c.Action != r.action || c.Target != r.target || c.LiveID != r.live {
+		return Result{Code: "REQUEST_CONFLICT"}
+	}
+	if r.op != nil {
+		return r.op.response()
+	}
+	if r.mic != nil {
+		return r.mic.result()
+	}
+	return Result{Code: r.code}
+}
+
 type command struct {
 	departure Departure
 	peer      *Peer
@@ -74,13 +114,14 @@ type command struct {
 }
 
 type Actor struct {
-	commands  chan command
-	stops     chan command
-	jobs      chan MediaJob
-	events    chan MediaEvent
-	cleanup   chan command
-	stopped   chan struct{}
-	remaining int
+	supportsRTC func() bool
+	commands    chan command
+	stops       chan command
+	jobs        chan MediaJob
+	events      chan MediaEvent
+	cleanup     chan command
+	stopped     chan struct{}
+	remaining   int
 }
 
 func newActor() *Actor {
@@ -96,6 +137,7 @@ func newActor() *Actor {
 
 func New(media Media) *Actor {
 	a := newActor()
+	a.supportsRTC = media.SupportsRTC
 	go func() {
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan struct{})
@@ -145,13 +187,18 @@ func (a *Actor) Detach(p *Peer, exit Departure) Result {
 }
 
 type member struct {
-	delivery chan struct{}
+	delivery [purposeCount]chan struct{}
 	peer     *Peer
 	joined   uint64
 	value    *pb.Member
 }
 
 type state struct {
+	seatRevision      uint64
+	seat              *micApplication
+	micByID           map[string]*micApplication
+	micByUser         map[string]*micApplication
+	supportsRTC       func() bool
 	watchByID         map[string]*watch // Includes failed and revoked records for private queries.
 	activeWatchByUser map[string]*watch
 	live              broadcasts
@@ -163,6 +210,9 @@ func (a *Actor) run() {
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	s := state{
+		micByID:           make(map[string]*micApplication),
+		micByUser:         make(map[string]*micApplication),
+		supportsRTC:       a.supportsRTC,
 		watchByID:         make(map[string]*watch),
 		activeWatchByUser: make(map[string]*watch),
 		members:           make(map[string]member),
@@ -193,6 +243,7 @@ func (a *Actor) run() {
 			if previous != s.live.current {
 				s.announce()
 				if s.live.current.Phase == pb.LivePhase_LIVE {
+					s.seatRevision = 1
 					for _, m := range s.members {
 						s.applyWatch(m)
 					}
@@ -221,6 +272,9 @@ func (a *Actor) run() {
 		}
 		if c.Action == Join && r.Changed && r.Code == "JOINED" {
 			s.applyWatch(s.members[c.peer.User])
+			if c.peer.User == owner && s.seat != nil && s.seat.phase == pb.MicState_MIC_ACTIVE {
+				s.notifyMic(s.seat, owner, "")
+			}
 		}
 		c.done <- r
 	}
@@ -246,26 +300,45 @@ func (s *state) apply(c command) Result {
 	switch c.Action {
 	case Leave:
 		return s.remove(p, Departure{})
-	case Start, Stop, Query, QueryWatch:
-		m, ok := s.members[p.User]
-		if !ok || m.peer != p {
-			return Result{Code: "NOT_IN_ROOM"}
+	case Join:
+		return s.join(c)
+	}
+	m, ok := s.members[p.User]
+	if !ok || m.peer != p {
+		return Result{Code: "NOT_IN_ROOM"}
+	}
+	switch c.Action {
+	case QueryMic:
+		q := s.micByID[c.Target]
+		if q == nil || p.User != owner && q.user != p.User {
+			return Result{Code: "MIC_NOT_FOUND"}
 		}
-		if c.Action == QueryWatch {
-			w := s.watchByID[c.Target]
-			if w == nil || w.user != p.User {
-				return Result{Code: "WATCH_NOT_FOUND"}
-			}
-			return Result{Code: "WATCH_STATUS", Watch: w.status()}
+		return q.result()
+	case ApplyMic, ApproveMic, RejectMic, LeaveMic:
+		if old, ok := p.requests[c.RequestID]; ok {
+			return old.replay(c)
 		}
+		r := s.micCommand(c)
+		p.remember(c, receipt{mic: s.micByID[r.Mic.GetApplicationId()], code: r.Code})
+		return r
+	case QueryWatch:
+		w := s.watchByID[c.Target]
+		if w == nil || w.user != p.User {
+			return Result{Code: "WATCH_NOT_FOUND"}
+		}
+		return Result{Code: "WATCH_STATUS", Watch: w.status()}
+	case Start, Stop, Query:
 		if p.User != owner {
 			return Result{Code: "HOST_REQUIRED"}
 		}
 		return s.control(c)
-	case Join:
 	default:
 		return Result{Code: "UNEXPECTED_PAYLOAD"}
 	}
+}
+
+func (s *state) join(c command) Result {
+	p := c.peer
 	if len(c.Nickname) > 64 {
 		return Result{Code: "INVALID_NICKNAME"}
 	}
@@ -289,33 +362,100 @@ func (s *state) apply(c command) Result {
 		s.members[p.User] = member{peer: p, joined: s.revision + 1, value: &pb.Member{UserId: p.User, Nickname: c.Nickname, Role: role}}
 		s.revision++
 	}
-	return Result{Code: "JOINED", Roster: s.snapshot(), Live: s.live.current}
+	return Result{Code: "JOINED", Roster: s.snapshot(), Live: s.live.current, Seat: s.seatView()}
 }
 
-// Invalidates access waiting behind slower writes, never an unrelated reply.
-func (s *state) invalidate(user string) {
+type purpose int
+
+const (
+	publishing purpose = iota
+	watching
+	speaking
+	purposeCount
+)
+
+// A viewer can hold both a watch and a mic. Cancel only superseded deliveries.
+func (s *state) invalidate(user string, p purpose) {
 	m := s.members[user]
-	if m.delivery != nil {
-		close(m.delivery)
-		m.delivery = nil
+	if ch := m.delivery[p]; ch != nil {
+		close(ch)
+		m.delivery[p] = nil
 		s.members[user] = m
 	}
 }
 
-func (s *state) delivery(user string) <-chan struct{} {
-	s.invalidate(user)
+func (s *state) invalidateAll(user string) {
+	for p := purpose(0); p < purposeCount; p++ {
+		s.invalidate(user, p)
+	}
+}
+
+func (s *state) delivery(user string, p purpose) <-chan struct{} {
+	s.invalidate(user, p)
 	m := s.members[user]
-	m.delivery = make(chan struct{})
+	m.delivery[p] = make(chan struct{})
 	s.members[user] = m
-	return m.delivery
+	return m.delivery[p]
 }
 
 func (s *state) remove(p *Peer, exit Departure) Result {
 	if s.members[p.User].peer == p {
+		if p.User == owner {
+			for _, q := range s.micByUser {
+				if q.phase != pb.MicState_MIC_ACTIVE {
+					s.endMic(q, "HOST_ABSENT", owner)
+				}
+			}
+		} else {
+			s.endMic(s.micByUser[p.User], "DEPARTED", p.User)
+		}
 		s.leaveWatch(p.User, exit)
-		s.invalidate(p.User)
+		s.invalidateAll(p.User)
 		delete(s.members, p.User)
 		s.revision++
 	}
 	return Result{Code: "LEFT", Roster: s.snapshot()}
+}
+
+// Recheck deadlines before consuming an event even if the timer and input
+// were ready together. The timer also wakes an otherwise idle room.
+func (s *state) expire(now time.Time) {
+	for _, q := range s.micByUser {
+		if !q.deadline.IsZero() && !now.Before(q.deadline) {
+			if q.phase == pb.MicState_MIC_RESERVED {
+				s.endMic(q, "MIC_TIMEOUT", "")
+			} else {
+				s.endMic(q, "APPROVAL_TIMEOUT", "")
+			}
+		}
+	}
+	for _, w := range s.activeWatchByUser {
+		if !w.deadline.IsZero() && !now.Before(w.deadline) {
+			if w.state == pb.WatchState_WATCH_RECOVERABLE {
+				s.endWatch(w, pb.WatchState_WATCH_EXPIRED, "", true)
+			} else {
+				s.endWatch(w, pb.WatchState_WATCH_FAILED, "WATCH_TIMEOUT", true)
+			}
+		}
+	}
+}
+
+func (s *state) wake(timer *time.Timer) <-chan time.Time {
+	var next time.Time
+	for _, q := range s.micByUser {
+		if !q.deadline.IsZero() && (next.IsZero() || q.deadline.Before(next)) {
+			next = q.deadline
+		}
+	}
+	for _, w := range s.activeWatchByUser {
+		if !w.deadline.IsZero() && (next.IsZero() || w.deadline.Before(next)) {
+			next = w.deadline
+		}
+	}
+	if next.IsZero() {
+		timer.Stop()
+		return nil
+	}
+	timer.Reset(time.Until(next))
+	return timer.C
 }
