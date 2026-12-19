@@ -14,6 +14,7 @@
 | [`live-lifecycle/`](live-lifecycle/AGENTS.md) | 目录 | 已验收的本机模拟开关播与场次隔离规格，详见其内部 AGENTS.md |
 | [`media-authorization/`](media-authorization/AGENTS.md) | 目录 | 已验收的本机发布和观看授权、换发与撤权规格，详见其内部 AGENTS.md |
 | [`mic-seats/`](mic-seats/AGENTS.md) | 目录 | 已验收的模拟嘉宾麦位申请、审批、释放与撤权规格，详见其内部 AGENTS.md |
+| [`room-profile/`](room-profile/AGENTS.md) | 目录 | 已验收的房间资料持久化与离线改名规格，详见其内部 AGENTS.md |
 
 ## 模块约束
 

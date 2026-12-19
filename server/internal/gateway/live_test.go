@@ -89,7 +89,7 @@ func TestLiveFirstAC03AC19(t *testing.T) {
 
 func TestLivePrivateAC06AC07AC23(t *testing.T) {
 	var buf bytes.Buffer
-	s, err := New(Credentials{"A": "test-token-a", "B": "test-token-b"}, slog.New(slog.NewJSONHandler(&buf, nil)), adapters.Mock{Mode: adapters.Normal, Address: "path"})
+	s, err := New(testProfile(), Credentials{"A": "test-token-a", "B": "test-token-b"}, slog.New(slog.NewJSONHandler(&buf, nil)), adapters.Mock{Mode: adapters.Normal, Address: "path"})
 	if err != nil {
 		t.Fatal(err)
 	}

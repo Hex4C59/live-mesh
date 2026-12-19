@@ -12,7 +12,7 @@ import (
 )
 
 func act(a *Actor, p *Peer, action Action, id, target string) Result {
-	return a.Apply(p, Command{Action: action, RoomID: ID, RequestID: id, Target: target}, nil)
+	return a.Apply(p, Command{Action: action, RoomID: PresetID, RequestID: id, Target: target}, nil)
 }
 
 func TestLiveAdmissionAC01AC03AC19(t *testing.T) {
@@ -33,7 +33,7 @@ func TestLiveAdmissionAC01AC03AC19(t *testing.T) {
 		t.Fatal("side effect from rejected command")
 	}
 	var before int
-	result := a.Apply(host, Command{Action: Start, RoomID: ID, RequestID: "one"}, func(r Result) { before = len(out) })
+	result := a.Apply(host, Command{Action: Start, RoomID: PresetID, RequestID: "one"}, func(r Result) { before = len(out) })
 	if result.Operation.GetLiveId() == "" || before != 0 || len(out) != 1 || out[0].Live.GetPhase() != pb.LivePhase_PREPARING {
 		t.Fatal("no ordered start receipt and snapshot")
 	}
@@ -129,7 +129,7 @@ func TestLiveDeadlinesAC09AC12(t *testing.T) {
 }
 
 func controlledActor() *Actor {
-	a := newActor()
+	a := newActor(testProfile())
 	go func() { a.run(); close(a.stopped) }()
 	return a
 }
@@ -384,7 +384,7 @@ func TestLiveReturnAC16AC17AC18(t *testing.T) {
 
 func TestLiveReservedStopAC22(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		a := newActor()
+		a := newActor(testProfile())
 		a.commands = make(chan command, 1)
 		a.jobs = make(chan MediaJob, 2)
 		go func() { a.run(); close(a.stopped) }()
@@ -396,7 +396,7 @@ func TestLiveReservedStopAC22(t *testing.T) {
 		// Hold the actor inside a test callback and fill the ordinary queue.
 		release := make(chan struct{})
 		var wg sync.WaitGroup
-		wg.Go(func() { a.Apply(host, Command{Action: Join, RoomID: ID}, func(Result) { <-release }) })
+		wg.Go(func() { a.Apply(host, Command{Action: Join, RoomID: PresetID}, func(Result) { <-release }) })
 		synctest.Wait()
 		var query, stop Result
 		wg.Go(func() { query = act(a, host, Query, "lookup", "P1") })

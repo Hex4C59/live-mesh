@@ -34,7 +34,7 @@ func (f *micFixture) events(user string) []Update {
 
 func newMicFixture(t *testing.T, enabled bool) *micFixture {
 	t.Helper()
-	f := &micFixture{a: newActor(), updates: map[string][]Update{}}
+	f := &micFixture{a: newActor(testProfile()), updates: map[string][]Update{}}
 	f.rtc.Store(enabled)
 	f.a.supportsRTC = f.rtc.Load
 	go func() { f.a.run(); close(f.a.stopped) }()
@@ -54,7 +54,7 @@ func (f *micFixture) watch(t *testing.T, p *Peer) {
 }
 
 func (f *micFixture) mic(p *Peer, action Action, id, q string) Result {
-	return f.a.Apply(p, Command{Action: action, RequestID: id, RoomID: ID, LiveID: "L1", Target: q}, nil)
+	return f.a.Apply(p, Command{Action: action, RequestID: id, RoomID: PresetID, LiveID: "L1", Target: q}, nil)
 }
 
 func TestMicEligibilityAC02AC03(t *testing.T) {
@@ -105,7 +105,7 @@ func TestMicDecisionAC06AC07(t *testing.T) {
 				t.Fatal("C saw details")
 			}
 		}
-		if r := f.a.Apply(f.host, Command{Action: ApproveMic, RoomID: ID, LiveID: "wrong", Target: "Q1", RequestID: "bad"}, nil); r.Mic != nil {
+		if r := f.a.Apply(f.host, Command{Action: ApproveMic, RoomID: PresetID, LiveID: "wrong", Target: "Q1", RequestID: "bad"}, nil); r.Mic != nil {
 			t.Fatal("wrong live")
 		}
 		p, op, reason := f.b, LeaveMic, "WITHDRAWN"
@@ -493,7 +493,7 @@ func TestMicStopAC18(t *testing.T) {
 		if seat := f.seatView(); seat.LiveId != "L2" || seat.UserId != "" || seat.Revision != 1 {
 			t.Fatal("old seat")
 		}
-		r := f.a.Apply(f.b, Command{Action: ApplyMic, RoomID: ID, LiveID: "L2", RequestID: "next"}, nil)
+		r := f.a.Apply(f.b, Command{Action: ApplyMic, RoomID: PresetID, LiveID: "L2", RequestID: "next"}, nil)
 		if r.Mic.GetApplicationId() != "Q2" {
 			t.Fatal("old application survived")
 		}
@@ -598,8 +598,8 @@ func TestMicOldResultsAC18AC20(t *testing.T) {
 	for range 2 {
 		f.a.events <- grantWatch(takeJob(t, f.a))
 	}
-	f.a.Apply(f.c, Command{Action: ApplyMic, RoomID: ID, LiveID: "L2", RequestID: "again"}, nil)
-	f.a.Apply(f.host, Command{Action: ApproveMic, RoomID: ID, LiveID: "L2", Target: "Q4", RequestID: "other"}, nil)
+	f.a.Apply(f.c, Command{Action: ApplyMic, RoomID: PresetID, LiveID: "L2", RequestID: "again"}, nil)
+	f.a.Apply(f.host, Command{Action: ApproveMic, RoomID: PresetID, LiveID: "L2", Target: "Q4", RequestID: "other"}, nil)
 	f.a.events <- micGrant(takeJob(t, f.a))
 	f.a.events <- micGrant(stale)
 	f.a.events <- MediaEvent{Job: stop, Result: RevokeDenied}

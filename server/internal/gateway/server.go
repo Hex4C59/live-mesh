@@ -16,6 +16,7 @@ import (
 )
 
 type Server struct {
+	profile     room.Profile
 	lobby       *room.Actor
 	identity    map[string]string
 	log         *slog.Logger
@@ -30,7 +31,10 @@ type Server struct {
 // Credentials maps preset user IDs to loopback-only test tokens.
 type Credentials map[string]string
 
-func New(tokens Credentials, log *slog.Logger, media room.Media) (*Server, error) {
+func New(profile room.Profile, tokens Credentials, log *slog.Logger, media room.Media) (*Server, error) {
+	if !profile.Valid() {
+		return nil, errors.New("INVALID_PROFILE")
+	}
 	identity := make(map[string]string, len(tokens))
 	if tokens["A"] == "" || tokens["B"] == "" {
 		return nil, errors.New("missing host or viewer credential")
@@ -44,7 +48,7 @@ func New(tokens Credentials, log *slog.Logger, media room.Media) (*Server, error
 	if media == nil {
 		return nil, errors.New("missing media adapter")
 	}
-	return &Server{lobby: room.New(media), identity: identity, active: make(map[string]*session), log: log}, nil
+	return &Server{profile: profile, lobby: room.New(profile, media), identity: identity, active: make(map[string]*session), log: log}, nil
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {

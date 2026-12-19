@@ -8,5 +8,7 @@ Go 后台的内部实现。
 | :--- | :--- | :--- |
 | `signaling/` | 目录 | 客户端业务信令解析与契约测试，详见其内部 AGENTS.md |
 | `gateway/` | 目录 | WebSocket 连接与会话，详见其内部 AGENTS.md |
+| [`roomstore/`](roomstore/AGENTS.md) | 目录 | PostgreSQL 房间资料初始化、读取和离线改名，详见其内部 AGENTS.md |
+| [`testdb/`](testdb/AGENTS.md) | 目录 | 仅供集成测试使用的 PostgreSQL 隔离环境，详见其内部 AGENTS.md |
 | `room/` | 目录 | 预置房间、成员、角色、场次、观看授权与麦位的串行管理，详见其内部 AGENTS.md |
 | [`adapters/`](adapters/AGENTS.md) | 目录 | 进程内模拟发布、观看、麦位、换发、就绪和撤权，详见其内部 AGENTS.md |

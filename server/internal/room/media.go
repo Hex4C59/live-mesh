@@ -95,9 +95,9 @@ func (s *state) consume(e MediaEvent) {
 			return
 		}
 		current.reference = e.Reference
-		m, ok := s.members[owner]
+		m, ok := s.members[s.profile.Owner]
 		if ok && m.joined == current.applicant && m.peer.Notify != nil {
-			m.peer.Notify(Update{Invalid: s.delivery(owner, publishing), Access: &pb.PublishAccess{LiveId: e.Job.LiveID, OperationId: e.Job.OperationID, Access: e.Access}})
+			m.peer.Notify(Update{Invalid: s.delivery(s.profile.Owner, publishing), Access: &pb.PublishAccess{LiveId: e.Job.LiveID, OperationId: e.Job.OperationID, Access: e.Access}})
 		}
 	case Ready:
 		if current.reference == "" || current.reference != e.Reference {

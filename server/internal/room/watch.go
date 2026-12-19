@@ -70,7 +70,7 @@ func (s *state) applyWatch(m member) {
 		return
 	}
 	id := "W" + strconv.Itoa(len(s.watchByID)+1)
-	job := MediaJob{RoomID: ID, LiveID: live.LiveId, Revision: live.Revision,
+	job := MediaJob{RoomID: s.profile.ID, LiveID: live.LiveId, Revision: live.Revision,
 		OperationID: id, WatchID: id, Generation: 1, Action: RequestWatch, Reference: stream.reference}
 	w := &watch{user: m.peer.User, joined: m.joined, job: job, state: pb.WatchState_WATCH_REQUESTING, revision: 1}
 	s.watchByID[id] = w

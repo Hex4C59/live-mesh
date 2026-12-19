@@ -8,7 +8,6 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -29,7 +28,7 @@ type console struct {
 func startConsole(t *testing.T, ctx context.Context, url, token string) *console {
 	t.Helper()
 	cmd := exec.CommandContext(ctx, executable(t, "LIVEMESH_CLIENT"), "--endpoint", url)
-	cmd.Env = append(os.Environ(), "LIVEMESH_TOKEN="+token)
+	cmd.Env = append(childEnv(), "LIVEMESH_TOKEN="+token)
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)

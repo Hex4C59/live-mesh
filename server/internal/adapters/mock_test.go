@@ -81,7 +81,7 @@ func TestWatchUnknownActionAC01AC02AC13(t *testing.T) {
 		jobs := make(chan room.MediaJob, 1)
 		events := make(chan room.MediaEvent, 2)
 		go (Mock{Mode: Normal, Address: "path"}).Run(ctx, jobs, events)
-		jobs <- room.MediaJob{RoomID: room.ID, LiveID: "L1", OperationID: "P1", PublishID: "P1"}
+		jobs <- room.MediaJob{RoomID: room.PresetID, LiveID: "L1", OperationID: "P1", PublishID: "P1"}
 		synctest.Wait()
 		if len(events) > 0 {
 			t.Fatal("missing purpose produced media access")

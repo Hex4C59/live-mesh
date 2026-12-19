@@ -2,7 +2,9 @@
 
 **分布式实时互动直播应用**　目标是用 Go 处理直播间、场次、权限、长连接和高并发互动，用 C/C++ 开发 Windows 主播端与观众端。客户端直接连接外部媒体服务，音视频数据不经过业务后台。
 
-> **当前状态**　M1.4 [观看授权与撤权](#观看授权与撤权)已于 2026-12-19 验收。[正式规格](openspec/specs/media-authorization/spec.md) · [验证与验收记录](openspec/changes/archive/2026-12-19-add-media-authorization/tasks.md#验证记录)。M1.5 [模拟嘉宾麦位](#模拟嘉宾麦位)与 M1 本机业务联合演示已于 2026-12-19 验收。[麦位规格](openspec/specs/mic-seats/spec.md) · [验证与验收记录](openspec/changes/archive/2026-12-19-add-mic-seats/tasks.md#验证记录)。可使用一个本机后台和最多三个独立 Windows 控制台，尚未接入真实音视频。请使用同批构建的 Go 后台和 Windows 客户端，旧客户端不能识别新增推送。
+> **M2.1 已于 2026-12-20 验收**　后台启动需要 PostgreSQL。请先[初始化房间资料](#初始化房间资料)，再启动服务。[停服改名](#停服改名)后重新进房能看到新标题。详见[正式规格](openspec/specs/room-profile/spec.md)及[验证与验收记录](openspec/changes/archive/2026-12-20-persist-room-profile/tasks.md#验证记录)。
+
+> **M1 验收范围**　M1.4 [观看授权与撤权](#观看授权与撤权)已于 2026-12-19 验收。[正式规格](openspec/specs/media-authorization/spec.md) · [验证与验收记录](openspec/changes/archive/2026-12-19-add-media-authorization/tasks.md#验证记录)。M1.5 [模拟嘉宾麦位](#模拟嘉宾麦位)与 M1 本机业务联合演示已于 2026-12-19 验收。[麦位规格](openspec/specs/mic-seats/spec.md) · [验证与验收记录](openspec/changes/archive/2026-12-19-add-mic-seats/tasks.md#验证记录)。可使用一个本机后台和最多三个独立 Windows 控制台，尚未接入真实音视频。请使用同批构建的 Go 后台和 Windows 客户端，旧客户端不能识别新增推送。
 
 M1.3 [模拟开关播](#开播与关播演示)已于 2026-12-19 验收。[24 个验收场景](openspec/specs/live-lifecycle/spec.md) · [验证记录](openspec/changes/archive/2026-12-19-add-live-lifecycle/tasks.md#验证记录)。
 
@@ -55,7 +57,51 @@ go build ./...
 go test ./...
 ```
 
-[后台入口](server/main.go)启动时需要两份临时凭据，见下方演示。[业务信令测试](server/internal/signaling/)使用已生成的 Go 类型，普通构建与单测无需运行 protoc 或启动 C++ 程序。
+[后台入口](server/main.go)启动前需要[初始化房间资料](#初始化房间资料)，另备两份临时凭据，见下方演示。[业务信令测试](server/internal/signaling/)使用已生成的 Go 类型，普通构建与单测无需运行 protoc 或启动 C++ 程序。
+
+### 初始化房间资料
+
+在专用 PostgreSQL 数据库中首次初始化。使用 PowerShell 7，配置保留在后台终端。管理命令不需要 A、B 的登录凭据，也不监听网络。
+
+```powershell
+go build -o ./out/livemesh.exe ./server
+$env:LIVEMESH_DATABASE_URL = Read-Host '演示库 PostgreSQL URL' -MaskInput
+./out/livemesh.exe room init
+./out/livemesh.exe room show
+```
+
+初次输出 `CREATED`，查看得到 `room=1001 title="晚间直播" owner=A version=1`。再次初始化输出 `EXISTS`，已有资料不变。初始化需要在目标 schema 建表和读写权限，查看与服务启动只需要读权限。
+
+数据库连接与操作共享 5 秒预算。错误只输出类别。遇到 `INVALID_DATABASE_CONFIG` 检查环境变量和 URL 格式。遇到 `STORAGE_UNAVAILABLE` 检查实例、认证、权限和锁等待。缺表为 `PROFILE_NOT_INITIALIZED`，缺行是 `ROOM_NOT_FOUND`，仅在确定目标库正确后显式初始化。资料异常为 `INVALID_PROFILE`，先检查记录，启动和初始化均不会强行修复。
+
+### 停服改名
+
+先退出后台，在原后台终端查看资料，用当前版本号提交新标题。下面的例子假设资料版本为 1。
+
+```powershell
+./out/livemesh.exe room show
+./out/livemesh.exe room rename --expected-version 1 --title "周末直播"
+./out/livemesh.exe room show
+```
+
+成功后版本变为 2。重新启动后台、重新登录进房才能看到新标题。停服是操作约定，命令不检测其他进程，也不推送。标题最多 128 个 UTF-8 字节，不能全为空白或带控制字符、行段分隔符。当前版本提交同名标题返回 `UNCHANGED`，版本不变。
+
+- `INVALID_VERSION` 或 `INVALID_TITLE` 表示参数无效。版本必须为正整数。
+- `VERSION_CONFLICT` 表示版本已不匹配。先用 `room show` 核对当前记录，再决定是否重新编辑。
+- `UPDATE_FAILED` 表示更新失败。`UPDATE_UNKNOWN` 或 `INIT_UNKNOWN` 表示未能确认提交结果，恢复连接后先查询，切勿自动覆盖。
+
+**两个窗口复验**　在下方[本机会话演示](#本机会话演示)启动两个 Windows 客户端。首次进房核对「晚间直播」，开播并让 B 上麦。停服改名后可再次执行 `room init`，应返回 `EXISTS`。用同一库重新启动，B 先加入，A 随后加入。核对两端标题「周末直播」、名单版本从 1 到 2、B 开播被拒、A 能开播。旧会话、场次、观看接入和麦位均不恢复。
+
+### PostgreSQL 测试环境
+
+普通 `go test ./...` 无需数据库。集成测试使用独立的本机 PostgreSQL 实例，本次用 17.12。仅监听 `127.0.0.1`，为测试单独准备已存在的 UTF-8 数据库和有建 schema 权限的用户，启用口令认证（例如 SCRAM），便于验证错误凭据会被拒绝。用 PowerShell 7 输入完整的 PostgreSQL URL，包含用户名、口令、回环地址、端口和库名。不要将口令写进命令历史或仓库。
+
+```powershell
+$env:LIVEMESH_TEST_DATABASE_URL = Read-Host '独立测试库 URL' -MaskInput
+go test -tags dbtest -count=1 ./server/...
+```
+
+每个测试创建唯一 schema，结束时只清理自己创建的 schema。连接配置缺失或无效时集成测试应失败。测试结束后移除当前终端的测试变量并停止专用实例。日常演示与测试使用不同的数据库。
 
 ## 系统边界
 
@@ -105,9 +151,9 @@ ctest --test-dir client/build --no-tests=error --output-on-failure
 
 ## 本机会话演示
 
-在仓库根目录打开两个 PowerShell 7.1 或更高版本的终端。只用临时测试值，别复用实际账号或密钥。传输为本机明文 WebSocket，服务端只绑定 `127.0.0.1`，拒绝浏览器 Origin。两端都不需要房间或媒体服务。
+在仓库根目录打开两个 PowerShell 7.1 或更高版本的终端。只用临时测试值，别复用实际账号或密钥。传输为本机明文 WebSocket，服务端只绑定 `127.0.0.1`，拒绝浏览器 Origin。Go 启动时须能读取已初始化的 PostgreSQL 房间资料，客户端只连接 Go。无需外部媒体服务。
 
-**终端一 · Go 后台**　输入两个不同的临时测试值，分别绑定身份 A 和 B。下面的 `Read-Host` 在当前终端读取输入，不把凭据放进命令行。
+**终端一 · Go 后台**　先按[初始化房间资料](#初始化房间资料)设置演示库并保留这个终端。输入两个不同的临时测试值，分别绑定身份 A 和 B。下面的 `Read-Host` 在当前终端读取输入，不把凭据放进命令行。
 
 ```powershell
 $env:LIVEMESH_TOKEN_A = Read-Host '临时测试值 A' -MaskInput
@@ -149,7 +195,7 @@ $env:LIVEMESH_TOKEN = Read-Host '临时测试值 A' -MaskInput
 
 ### 进入预置房间
 
-保留后台终端。在另外两个 PowerShell 终端分别用临时身份 A 和 B 执行上面的客户端步骤，省略 `--heartbeats 4`。等到显示 `CONNECTED connect-1` 后再输入命令。房间 `1001` 的标题是「晚间直播」，A 是预置主播，B 是观众。未入房的用户只能看到自己的会话状态。
+保留后台终端。在另外两个 PowerShell 终端分别用临时身份 A 和 B 执行上面的客户端步骤，省略 `--heartbeats 4`。等到显示 `CONNECTED connect-1` 后再输入命令。房间 `1001` 的初始标题是「晚间直播」，改名后以最近一次启动时加载的标题为准，A 是预置主播，B 是观众。未入房的用户只能看到自己的会话状态。
 
 在 B 窗口输入 `join 1001 小林`，首次加入空房的结果如下。
 
@@ -229,7 +275,7 @@ B 输入 `watch-status W1` 可查看本人的结果。A 查询同一编号收到
 | A 输入 `op S1` | 查看这次模拟撤权结果。默认模式收到确认后为 `SUCCEEDED` |
 | A 输入 `start`，再输入 `stop L1` | 新场为 L2，旧命令只返回 S1，L2 继续直播 |
 
-**复现未决操作**　在已设置临时凭据的后台终端退出旧进程，以以下命令重新启动。两个客户端重新登录、进房，重复上述流程。每次重启会清空内存记录，编号从头开始。
+**复现未决操作**　在已设置临时凭据的后台终端退出旧进程，以以下命令重新启动。两个客户端重新登录、进房，重复上述流程。重启保留房间资料，清空会话和业务内存记录，编号从头开始。
 
 ```powershell
 .\out\livemesh.exe -listen 127.0.0.1:8787 -mock-media hold-revoke
@@ -290,7 +336,7 @@ $env:LIVEMESH_TOKEN_C = Read-Host '临时测试值 C' -MaskInput
 
 若用脚本启动后台并将标准错误重定向到管道，脚本应持续读取日志。管道写满会阻塞同步日志输出，可能导致客户端等不到回复。
 
-在已配置 MinGW 路径的终端执行。测试自备临时凭据和随机回环端口，启动真实进程及受控对端，普通 Go 测试和 CTest 不启动对端。两个可执行文件都必须存在。`sessiontest` 共 21 组，含 7 组会话测试、3 组房间测试、5 组场次测试、2 组观看测试和 4 组麦位及身份测试。三客户端场景按两种地址规则分别验证满席、断开换人、观看恢复和立即重开。观看测试分别用 `path` 和 `query` 核对换发、到期、明确拒绝和未决撤权。覆盖双客户端演示、受控对端、异常断开与单侧心跳超时。
+在已配置 MinGW 路径的终端按[PostgreSQL 测试环境](#postgresql-测试环境)设置 `LIVEMESH_TEST_DATABASE_URL`。测试自备临时凭据和随机回环端口，启动真实进程及受控对端，普通 Go 测试和 CTest 不启动对端。两个可执行文件都必须存在。`sessiontest` 共 26 组，含 5 组数据库隔离与房间资料测试、7 组会话测试、3 组房间测试、5 组场次测试、2 组观看测试和 4 组麦位及身份测试。三客户端场景按两种地址规则分别验证满席、断开换人、观看恢复和立即重开。观看测试分别用 `path` 和 `query` 核对换发、到期、明确拒绝和未决撤权。覆盖双客户端演示、受控对端、异常断开与单侧心跳超时。
 
 ```powershell
 go build -o ./out/livemesh.exe ./server

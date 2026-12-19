@@ -24,7 +24,7 @@ func TestJoinOrderAC07AC08(t *testing.T) {
 				peers[i] = &Peer{User: user, Notify: func(u Update) { got[i] = append(got[i], event{false, u.Roster}) }}
 			}
 			add := func(i int) {
-				a.Apply(peers[i], Command{RoomID: ID, Action: Join, Nickname: "first"}, func(r Result) { got[i] = append(got[i], event{true, r.Roster}) })
+				a.Apply(peers[i], Command{RoomID: PresetID, Action: Join, Nickname: "first"}, func(r Result) { got[i] = append(got[i], event{true, r.Roster}) })
 			}
 			if order == "race" {
 				start := make(chan struct{})
@@ -49,7 +49,7 @@ func TestJoinOrderAC07AC08(t *testing.T) {
 				first[1].roster.GetRevision() != 2 || len(first[1].roster.Members) != 2 || !proto.Equal(first[1].roster, second[0].roster) {
 				t.Fatal("out of order replies or snapshots")
 			}
-			r := a.Apply(peers[1], Command{RoomID: ID, Action: Join, Nickname: "different"}, nil)
+			r := a.Apply(peers[1], Command{RoomID: PresetID, Action: Join, Nickname: "different"}, nil)
 			if !proto.Equal(r.Roster, second[0].roster) || len(got[0])+len(got[1]) != 3 {
 				t.Fatal("duplicate notification")
 			}
@@ -61,11 +61,11 @@ func TestRetiredPeerAC13(t *testing.T) {
 	a := controlledActor()
 	defer a.Close()
 	old, next := &Peer{User: "B"}, &Peer{User: "B"}
-	a.Apply(old, Command{RoomID: ID, Action: Join, Nickname: "before"}, nil)
+	a.Apply(old, Command{RoomID: PresetID, Action: Join, Nickname: "before"}, nil)
 	a.Detach(old, Departure{})
-	a.Apply(next, Command{RoomID: ID, Action: Join, Nickname: "after"}, nil)
+	a.Apply(next, Command{RoomID: PresetID, Action: Join, Nickname: "after"}, nil)
 	for _, action := range []Action{Join, Leave} {
-		if a.Apply(old, Command{RoomID: ID, Action: action}, nil).Code != "INVALID_SESSION" {
+		if a.Apply(old, Command{RoomID: PresetID, Action: action}, nil).Code != "INVALID_SESSION" {
 			t.Fatal("stale command")
 		}
 	}
@@ -78,14 +78,14 @@ func TestRetiredPeerAC13(t *testing.T) {
 func TestBusyAC18(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		// Hold the consumer until both the regular slot and the cleanup slot are in use.
-		a := &Actor{commands: make(chan command, 1), cleanup: make(chan command, 1), stopped: make(chan struct{})}
+		a := &Actor{profile: testProfile(), commands: make(chan command, 1), cleanup: make(chan command, 1), stopped: make(chan struct{})}
 		host, viewer := &Peer{User: "A"}, &Peer{User: "B"}
 		var first, removed Result
-		go func() { first = a.Apply(host, Command{RoomID: ID, Action: Join, Nickname: ""}, nil) }()
+		go func() { first = a.Apply(host, Command{RoomID: PresetID, Action: Join, Nickname: ""}, nil) }()
 		synctest.Wait()
 		for _, action := range []Action{Join, Leave} {
 			var reply Result
-			if r := a.Apply(viewer, Command{RoomID: ID, Action: action}, func(r Result) { reply = r }); r.Code != "ROOM_BUSY" || reply.Code != r.Code || r.Roster != nil {
+			if r := a.Apply(viewer, Command{RoomID: PresetID, Action: action}, func(r Result) { reply = r }); r.Code != "ROOM_BUSY" || reply.Code != r.Code || r.Roster != nil {
 				t.Fatal("command not explicitly rejected")
 			}
 		}
@@ -101,7 +101,7 @@ func TestBusyAC18(t *testing.T) {
 		if first.Roster.GetRevision() != 1 || removed.Code != "LEFT" || !stale.retired {
 			t.Fatal("unexpected side effect")
 		}
-		if retry := a.Apply(viewer, Command{RoomID: ID, Action: Join, Nickname: "new"}, nil); retry.Roster.GetRevision() != 2 || retry.Roster.Members[1].Nickname != "new" {
+		if retry := a.Apply(viewer, Command{RoomID: PresetID, Action: Join, Nickname: "new"}, nil); retry.Roster.GetRevision() != 2 || retry.Roster.Members[1].Nickname != "new" {
 			t.Fatal("retry not applied exactly once")
 		}
 	})

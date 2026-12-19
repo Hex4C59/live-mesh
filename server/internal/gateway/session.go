@@ -44,7 +44,7 @@ func (s *Server) claim(x *session, credential string) string {
 	}
 	x.user, x.id = user, id
 	x.peer = &room.Peer{User: user, Notify: func(u room.Update) {
-		msg := &pb.Envelope{Version: 1, SessionId: id, RoomId: room.ID}
+		msg := &pb.Envelope{Version: 1, SessionId: id, RoomId: s.profile.ID}
 		switch {
 		case u.Roster != nil:
 			msg.RequestId = "room-event-" + strconv.FormatUint(u.Roster.Revision, 10)
@@ -235,7 +235,7 @@ func (s *Server) roomCommand(x *session, req *pb.Envelope, sent chan struct{}) d
 			res.SessionId, res.RoomId = x.id, req.RoomId
 			if cmd.Action == room.Join {
 				res.Payload = &pb.Envelope_Joined{Joined: &pb.Joined{
-					RoomTitle: room.Title, SelfUserId: x.user, Roster: r.Roster, Live: r.Live, Mic: r.Seat,
+					RoomTitle: s.profile.Title, SelfUserId: x.user, Roster: r.Roster, Live: r.Live, Mic: r.Seat,
 				}}
 			} else {
 				res.Payload = &pb.Envelope_Left{Left: &pb.Left{Revision: r.Roster.Revision}}
@@ -268,7 +268,7 @@ func (s *Server) run(parent context.Context, c socket) (reason string) {
 		r := s.release(x, reason, at)
 		var detail []any
 		if r.Changed {
-			detail = roomFields(room.ID, r)
+			detail = roomFields(s.profile.ID, r)
 		}
 		s.event(x, -1, last, reason, detail...)
 	}()

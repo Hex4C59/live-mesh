@@ -32,7 +32,7 @@ func (q *micApplication) status() *pb.MicStatus {
 func (q *micApplication) result() Result { return Result{Code: "MIC_STATUS", Mic: q.status()} }
 
 func (s *state) micEligibility(user, live string) string {
-	if user == owner {
+	if user == s.profile.Owner {
 		return "VIEWER_REQUIRED"
 	}
 	if s.live.current.GetPhase() != pb.LivePhase_LIVE || s.live.current.LiveId != live {
@@ -42,7 +42,7 @@ func (s *state) micEligibility(user, live string) string {
 	if w == nil || w.job.LiveID != live || w.joined != s.members[user].joined || w.state != pb.WatchState_WATCH_GRANTED {
 		return "WATCH_REQUIRED"
 	}
-	if s.members[owner].peer == nil {
+	if s.members[s.profile.Owner].peer == nil {
 		return "HOST_ABSENT"
 	}
 	if s.supportsRTC == nil || !s.supportsRTC() {
@@ -57,10 +57,10 @@ func (s *state) micCommand(c command) Result {
 		return s.applyMic(user, c.LiveID)
 	}
 	q := s.micByID[c.Target]
-	if q == nil || q.live != c.LiveID || (user != owner && user != q.user) {
+	if q == nil || q.live != c.LiveID || (user != s.profile.Owner && user != q.user) {
 		return Result{Code: "MIC_NOT_FOUND"}
 	}
-	if c.Action != LeaveMic && user != owner {
+	if c.Action != LeaveMic && user != s.profile.Owner {
 		return Result{Code: "HOST_REQUIRED"}
 	}
 	if q.phase == pb.MicState_MIC_ENDED || (c.Action != LeaveMic && q.phase != pb.MicState_MIC_WAITING) {
@@ -70,11 +70,11 @@ func (s *state) micCommand(c command) Result {
 	case LeaveMic:
 		reason := "LEFT"
 		if q.phase == pb.MicState_MIC_WAITING {
-			if user == owner {
+			if user == s.profile.Owner {
 				return Result{Code: "VIEWER_REQUIRED"}
 			}
 			reason = "WITHDRAWN"
-		} else if user == owner {
+		} else if user == s.profile.Owner {
 			reason = "REMOVED"
 		}
 		s.endMic(q, reason, user)
@@ -104,7 +104,7 @@ func (s *state) applyMic(user, live string) Result {
 		revision: 1, phase: pb.MicState_MIC_WAITING, deadline: time.Now().Add(30 * time.Second),
 	}
 	s.micByID[q.id], s.micByUser[user] = q, q
-	if h := s.members[owner]; h.peer.Notify != nil {
+	if h := s.members[s.profile.Owner]; h.peer.Notify != nil {
 		h.peer.Notify(Update{Requested: &pb.MicRequested{JoinedRevision: h.joined, Status: q.status()}})
 	}
 	return q.result()
@@ -133,7 +133,7 @@ func (s *state) reserveMic(q *micApplication) {
 		}
 	}
 	if code != "" {
-		s.endMic(q, code, owner)
+		s.endMic(q, code, s.profile.Owner)
 		return
 	}
 	s.seat = q
@@ -142,7 +142,7 @@ func (s *state) reserveMic(q *micApplication) {
 	q.deadline = time.Now().Add(operationWait)
 	watch := s.activeWatchByUser[q.user].job
 	q.job = MediaJob{
-		RoomID: ID, LiveID: q.live, OperationID: q.id, ApplicationID: q.id,
+		RoomID: s.profile.ID, LiveID: q.live, OperationID: q.id, ApplicationID: q.id,
 		Action: RequestMic, Reference: watch.Reference, Revision: watch.Revision,
 	}
 	s.live.jobs <- q.job
@@ -151,7 +151,7 @@ func (s *state) reserveMic(q *micApplication) {
 
 func (s *state) notifyMic(q *micApplication, recipient, access string) {
 	m, ok := s.members[recipient]
-	if !ok || m.peer.Notify == nil || recipient != owner && m.joined != q.joined {
+	if !ok || m.peer.Notify == nil || recipient != s.profile.Owner && m.joined != q.joined {
 		return
 	}
 	u := Update{Updated: &pb.MicUpdated{JoinedRevision: m.joined, Status: q.status(), Access: access}}
@@ -185,7 +185,7 @@ func (s *state) endMic(q *micApplication, reason, caller string) {
 	}
 	q.phase, q.reason, q.deadline = pb.MicState_MIC_ENDED, reason, time.Time{}
 	q.revision++
-	for _, recipient := range []string{owner, q.user} {
+	for _, recipient := range []string{s.profile.Owner, q.user} {
 		if recipient != caller {
 			s.notifyMic(q, recipient, "")
 		}
@@ -236,6 +236,6 @@ func (s *state) consumeMic(e MediaEvent) {
 	q.deadline = time.Time{}
 	q.revision++
 	s.notifyMic(q, q.user, e.Access)
-	s.notifyMic(q, owner, "")
+	s.notifyMic(q, s.profile.Owner, "")
 	s.announceSeat()
 }

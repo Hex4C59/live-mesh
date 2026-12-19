@@ -18,6 +18,7 @@ import (
 	"time"
 
 	pb "github.com/Hex4C59/live-mesh/generated/go/client/v1"
+	"github.com/Hex4C59/live-mesh/server/internal/testdb"
 	"github.com/coder/websocket"
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
@@ -39,7 +40,14 @@ func executable(t *testing.T, key string) string {
 	return path
 }
 
+func serviceDatabase(t *testing.T) string {
+	t.Helper()
+	dsn := testdb.New(t)
+	initProfile(t, executable(t, "LIVEMESH_SERVER"), dsn)
+	return dsn
+}
 func TestProcessAC15(t *testing.T) {
+	dsn := serviceDatabase(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	defer cancel()
 	l, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -55,10 +63,13 @@ func TestProcessAC15(t *testing.T) {
 		{"127.0.0.1:0", testToken, ""}, {"127.0.0.1:0", "", testToken}, {"127.0.0.1:0", testToken, testToken},
 	} {
 		cmd := exec.CommandContext(ctx, executable(t, "LIVEMESH_SERVER"), "-listen", cfg.addr)
-		cmd.Env = append(os.Environ(), "LIVEMESH_TOKEN_A="+cfg.a, "LIVEMESH_TOKEN_B="+cfg.b)
+		cmd.Env = append(childEnv(), "LIVEMESH_DATABASE_URL="+dsn, "LIVEMESH_TOKEN_A="+cfg.a, "LIVEMESH_TOKEN_B="+cfg.b)
 		out, err := cmd.CombinedOutput()
 		if err == nil || ctx.Err() != nil || !bytes.Contains(out, []byte("START_FAILED")) || bytes.Contains(out, []byte("READY")) || bytes.Contains(out, []byte(testToken)) {
 			t.Fatal("expected explicit startup failure without credentials")
+		}
+		if bytes.Contains(out, []byte("DATABASE")) || bytes.Contains(out, []byte("STORAGE")) || bytes.Contains(out, []byte("PROFILE")) || bytes.Contains(out, []byte("ROOM_NOT_FOUND")) {
+			t.Fatal("database setup masked invalid credentials or endpoint")
 		}
 	}
 }
@@ -69,14 +80,14 @@ func startServer(t *testing.T, ctx context.Context, options ...string) (string, 
 }
 func startTestServer(t *testing.T, ctx context.Context, third bool, options ...string) (string, func() string) {
 	t.Helper()
+	return startWithProfile(t, ctx, serviceDatabase(t), third, options...)
+}
+
+func startWithProfile(t *testing.T, ctx context.Context, dsn string, third bool, options ...string) (string, func() string) {
+	t.Helper()
 	args := append([]string{"-listen", "127.0.0.1:0", "-stdin-stop"}, options...)
 	cmd := exec.CommandContext(ctx, executable(t, "LIVEMESH_SERVER"), args...)
-	for _, v := range os.Environ() {
-		if !strings.HasPrefix(strings.ToUpper(v), "LIVEMESH_TOKEN_") {
-			cmd.Env = append(cmd.Env, v)
-		}
-	}
-	cmd.Env = append(cmd.Env, "LIVEMESH_TOKEN_A="+testToken, "LIVEMESH_TOKEN_B="+secondToken)
+	cmd.Env = append(childEnv(), "LIVEMESH_DATABASE_URL="+dsn, "LIVEMESH_TOKEN_A="+testToken, "LIVEMESH_TOKEN_B="+secondToken)
 	if third {
 		cmd.Env = append(cmd.Env, "LIVEMESH_TOKEN_C="+thirdToken)
 	}
@@ -120,7 +131,7 @@ func startTestServer(t *testing.T, ctx context.Context, third bool, options ...s
 func clientCommand(t *testing.T, ctx context.Context, url, token, count string) *exec.Cmd {
 	t.Helper()
 	cmd := exec.CommandContext(ctx, executable(t, "LIVEMESH_CLIENT"), "--endpoint", url, "--heartbeats", count)
-	cmd.Env = append(os.Environ(), "LIVEMESH_TOKEN="+token)
+	cmd.Env = append(childEnv(), "LIVEMESH_TOKEN="+token)
 	return cmd
 }
 
@@ -220,7 +231,7 @@ func runPeer(t *testing.T, expect string, respond func(context.Context, *websock
 	defer cancel()
 	url, done := peerServer(t, ctx, respond)
 	cmd := exec.CommandContext(ctx, executable(t, "LIVEMESH_CLIENT"), "--endpoint", url, "--heartbeats", "1")
-	cmd.Env = append(os.Environ(), "LIVEMESH_TOKEN="+testToken)
+	cmd.Env = append(childEnv(), "LIVEMESH_TOKEN="+testToken)
 	out, err := cmd.CombinedOutput()
 	cancel()
 	log := string(out)
@@ -471,11 +482,12 @@ func TestProcessIdleAC04AC11AC15AC16(t *testing.T) {
 }
 
 func TestMicStartupAC25(t *testing.T) {
+	dsn := serviceDatabase(t)
 	for _, token := range []string{"", testToken, secondToken} {
 		cmd := exec.CommandContext(t.Context(), executable(t, "LIVEMESH_SERVER"), "-listen", "127.0.0.1:0", "-stdin-stop")
-		cmd.Env = append(os.Environ(), "LIVEMESH_TOKEN_A="+testToken, "LIVEMESH_TOKEN_B="+secondToken, "LIVEMESH_TOKEN_C="+token)
+		cmd.Env = append(childEnv(), "LIVEMESH_DATABASE_URL="+dsn, "LIVEMESH_TOKEN_A="+testToken, "LIVEMESH_TOKEN_B="+secondToken, "LIVEMESH_TOKEN_C="+token)
 		out, err := cmd.CombinedOutput()
-		if err == nil || !bytes.Contains(out, []byte("START_FAILED")) || bytes.Contains(out, []byte(testToken)) || bytes.Contains(out, []byte(secondToken)) {
+		if err == nil || !bytes.Contains(out, []byte("START_FAILED invalid or duplicate test credential")) || bytes.Contains(out, []byte(testToken)) || bytes.Contains(out, []byte(secondToken)) {
 			t.Error("invalid C must fail at startup without exposing tokens")
 		}
 	}

@@ -36,7 +36,7 @@ func TestWatchTriggersAC03AC04(t *testing.T) {
 		}}
 		pub := prepare(t, a, host)
 		join := func() {
-			a.Apply(viewer, Command{Action: Join, RoomID: ID}, func(r Result) {
+			a.Apply(viewer, Command{Action: Join, RoomID: PresetID}, func(r Result) {
 				if r.Live.GetPhase() == pb.LivePhase_LIVE {
 					order = append(order, "live")
 				}
@@ -339,7 +339,7 @@ func TestWatchStopAC13AC14(t *testing.T) {
 
 func TestWatchReserveAC21AC22(t *testing.T) {
 	for _, capacity := range []int{2, 3} {
-		a := newActor()
+		a := newActor(testProfile())
 		a.jobs = make(chan MediaJob, capacity)
 		go func() { a.run(); close(a.stopped) }()
 		h := &Peer{User: "A"}

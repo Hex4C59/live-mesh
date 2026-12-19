@@ -10,9 +10,17 @@ import (
 
 	"github.com/Hex4C59/live-mesh/server/internal/adapters"
 	"github.com/Hex4C59/live-mesh/server/internal/gateway"
+	"github.com/Hex4C59/live-mesh/server/internal/roomstore"
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "room" {
+		if err := manageRoom(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "ROOM_FAILED", err)
+			os.Exit(1)
+		}
+		return
+	}
 	address := flag.String("listen", "127.0.0.1:8787", "local IPv4 endpoint")
 	stdin := flag.Bool("stdin-stop", false, "stop when stdin closes or receives input")
 	mode := flag.String("mock-media", adapters.Normal, "local simulation: normal, hold-ready, hold-revoke, deny-watch, deny-revoke")
@@ -29,7 +37,14 @@ func main() {
 	if token, ok := os.LookupEnv("LIVEMESH_TOKEN_C"); ok {
 		tokens["C"] = token
 	}
-	g, err := gateway.New(tokens, logger, media)
+	loadCtx, cancelLoad := context.WithTimeout(context.Background(), roomstore.Budget)
+	profile, err := roomstore.Load(loadCtx, os.Getenv("LIVEMESH_DATABASE_URL"))
+	cancelLoad()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "START_FAILED", err)
+		os.Exit(1)
+	}
+	g, err := gateway.New(profile, tokens, logger, media)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "START_FAILED", err)
 		os.Exit(1)

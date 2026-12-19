@@ -45,14 +45,15 @@ type broadcast struct {
 }
 
 type broadcasts struct {
+	roomID     uint64
 	current    *pb.LiveSnapshot
 	history    map[string]*broadcast
 	operations map[string]*operation
 	jobs       chan<- MediaJob
 }
 
-func newBroadcasts(jobs chan<- MediaJob) broadcasts {
-	return broadcasts{history: make(map[string]*broadcast), operations: make(map[string]*operation), jobs: jobs}
+func newBroadcasts(roomID uint64, jobs chan<- MediaJob) broadcasts {
+	return broadcasts{roomID: roomID, history: make(map[string]*broadcast), operations: make(map[string]*operation), jobs: jobs}
 }
 
 func (b *broadcasts) transition(id string, phase pb.LivePhase) {
@@ -60,7 +61,7 @@ func (b *broadcasts) transition(id string, phase pb.LivePhase) {
 }
 
 func (b *broadcasts) issue(job MediaJob) *operation {
-	job.RoomID = ID
+	job.RoomID = b.roomID
 	job.LiveID = b.current.LiveId
 	job.Revision = b.current.Revision
 	op := &operation{job: job, deadline: time.Now().Add(operationWait), status: pb.OperationState_PROCESSING}

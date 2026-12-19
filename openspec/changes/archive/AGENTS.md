@@ -14,6 +14,7 @@
 | [`2026-12-19-add-live-lifecycle/`](2026-12-19-add-live-lifecycle/AGENTS.md) | 目录 | M1.3 已验收的本机模拟开关播、场次隔离与验证记录，详见其内部 AGENTS.md |
 | [`2026-12-19-add-media-authorization/`](2026-12-19-add-media-authorization/AGENTS.md) | 目录 | M1.4 已验收的本机发布与观看授权、断线换发和撤权验证记录，详见其内部 AGENTS.md |
 | [`2026-12-19-add-mic-seats/`](2026-12-19-add-mic-seats/AGENTS.md) | 目录 | M1.5 已验收的本机模拟麦位、三窗口演示与 M1 联合验证记录，详见其内部 AGENTS.md |
+| [`2026-12-20-persist-room-profile/`](2026-12-20-persist-room-profile/AGENTS.md) | 目录 | M2.1 已验收的房间资料持久化、离线改名和重启演示记录，详见其内部 AGENTS.md |
 
 ## 模块约束
 

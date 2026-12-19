@@ -151,7 +151,7 @@ func TestLiveIdleAC17AC24(t *testing.T) {
 	for _, mode := range []string{adapters.Normal, adapters.HoldReady} {
 		t.Run(string(mode), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				s, err := New(Credentials{"A": "alpha", "B": "bravo"}, slog.New(slog.DiscardHandler), adapters.Mock{Mode: mode, Address: "path"})
+				s, err := New(testProfile(), Credentials{"A": "alpha", "B": "bravo"}, slog.New(slog.DiscardHandler), adapters.Mock{Mode: mode, Address: "path"})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -253,7 +253,7 @@ func TestLiveSlowViewerAC22(t *testing.T) {
 func TestWatchQueuedAC02AC19AC23(t *testing.T) {
 	for _, stop := range []bool{false, true} {
 		synctest.Test(t, func(t *testing.T) {
-			s, err := New(Credentials{"A": "alpha", "B": "bravo"}, slog.New(slog.DiscardHandler), adapters.Mock{Mode: adapters.Normal, Address: "path"})
+			s, err := New(testProfile(), Credentials{"A": "alpha", "B": "bravo"}, slog.New(slog.DiscardHandler), adapters.Mock{Mode: adapters.Normal, Address: "path"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -318,7 +318,7 @@ func TestWatchHeartbeatWindowAC09AC10AC11(t *testing.T) {
 		delay := tc.delay
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				s, err := New(Credentials{"A": "alpha", "B": "bravo"}, slog.New(slog.DiscardHandler), adapters.Mock{Mode: adapters.Normal, Address: "path"})
+				s, err := New(testProfile(), Credentials{"A": "alpha", "B": "bravo"}, slog.New(slog.DiscardHandler), adapters.Mock{Mode: adapters.Normal, Address: "path"})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -383,7 +383,7 @@ func TestMicTransportAC23AC27AC30(t *testing.T) {
 	for _, mode := range []string{"queued", "slow", "idle"} {
 		t.Run(mode, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				s, err := New(Credentials{"A": "alpha", "B": "bravo"}, slog.New(slog.DiscardHandler), adapters.Mock{Mode: adapters.Normal, RTC: adapters.Normal, Address: "path"})
+				s, err := New(testProfile(), Credentials{"A": "alpha", "B": "bravo"}, slog.New(slog.DiscardHandler), adapters.Mock{Mode: adapters.Normal, RTC: adapters.Normal, Address: "path"})
 				if err != nil {
 					t.Fatal(err)
 				}

@@ -10,12 +10,6 @@ import (
 	pb "github.com/Hex4C59/live-mesh/generated/go/client/v1"
 )
 
-const (
-	ID    uint64 = 1001
-	Title        = "晚间直播"
-	owner        = "A"
-)
-
 // Peer is created once per authenticated connection. Its address, not the
 // display name or user ID alone, identifies the session that owns a seat.
 type Peer struct {
@@ -114,6 +108,7 @@ type command struct {
 }
 
 type Actor struct {
+	profile     Profile
 	supportsRTC func() bool
 	commands    chan command
 	stops       chan command
@@ -124,8 +119,9 @@ type Actor struct {
 	remaining   int
 }
 
-func newActor() *Actor {
+func newActor(profile Profile) *Actor {
 	return &Actor{
+		profile:  profile,
 		commands: make(chan command, 32),
 		stops:    make(chan command, 2),
 		cleanup:  make(chan command, 2),
@@ -135,8 +131,8 @@ func newActor() *Actor {
 	}
 }
 
-func New(media Media) *Actor {
-	a := newActor()
+func New(profile Profile, media Media) *Actor {
+	a := newActor(profile)
 	a.supportsRTC = media.SupportsRTC
 	go func() {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -194,6 +190,7 @@ type member struct {
 }
 
 type state struct {
+	profile           Profile
 	seatRevision      uint64
 	seat              *micApplication
 	micByID           map[string]*micApplication
@@ -210,13 +207,14 @@ func (a *Actor) run() {
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	s := state{
+		profile:           a.profile,
 		micByID:           make(map[string]*micApplication),
 		micByUser:         make(map[string]*micApplication),
 		supportsRTC:       a.supportsRTC,
 		watchByID:         make(map[string]*watch),
 		activeWatchByUser: make(map[string]*watch),
 		members:           make(map[string]member),
-		live:              newBroadcasts(a.jobs),
+		live:              newBroadcasts(a.profile.ID, a.jobs),
 	}
 	for {
 		var c command
@@ -272,8 +270,8 @@ func (a *Actor) run() {
 		}
 		if c.Action == Join && r.Changed && r.Code == "JOINED" {
 			s.applyWatch(s.members[c.peer.User])
-			if c.peer.User == owner && s.seat != nil && s.seat.phase == pb.MicState_MIC_ACTIVE {
-				s.notifyMic(s.seat, owner, "")
+			if c.peer.User == s.profile.Owner && s.seat != nil && s.seat.phase == pb.MicState_MIC_ACTIVE {
+				s.notifyMic(s.seat, s.profile.Owner, "")
 			}
 		}
 		c.done <- r
@@ -294,7 +292,7 @@ func (s *state) apply(c command) Result {
 	if p.retired {
 		return Result{Code: "INVALID_SESSION"}
 	}
-	if c.RoomID != ID {
+	if c.RoomID != s.profile.ID {
 		return Result{Code: "ROOM_NOT_FOUND"}
 	}
 	switch c.Action {
@@ -310,7 +308,7 @@ func (s *state) apply(c command) Result {
 	switch c.Action {
 	case QueryMic:
 		q := s.micByID[c.Target]
-		if q == nil || p.User != owner && q.user != p.User {
+		if q == nil || p.User != s.profile.Owner && q.user != p.User {
 			return Result{Code: "MIC_NOT_FOUND"}
 		}
 		return q.result()
@@ -328,7 +326,7 @@ func (s *state) apply(c command) Result {
 		}
 		return Result{Code: "WATCH_STATUS", Watch: w.status()}
 	case Start, Stop, Query:
-		if p.User != owner {
+		if p.User != s.profile.Owner {
 			return Result{Code: "HOST_REQUIRED"}
 		}
 		return s.control(c)
@@ -356,7 +354,7 @@ func (s *state) join(c command) Result {
 		}
 	} else {
 		role := pb.Role_VIEWER
-		if p.User == owner {
+		if p.User == s.profile.Owner {
 			role = pb.Role_HOST
 		}
 		s.members[p.User] = member{peer: p, joined: s.revision + 1, value: &pb.Member{UserId: p.User, Nickname: c.Nickname, Role: role}}
@@ -400,10 +398,10 @@ func (s *state) delivery(user string, p purpose) <-chan struct{} {
 
 func (s *state) remove(p *Peer, exit Departure) Result {
 	if s.members[p.User].peer == p {
-		if p.User == owner {
+		if p.User == s.profile.Owner {
 			for _, q := range s.micByUser {
 				if q.phase != pb.MicState_MIC_ACTIVE {
-					s.endMic(q, "HOST_ABSENT", owner)
+					s.endMic(q, "HOST_ABSENT", s.profile.Owner)
 				}
 			}
 		} else {
