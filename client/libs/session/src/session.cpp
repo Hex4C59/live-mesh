@@ -33,6 +33,13 @@ Envelope Request(const std::string& id) {
     value.set_request_id(id);
     return value;
 }
+bool IsLiveCommand(Action action) {
+    return action == Action::Start || action == Action::Stop || action == Action::Query;
+}
+Broadcast FromSnapshot(const client::v1::LiveSnapshot& state) {
+    return {state.live_id(), client::v1::LivePhase_Name(state.phase()), state.revision()};
+}
+
 View MakeView(const client::v1::Roster& roster, std::uint64_t room, std::string title, std::string self) {
     View view{room, roster.revision(), std::move(title), std::move(self), {}};
     bool includes_self = false;
@@ -55,21 +62,41 @@ std::string Session::Connect(std::string credential) {
 
 void Session::CheckDeadline(Time now) const {
     if (operation_ && operation_->expires < expires_ && now >= operation_->expires)
-        throw std::runtime_error("ROOM_REQUEST_TIMEOUT");
+        throw std::runtime_error(IsLiveCommand(operation_->action) ? "LIVE_REQUEST_TIMEOUT"
+                                                                   : "ROOM_REQUEST_TIMEOUT");
     if (now >= expires_) throw std::runtime_error(id_.empty() ? "AUTH_TIMEOUT" : "HEARTBEAT_TIMEOUT");
 }
 
 std::string Session::Issue(const Command& cmd, Time now) {
     CheckDeadline(now);
     if (!Connected() || Busy() || cmd.action == Action::Quit) return {};
-    auto msg = Request("room-" + std::to_string(++room_sequence_));
-    msg.set_room_id(cmd.room);
+    const bool live = IsLiveCommand(cmd.action);
+    const auto room = live ? view_.room : cmd.room;
+    if (!room) return {};
+    auto msg = Request(live ? "live-" + std::to_string(++live_sequence_)
+                            : "room-" + std::to_string(++room_sequence_));
+    msg.set_room_id(room);
     msg.set_session_id(id_);
-    if (cmd.action == Action::Join)
-        msg.mutable_join_room()->set_nickname(cmd.nickname);
-    else
-        msg.mutable_leave_room();
-    operation_ = Operation{cmd.action, msg.request_id(), cmd.room, now + 5s};
+    switch (cmd.action) {
+        case Action::Join:
+            msg.mutable_join_room()->set_nickname(cmd.nickname);
+            break;
+        case Action::Leave:
+            msg.mutable_leave_room();
+            break;
+        case Action::Start:
+            msg.mutable_start_live();
+            break;
+        case Action::Stop:
+            msg.mutable_stop_live()->set_live_id(cmd.target);
+            break;
+        case Action::Query:
+            msg.mutable_get_operation()->set_operation_id(cmd.target);
+            break;
+        case Action::Quit:
+            return {};
+    }
+    operation_ = Operation{cmd.action, msg.request_id(), room, now + 5s, cmd.target};
     return msg.SerializeAsString();
 }
 
@@ -81,32 +108,83 @@ Event Session::Receive(const std::string& bytes, Time now) {
 
     const auto& msg = std::get<Envelope>(result);
     const auto& request = msg.request_id();
-    if (msg.has_room_snapshot()) {
+    if (msg.has_operation_status()) {
+        if (!operation_ || !IsLiveCommand(operation_->action) || request != operation_->request ||
+            msg.session_id() != id_ || msg.room_id() != operation_->room)
+            throw std::runtime_error("CORRELATION_MISMATCH");
+        const auto& op = msg.operation_status();
+        const auto action = operation_->action;
+        if ((action == Action::Start && op.kind() != client::v1::START) ||
+            (action == Action::Stop &&
+             (op.kind() != client::v1::STOP || op.live_id() != operation_->target)) ||
+            (action == Action::Query && op.operation_id() != operation_->target))
+            throw std::runtime_error("CORRELATION_MISMATCH");
+        if (action == Action::Start &&
+            (op.status() == client::v1::PROCESSING || op.status() == client::v1::PENDING)) {
+            publishing_ = op.live_id();
+            publish_operation_ = op.operation_id();
+        }
+        operation_.reset();
+        Receipt receipt{op.kind() == client::v1::START ? "start" : "stop", op.live_id(), op.operation_id(),
+                        client::v1::OperationState_Name(op.status()), op.reason()};
+        return {Kind::Operation, request, {}, {}, std::move(receipt)};
+    }
+    if (msg.has_room_snapshot() || msg.has_live_snapshot() || msg.has_publish_access()) {
         if (!Connected() || msg.session_id() != id_) throw std::runtime_error("CORRELATION_MISMATCH");
         if (!view_.room) return {Kind::Ignored};
         if (msg.room_id() != view_.room) throw std::runtime_error("CORRELATION_MISMATCH");
+        if (msg.has_publish_access()) {
+            const auto& a = msg.publish_access();
+            if (a.live_id() != view_.live.id || view_.live.phase != "PREPARING" ||
+                a.live_id() != publishing_ || a.operation_id() != publish_operation_)
+                throw std::runtime_error("CORRELATION_MISMATCH");
+            publishing_.clear();
+            publish_operation_.clear();
+            // No real media transport in M1.3. Do not retain or display the opaque value.
+            return {Kind::Access};
+        }
+        if (msg.has_live_snapshot()) {
+            if (msg.live_snapshot().revision() <= view_.live.revision) return {Kind::Ignored};
+            view_.live = FromSnapshot(msg.live_snapshot());
+            if (view_.live.phase == "ENDED" || view_.live.id != publishing_) {
+                publishing_.clear();
+                publish_operation_.clear();
+            }
+            View change{};
+            change.room = view_.room;
+            change.live = view_.live;
+            return {Kind::Live, {}, std::move(change)};
+        }
         const auto& roster = msg.room_snapshot().roster();
         if (roster.revision() <= view_.revision) return {Kind::Ignored};
-        view_ = MakeView(roster, view_.room, view_.title, view_.self);
+        auto next = MakeView(roster, view_.room, view_.title, view_.self);
+        next.live = view_.live;
+        view_ = std::move(next);
         // A push does not complete any outstanding operation.
         return {Kind::Snapshot, "room-event-" + std::to_string(view_.revision), view_};
     }
     if (msg.has_joined() || msg.has_left()) {
         if (!operation_ || request != operation_->request || id_ != msg.session_id() ||
-            msg.room_id() != operation_->room || msg.has_joined() != (operation_->action == Action::Join))
+            msg.room_id() != operation_->room ||
+            operation_->action != (msg.has_joined() ? Action::Join : Action::Leave))
             throw std::runtime_error("CORRELATION_MISMATCH");
         if (msg.has_left()) {
             if (view_.room && view_.room != msg.room_id()) throw std::runtime_error("CORRELATION_MISMATCH");
             const auto room = operation_->room;
             operation_.reset();
             view_ = {};
+            publishing_.clear();
+            publish_operation_.clear();
             return {Kind::Left, request, View{room, msg.left().revision(), {}, {}, {}}};
         }
         const auto& j = msg.joined();
         if (view_.room && (view_.room != msg.room_id() || view_.self != j.self_user_id()))
             throw std::runtime_error("CORRELATION_MISMATCH");
+        auto live = view_.live;
+        if (j.has_live() && j.live().revision() > live.revision) live = FromSnapshot(j.live());
         if (!view_.room || j.roster().revision() > view_.revision)
             view_ = MakeView(j.roster(), msg.room_id(), j.room_title(), j.self_user_id());
+        view_.live = std::move(live);
         operation_.reset();
         return {Kind::Joined, request, view_};
     }
@@ -114,7 +192,11 @@ Event Session::Receive(const std::string& bytes, Time now) {
         const auto& code = msg.error().code();
         if (code == "INVALID_SESSION" || code == "UNAUTHENTICATED")
             throw std::runtime_error(code + " " + request);
-        if (code != "ROOM_BUSY" && code != "ROOM_NOT_FOUND" && code != "INVALID_NICKNAME")
+        const bool liveError =
+            IsLiveCommand(operation_->action) &&
+            (code == "HOST_REQUIRED" || code == "NOT_IN_ROOM" || code == "REQUEST_CONFLICT" ||
+             code == "LIVE_ENDED" || code == "LIVE_NOT_FOUND" || code == "OPERATION_NOT_FOUND");
+        if (code != "ROOM_BUSY" && code != "ROOM_NOT_FOUND" && code != "INVALID_NICKNAME" && !liveError)
             throw std::runtime_error("INVALID_ENVELOPE");
         operation_.reset();
         return {Kind::Rejected, request, {}, code};

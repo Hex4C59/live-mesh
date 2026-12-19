@@ -6,6 +6,7 @@
 
 | 主题 | 从这里开始 | 重点 |
 | --- | --- | --- |
+| 工程目录 | [从旧目录找到后台、客户端与共享协议](project-layout.md#新旧目录对照) | [目录名能看出什么](project-layout.md#为什么只看目录名很难猜到用途) · [跟着一次开播请求走](project-layout.md#跟着一次开播请求走) |
 | 业务信令 | [为什么先验证 Go 与 C++ 的 Protobuf 互通？](signaling.md#方案讲解) | 进房流程、消息结构、离线交换、八个验收场景及后续用途 |
 | 业务信令 · 代码审查 | [怎样读 signaling.proto？](signaling.md#第一次代码审查) | 对照一条真实测试请求，区分字段编号、实际值与接收条件 |
 | C++ 基础语法 | [从一个变量到解码函数](signaling-codec.md#从一个变量到解码函数) | [零字节与长度](signaling-codec.md#为什么零字节有时会截断内容) · [复制和引用](signaling-codec.md#复制和引用相差一个符号) · [函数怎样传值](signaling-codec.md#从声明到调用) |

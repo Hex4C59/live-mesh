@@ -1,0 +1,139 @@
+syntax = "proto3";
+
+package livemesh.client.v1;
+
+option go_package = "github.com/Hex4C59/live-mesh/generated/go/client/v1;clientv1";
+
+// Room commands, successful replies and pushes carry a nonzero room_id.
+message Envelope {
+  uint32 version = 1;
+  string request_id = 2;
+  string session_id = 3;
+  uint64 room_id = 4;
+
+  oneof payload {
+    JoinRoom join_room = 10;
+    Joined joined = 11;
+    Connect connect = 20;
+    Connected connected = 21;
+    Ping ping = 22;
+    Pong pong = 23;
+    Error error = 24;
+    LeaveRoom leave_room = 30;
+    Left left = 31;
+    RoomSnapshot room_snapshot = 32;
+    StartLive start_live = 40;
+    StopLive stop_live = 41;
+    GetOperation get_operation = 42;
+    OperationStatus operation_status = 43;
+    LiveSnapshot live_snapshot = 44;
+    PublishAccess publish_access = 45;
+  }
+}
+
+message JoinRoom {
+  string nickname = 1;
+}
+
+message Joined {
+  string room_title = 1;
+  string self_user_id = 2;
+  Roster roster = 3;
+  LiveSnapshot live = 4;  // Absent before the first broadcast.
+}
+
+message LeaveRoom {}
+
+message Left {
+  uint64 revision = 1;
+}
+
+message RoomSnapshot {
+  Roster roster = 1;
+}
+
+message Roster {
+  uint64 revision = 1;
+  repeated Member members = 2;
+}
+
+message Member {
+  string user_id = 1;
+  string nickname = 2;
+  Role role = 3;
+}
+
+enum Role {
+  ROLE_UNSPECIFIED = 0;
+  HOST = 1;
+  VIEWER = 2;
+}
+
+message StartLive {}
+
+message StopLive {
+  string live_id = 1;
+}
+
+message GetOperation {
+  string operation_id = 1;
+}
+
+enum OperationKind {
+  OPERATION_KIND_UNSPECIFIED = 0;
+  START = 1;
+  STOP = 2;
+}
+
+enum OperationState {
+  OPERATION_STATE_UNSPECIFIED = 0;
+  PROCESSING = 1;
+  PENDING = 2;
+  SUCCEEDED = 3;
+  FAILED = 4;
+  CANCELLED = 5;
+}
+
+message OperationStatus {
+  string live_id = 1;
+  string operation_id = 2;
+  OperationKind kind = 3;
+  OperationState status = 4;
+  string reason = 5;
+}
+
+enum LivePhase {
+  LIVE_PHASE_UNSPECIFIED = 0;
+  PREPARING = 1;
+  LIVE = 2;
+  ENDED = 3;
+}
+
+// Room-wide revision, independent of membership and never reset on restart of a broadcast.
+message LiveSnapshot {
+  string live_id = 1;
+  LivePhase phase = 2;
+  uint64 revision = 3;
+}
+
+// Private to the membership that requested publishing.
+message PublishAccess {
+  string live_id = 1;
+  string operation_id = 2;
+  string access = 3;
+}
+
+message Connect {
+  string credential = 1;
+}
+
+message Connected {
+  uint32 heartbeat_interval_ms = 1;
+}
+
+message Ping {}
+message Pong {}
+
+message Error {
+  string code = 1;
+}

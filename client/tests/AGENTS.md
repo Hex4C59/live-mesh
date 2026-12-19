@@ -12,6 +12,7 @@
 | `session_test.cpp` | 文件 | 认证、心跳、响应关联和超时测试 |
 | `room_test.cpp` | 文件 | 房间请求、成员快照、心跳交错、迟到消息和操作超时 |
 | `signaling_interop.cpp` | 文件 | Go 互通测试单独调用的二进制样例辅助程序，独立目标 `signaling_interop` |
+| [`live_test.cpp`](live_test.cpp) | 文件 | 场次回执、成员与心跳交错、重复推送、私有接入、非法消息及超时验证 |
 
 ## 模块约束
 

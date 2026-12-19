@@ -151,7 +151,8 @@ void Run(const std::string& endpoint, std::string token, std::optional<unsigned>
                 if (cmd->action == Action::Quit) break;
                 const auto data = state.Issue(*cmd, Clock::now());
                 if (data.empty())
-                    ui.Present({Kind::Rejected, {}, {}, "ROOM_REQUEST_PENDING"});
+                    ui.Present(
+                        {Kind::Rejected, {}, {}, state.Busy() ? "ROOM_REQUEST_PENDING" : "NOT_IN_ROOM"});
                 else
                     Send(socket.get(), *events, data);
             }

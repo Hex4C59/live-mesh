@@ -2,7 +2,7 @@
 
 ## Context
 
-基线为本地提交 `ec86b20`。[网关](../../../../internal/gateway/session.go)在一条循环里读请求、处理、写回复。B 没有发送请求时，A 的离开无法及时传给 B。已认证的 `JoinRoom` 目前走 `UNEXPECTED_PAYLOAD`。[Windows 会话](../../../../client/libs/session/src/session.cpp)把登录后的响应与待答心跳配对，[WinHTTP 循环](../../../../client/libs/session/src/client.cpp)直接打印结果。界面与收发需要一起调整。
+基线为本地提交 `ec86b20`。[网关](../../../../server/internal/gateway/session.go)在一条循环里读请求、处理、写回复。B 没有发送请求时，A 的离开无法及时传给 B。已认证的 `JoinRoom` 目前走 `UNEXPECTED_PAYLOAD`。[Windows 会话](../../../../client/libs/session/src/session.cpp)把登录后的响应与待答心跳配对，[WinHTTP 循环](../../../../client/libs/session/src/client.cpp)直接打印结果。界面与收发需要一起调整。
 
 [离线信令](../../../specs/signaling/spec.md)只约束样例互读。[本机会话](../../../specs/websocket-session/spec.md)要求认证前进房仍被拒绝，心跳不带房间号。两份规格都未规定已认证用户的成员资格。拟以[独立房间规格](specs/room-membership/spec.md)补齐这一段。
 
@@ -57,7 +57,7 @@ sequenceDiagram
 
 ### 3. 在 v1 上区分离线样例、在线请求和推送
 
-扩展 [signaling.proto](../../../../proto/client/v1/signaling.proto)。保留 `Envelope` 字段 1 至 4、进房分支 10、11 及会话分支 20 至 24。继续留空信封编号 12 和 100，维持[离线未知字段反例](../../../../internal/signaling/interop_test.go)。下表为拟采用的字段编号。
+扩展 [signaling.proto](../../../../shared/protobuf/client/v1/signaling.proto)。保留 `Envelope` 字段 1 至 4、进房分支 10、11 及会话分支 20 至 24。继续留空信封编号 12 和 100，维持[离线未知字段反例](../../../../server/internal/signaling/interop_test.go)。下表为拟采用的字段编号。
 
 | 消息 | 方向与编号 | 内容 |
 | --- | --- | --- |
@@ -76,7 +76,7 @@ sequenceDiagram
 
 ### 4. 拒绝优先级与隐私
 
-1. 传输大小、解析、版本、非空请求 ID 和方向仍由[信令边界](../../../../internal/signaling/codec.go)校验。离线进房与会话消息保持原来的校验顺序。
+1. 传输大小、解析、版本、非空请求 ID 和方向仍由[信令边界](../../../../server/internal/signaling/codec.go)校验。离线进房与会话消息保持原来的校验顺序。
 2. 在线房间命令先区分认证阶段。认证前的合法进退房请求返回 `UNAUTHENTICATED` 后关闭。已认证请求先比对绑定会话，缺失或串用返回 `INVALID_SESSION` 后关闭，随后按原会话清理。房间号为 0 报 `INVALID_ENVELOPE` 并关闭。
 3. 房间不存在返回 `ROOM_NOT_FOUND`。空昵称使用稳定用户 ID，非空昵称最多 64 个 UTF-8 字节，拒绝 Unicode 控制字符及行、段分隔符，返回 `INVALID_NICKNAME`。上述两种业务拒绝保留连接。非法 UTF-8 按协议损坏处理。界面分列输出用户 ID、角色与转义后的昵称。
 4. 诊断只增加房间号、版本、人数和稳定结果码，保留原连接标识和经筛选的请求 ID。公共名单不携带凭据、连接标识或任何会话 ID。日志不打印原始消息或昵称正文。

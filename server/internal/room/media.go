@@ -1,0 +1,82 @@
+package room
+
+import (
+	"context"
+
+	pb "github.com/Hex4C59/live-mesh/generated/go/client/v1"
+)
+
+// Media runs outside the actor. Job and event identifiers are internal;
+// no WebSocket request can supply a provider event.
+type Media interface {
+	Run(context.Context, <-chan MediaJob, chan<- MediaEvent)
+}
+
+type MediaJob struct {
+	RoomID                         uint64
+	LiveID, OperationID, PublishID string
+	Revision                       uint64
+	Revoke                         bool
+}
+
+type MediaResult uint8
+
+const (
+	Granted MediaResult = iota + 1
+	Ready
+	PublishDenied
+	Revoked
+	RevokeDenied
+)
+
+type MediaEvent struct {
+	Job               MediaJob
+	Result            MediaResult
+	Reference, Access string
+}
+
+// Only the actor consumes provider events. A late revoke belongs to its own
+// operation even when another broadcast is already on the air.
+func (s *state) consume(e MediaEvent) {
+	b := &s.live
+	op := b.operations[e.Job.OperationID]
+	if op == nil || op.job != e.Job || op.status != pb.OperationState_PROCESSING {
+		return
+	}
+	if e.Job.Revoke {
+		switch e.Result {
+		case Revoked:
+			op.status = pb.OperationState_SUCCEEDED
+		case RevokeDenied:
+			op.status, op.reason = pb.OperationState_FAILED, "REVOKE_DENIED"
+		}
+		return
+	}
+	if b.current.LiveId != e.Job.LiveID || b.current.Phase != pb.LivePhase_PREPARING {
+		return
+	}
+	current := b.history[e.Job.LiveID]
+	switch e.Result {
+	case Granted:
+		if current.reference != "" || e.Reference == "" || e.Access == "" {
+			return
+		}
+		current.reference = e.Reference
+		m, ok := s.members[owner]
+		if ok && m.joined == current.applicant && m.peer.Notify != nil {
+			m.peer.Notify(Update{Access: &pb.PublishAccess{LiveId: e.Job.LiveID, OperationId: e.Job.OperationID, Access: e.Access}})
+		}
+	case Ready:
+		if current.reference == "" || current.reference != e.Reference {
+			return
+		}
+		op.status = pb.OperationState_SUCCEEDED
+		b.transition(e.Job.LiveID, pb.LivePhase_LIVE)
+	case PublishDenied:
+		if current.reference != "" {
+			return
+		}
+		op.status, op.reason = pb.OperationState_FAILED, "PUBLISH_DENIED"
+		b.transition(e.Job.LiveID, pb.LivePhase_ENDED)
+	}
+}

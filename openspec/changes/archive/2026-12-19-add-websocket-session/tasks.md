@@ -66,7 +66,7 @@
 
 ### 复查顺序与命令
 
-1. 从[协议定义](../../../../proto/client/v1/signaling.proto)读到 [Go 请求校验](../../../../internal/signaling/codec.go)和 [C++ 回复校验](../../../../client/libs/signaling/src/codec.cpp)，再看[后台会话](../../../../internal/gateway/session.go)、[网关停机](../../../../internal/gateway/server.go)、[客户端时钟](../../../../client/libs/session/src/session.cpp)和 [WinHTTP 收发](../../../../client/libs/session/src/client.cpp)。[进程测试](../../../../cmd/livemesh/process_test.go)把两个入口串起来。共享解析保留独立的进房和会话校验，避免给建连请求填假房间号。已移除旧启动输出，无兼容开关。
+1. 从[协议定义](../../../../shared/protobuf/client/v1/signaling.proto)读到 [Go 请求校验](../../../../server/internal/signaling/codec.go)和 [C++ 回复校验](../../../../client/libs/signaling/src/codec.cpp)，再看[后台会话](../../../../server/internal/gateway/session.go)、[网关停机](../../../../server/internal/gateway/server.go)、[客户端时钟](../../../../client/libs/session/src/session.cpp)和 [WinHTTP 收发](../../../../client/libs/session/src/client.cpp)。[进程测试](../../../../server/process_test.go)把两个入口串起来。共享解析保留独立的进房和会话校验，避免给建连请求填假房间号。已移除旧启动输出，无兼容开关。
 2. 首次失败见 `ac01-contract-red.log`、`cpp-contract-red.log`、`req-red.log`、`response-red.log`、`listen-red.log`、`process-red.log`、`upgrade-red.log`、`login-red.log`、`lifetime-red.log`、`client-test-red.log`、`peer-red.log`、`client-edge-red.log`、`stop-red.log`、`diag-red.log` 与 `unicode.log`。多项初测因同一条基础路径尚未实现而失败，后续分别复测。未将工具链错误或已通过的补充检查计作行为失败。
 3. 根目录执行下列命令。先按 [README](../../../../README.md#构建与测试) 设置 MinGW 路径。本机默认 C 编译器路径不可用，竞争检测仅在当前 PowerShell 进程指定 GCC。Go 普通测试共 22 个顶层用例，网关 14 个、信令 8 个。竞争检测、静态检查、模块校验均通过。见 `final-go-verbose.log`、`final-race.log`、`final-stress.log` 和 `final-vet-tags.log`。
 

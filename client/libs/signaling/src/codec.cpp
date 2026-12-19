@@ -31,6 +31,30 @@ bool ValidRoster(const client::v1::Roster& roster, const std::string& self) {
     return self.empty() || ids.contains(self);
 }
 
+bool ValidLive(const client::v1::LiveSnapshot& live) {
+    using namespace client::v1;
+    return !live.live_id().empty() && live.revision() != 0 &&
+           (live.phase() == PREPARING || live.phase() == LIVE || live.phase() == ENDED);
+}
+
+bool ValidOperation(const client::v1::OperationStatus& op) {
+    using namespace client::v1;
+    if (op.live_id().empty() || op.operation_id().empty() || (op.kind() != START && op.kind() != STOP))
+        return false;
+    switch (op.status()) {
+        case PROCESSING:
+        case PENDING:
+        case SUCCEEDED:
+            return op.reason().empty();
+        case FAILED:
+            return (op.kind() == START ? op.reason() == "PUBLISH_DENIED" : op.reason() == "REVOKE_DENIED");
+        case CANCELLED:
+            return op.kind() == START && op.reason().empty();
+        default:
+            return false;
+    }
+}
+
 DecodeResult Parse(const std::string& data) {
     Envelope response;
     if (!response.ParseFromString(data)) return DecodeError::MalformedMessage;
@@ -44,11 +68,22 @@ DecodeResult DecodeSession(const std::string& data) {
     auto result = Parse(data);
     const auto* response = std::get_if<Envelope>(&result);
     if (!response) return result;
-    if (response->has_joined() || response->has_left() || response->has_room_snapshot()) {
+    if (response->has_joined() || response->has_left() || response->has_room_snapshot() ||
+        response->has_live_snapshot() || response->has_operation_status() || response->has_publish_access()) {
         if (!response->room_id() || response->session_id().empty()) return DecodeError::InvalidEnvelope;
         if (response->has_joined()) {
             const auto& j = response->joined();
+            if (j.has_live() && !ValidLive(j.live())) return DecodeError::InvalidEnvelope;
             if (j.self_user_id().empty() || !ValidRoster(j.roster(), j.self_user_id()))
+                return DecodeError::InvalidEnvelope;
+        }
+        if (response->has_live_snapshot() && !ValidLive(response->live_snapshot()))
+            return DecodeError::InvalidEnvelope;
+        if (response->has_operation_status() && !ValidOperation(response->operation_status()))
+            return DecodeError::InvalidEnvelope;
+        if (response->has_publish_access()) {
+            const auto& access = response->publish_access();
+            if (access.live_id().empty() || access.operation_id().empty() || access.access().empty())
                 return DecodeError::InvalidEnvelope;
         }
         if (response->has_room_snapshot() && !ValidRoster(response->room_snapshot().roster(), {}))

@@ -2,7 +2,7 @@
 
 ## Context
 
-[提案](proposal.md)从 M0 的两个启动示例出发。当时[共享定义](../../../../proto/client/v1/signaling.proto)只有进房载荷。[Go 接收端](../../../../internal/signaling/codec.go)与 [C++ 响应解码](../../../../client/libs/signaling/src/codec.cpp)对进房消息的房间号要求不能直接套到登录和心跳。M1.1 新增在线会话语义，[M0 离线契约](../../../specs/signaling/spec.md)继续独立回归。实际结果见[验证记录](tasks.md#验证记录)。
+[提案](proposal.md)从 M0 的两个启动示例出发。当时[共享定义](../../../../shared/protobuf/client/v1/signaling.proto)只有进房载荷。[Go 接收端](../../../../server/internal/signaling/codec.go)与 [C++ 响应解码](../../../../client/libs/signaling/src/codec.cpp)对进房消息的房间号要求不能直接套到登录和心跳。M1.1 新增在线会话语义，[M0 离线契约](../../../specs/signaling/spec.md)继续独立回归。实际结果见[验证记录](tasks.md#验证记录)。
 
 ## Goals / Non-Goals
 
@@ -16,7 +16,7 @@
 
 | 位置 | 拟采用的实现 | 取舍 |
 | --- | --- | --- |
-| Go | [后台入口](../../../../cmd/livemesh/main.go)装配配置、监听和停机。新增 `internal/gateway` 负责连接、身份表和会话表，`internal/signaling` 处理字节与字段 | 用标准 HTTP 服务配合 [coder/websocket](https://pkg.go.dev/github.com/coder/websocket#Conn.SetReadLimit)，显式设单消息上限和读写期限。新增一个 Go 模块依赖，省去手写升级和分片处理 |
+| Go | [后台入口](../../../../server/main.go)装配配置、监听和停机。新增 `internal/gateway` 负责连接、身份表和会话表，`internal/signaling` 处理字节与字段 | 用标准 HTTP 服务配合 [coder/websocket](https://pkg.go.dev/github.com/coder/websocket#Conn.SetReadLimit)，显式设单消息上限和读写期限。新增一个 Go 模块依赖，省去手写升级和分片处理 |
 | Windows | [客户端入口](../../../../client/src/main.cpp)只负责参数、控制台与退出。独立会话模块持有连接和定时器，信令库不依赖网络 | 使用 [WinHTTP WebSocket 接收接口](https://learn.microsoft.com/en-us/windows/win32/api/winhttp/nf-winhttp-winhttpwebsocketreceive)，按[缓冲区类型](https://learn.microsoft.com/en-us/windows/win32/api/winhttp/ne-winhttp-winhttp_web_socket_buffer_type)重组消息，RAII 管理句柄。平台专用，免引入完整的跨平台网络框架 |
 
 本机 MinGW 有 `winhttp.h` 和 `libwinhttp.a`。实际链接、分片处理和阻塞读取取消需在实施中验证。Go 依赖拟固定 [github.com/coder/websocket v1.8.17](https://pkg.go.dev/github.com/coder/websocket@v1.8.17)，通过项目模块校验后保留本地依赖清单供验收。若无法使用，先报告差异再变更库。
@@ -46,7 +46,7 @@
 3. **会话阶段**　待认证连接先检查是否为 `Connect` 再检查凭据，其他合法请求报告 `UNAUTHENTICATED`。已认证的重复 `Connect` 返回 `ALREADY_CONNECTED` 并保留原会话。心跳核对绑定，缺失或错配报告 `INVALID_SESSION`。M1.1 暂不开放已认证进房，收到该请求按 `UNEXPECTED_PAYLOAD` 处理。
 4. **响应关联**　可关联的认证、独占和会话错误通过 `Error` 回复一次，除重复认证外关闭出错连接。回复请求 ID 错配或 `Pong` 会话 ID 错配时客户端报告 `CORRELATION_MISMATCH` 并关闭。无法写回时仍完成本地清理。
 
-保留原有两端进房接口的业务约束，将共享解析与分支校验分开。更新 [Go 字段清单](../../../../internal/signaling/contract_test.go)和 [C++ 分支断言](../../../../client/tests/signaling_test.cpp)，对照新增字段逐一核对编号、类型和方向。留出 M0 的未知字段样例 12 与 100，确保[原互通反例](../../../../internal/signaling/interop_test.go)仍测试未知字段。
+保留原有两端进房接口的业务约束，将共享解析与分支校验分开。更新 [Go 字段清单](../../../../server/internal/signaling/contract_test.go)和 [C++ 分支断言](../../../../client/tests/signaling_test.cpp)，对照新增字段逐一核对编号、类型和方向。留出 M0 的未知字段样例 12 与 100，确保[原互通反例](../../../../server/internal/signaling/interop_test.go)仍测试未知字段。
 
 ### 3. 原子登记与按归属释放
 

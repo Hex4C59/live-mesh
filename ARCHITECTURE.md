@@ -6,14 +6,15 @@
 
 ## 现状盘点
 
-- [Go 后台](cmd/livemesh/main.go) 和 [Windows 客户端](client/src/main.cpp) 独立构建，通过[本机 WebSocket](README.md#本机会话演示)交换二进制消息。[Go 网关](internal/gateway/)在单进程内登记测试身份和连接，拒绝同一身份的第二条连接。释放时核对原会话对象，迟到的清理不会删除新会话。
+- [Go 后台](server/main.go) 和 [Windows 客户端](client/src/main.cpp) 独立构建，通过[本机 WebSocket](README.md#本机会话演示)交换二进制消息。[Go 网关](server/internal/gateway/)在单进程内登记测试身份和连接，拒绝同一身份的第二条连接。释放时核对原会话对象，迟到的清理不会删除新会话。
 - [Windows 会话库](client/libs/session/)用 WinHTTP 收发分片，单独的会话逻辑负责请求关联和计时。认证等待 5 秒，业务心跳每 5 秒一次，连续 15 秒未得到有效保活则断开。网络库独立于 [RTP 包头库](client/libs/protocol/src/rtp.cpp)。
-- [业务信令 v1](proto/client/v1/signaling.proto) 在同一个信封内按载荷区分 `Connect`、`Connected`、`Ping`、`Pong` 和 `Error`，建连时无需房间号。登录后用 `JoinRoom` / `Joined` 和 `LeaveRoom` / `Left` 进退房。后台用 `RoomSnapshot` 推送完整名单。原有[离线互通测试](README.md#单独运行离线互通测试)仍独立执行。
-- [预置房间](internal/room/actor.go)由一个 Go 协程串行处理。A 为主播，B 为观众，成员按已认证用户标识及本次会话绑定。仅实际增减成员时递增版本，给本人排入回复后再向其他成员投递快照。普通命令队列容量为 32，清理单独排队。两人场景下，完整名单便于核对同一版本，人数扩展时须重评传输成本。
-- [每条连接的写入协程](internal/gateway/outbox.go)从容量为 16 的队列中依次发送回复和通知，写入上限 2 秒。队列满或写入失败会取消该连接。回收成员后才释放登录身份。
-- [Windows 控制台](client/src/console.cpp)读取当前可用的输入并显示结构化事件。[会话层](client/libs/session/src/session.cpp)独立关联心跳和房间请求，进退房 5 秒内没收到确认则断开。收到旧版本推送时保留已有名单。详见 [M1.2 双窗口核对](README.md#双窗口核对)。
+- [业务信令 v1](shared/protobuf/client/v1/signaling.proto) 在同一个信封内按载荷区分 `Connect`、`Connected`、`Ping`、`Pong` 和 `Error`，建连时无需房间号。登录后用 `JoinRoom` / `Joined` 和 `LeaveRoom` / `Left` 进退房。后台用 `RoomSnapshot` 推送完整名单。原有[离线互通测试](README.md#单独运行离线互通测试)仍独立执行。
+- [预置房间](server/internal/room/actor.go)由一个 Go 协程串行处理。A 为主播，B 为观众，成员按已认证用户标识及本次会话绑定。仅实际增减成员时递增版本，给本人排入回复后再向其他成员投递快照。普通命令队列容量为 32，关播与连接清理各有容量为 2 的独立队列。两人场景下，完整名单便于核对同一版本，人数扩展时须重评传输成本。
+- [每条连接的写入协程](server/internal/gateway/outbox.go)从容量为 16 的队列中依次发送回复和通知，写入上限 2 秒。队列满或写入失败会取消该连接。回收成员后才释放登录身份。
+- [Windows 控制台](client/src/console.cpp)读取当前可用的输入并显示结构化事件。[会话层](client/libs/session/src/session.cpp)独立关联心跳和房间请求，进退房和场次命令共用一个待答位置，5 秒内没收到确认则断开。名单和场次按各自版本更新。详见 [M1.2 双窗口核对](README.md#双窗口核对)。
 - [四席位转发练习](docs/baseline.md#旧练习的测试记录)已移出构建。旧版会议方案只作端侧场景参考。
-- 尚未实现生产账号、多房间、场次管理、媒体适配器或客户端推拉流，未进行真实媒体联调。
+- [M1.3 本机演示](README.md#开播与关播演示)用[房间内的场次记录](server/internal/room/live.go)保存当前公开状态和历史操作。[模拟适配器](server/internal/adapters/mock.go)独立消费任务，以站内事件通知房间。客户端无权提交这些事件。房间不等待模拟结果，32 个任务位置中为关播预留最后一个。
+- 暂未实现生产账号、多房间、重启恢复或客户端推拉流，未进行真实媒体联调。
 
 ## 职责边界
 
@@ -69,7 +70,40 @@ M1 断开后重新认证，恢复凭据、增量补发和快照恢复安排在 M
 
 ### 开播、观看与关播
 
-M1.3 就引入模拟发布、就绪和撤权接口，M1.4 扩展观看与授权结果，M1.5 再接麦位能力。模拟器用可控时钟和操作序列注入成功、拒绝、超时和跨场次迟到结果。下图展示支持授权和状态确认的真实服务，模拟流程只验证控制消息。仅支持地址配置的联调范围见[媒体接入](#媒体接入)。
+**M1.3 本机模拟时序**　两名用户已入房。名单版本只随成员变化，场次版本跨场次递增。入房回复携带最新场次。主播退出不结束直播，也不会把旧接入值转给重新入房的主播。
+
+```mermaid
+sequenceDiagram
+    participant A as 主播 A
+    participant R as 房间
+    participant B as 观众 B
+    participant M as 进程内模拟器
+    A->>R: start
+    R-->>A: P1 已受理
+    R-->>A: L1 准备中 v1
+    R-->>B: L1 准备中 v1
+    R->>M: 申请 L1 发布接入
+    M-->>R: 接入信息和引用
+    R-->>A: 私发模拟接入
+    M-->>R: 匹配 L1 和引用的就绪通知
+    R-->>A: L1 直播中 v2
+    R-->>B: L1 直播中 v2
+    A->>R: stop L1
+    R-->>A: S1 已受理
+    R-->>A: L1 已结束 v3
+    R-->>B: L1 已结束 v3
+    R->>M: 撤销 P1
+    A->>R: start
+    R-->>A: P2 已受理，L2 准备中 v4
+    R-->>B: L2 准备中 v4
+    opt 上场撤权确认迟到
+        M-->>R: 只更新 S1，L2 不变
+    end
+```
+
+场次任务与响应按房间、场次、操作和发起版本核对，就绪还要匹配发布引用。操作受理满 5 秒仍无最终结果时，按原截止时间返回未决，后续确认仍可完成该操作。准备中关播会取消开播操作。请求去重记录保留到连接释放，场次和操作历史保留到进程退出。持续开播会增加内存占用，本机阶段仅供两人演示。
+
+**后续真实联调目标**　M1.4 扩展观看与授权结果，M1.5 再接麦位能力。下图展示支持授权和状态确认的真实服务，模拟流程只验证控制消息。仅支持地址配置的联调范围见[媒体接入](#媒体接入)。
 
 ```mermaid
 sequenceDiagram
@@ -84,7 +118,7 @@ sequenceDiagram
     G-->>P: 私发发布接入信息
     P->>M: 直连推流
     M-->>G: 确认本场流已就绪
-    G-->>P: LiveStarted
+    G-->>P: LiveSnapshot(LIVE)
     V->>G: JoinRoom / Subscribe
     G->>G: 校验本场观看权限
     G->>M: 请求观看接入
@@ -92,9 +126,9 @@ sequenceDiagram
     G-->>V: 私发播放接入信息
     V->>M: 直连拉流
     V->>V: 解码、渲染并记录首帧
-    P->>G: StopLive
+    P->>G: StopLive(live_id)
     G->>G: 结束业务场次，拒绝新授权
-    G-->>V: LiveStopped
+    G-->>V: LiveSnapshot(ENDED)
     G->>M: 请求撤销本场访问
     M-->>G: 返回处理结果
 ```
@@ -178,7 +212,7 @@ M1 的内存状态随进程退出而丢失。M2 先持久化房间资料，再�
 | 建连与保活 | `Connect`、`Ping` | `Connected`、`Pong` | 认证凭据、会话 ID、恢复凭据、心跳间隔 |
 | 重连恢复 | `Resume`、`AckEvents` | `Resumed`、`EventBatch`、`RoomSnapshot` | 恢复凭据、最后确认序号、快照基线 |
 | 房间 | `JoinRoom`、`LeaveRoom`、`GetRoom` | `Joined`、`Left`、`RoomSnapshot`、`MemberChanged` | 房间 ID、角色、成员摘要、状态版本 |
-| 开关播 | `StartLive`、`StopLive`、`GetOperation` | `LiveStarted`、`LiveStopped`、`OperationStatus` | 场次、操作 ID、状态、失败原因 |
+| 开关播 | `StartLive`、`StopLive`、`GetOperation` | `LiveSnapshot`、`OperationStatus`、`PublishAccess` | 场次、操作 ID、状态、失败原因 |
 | 麦位协商 | `ApplyMic`、`DecideMic`、`LeaveMic` | `MicRequested`、`MicChanged` | 申请 ID、席位、审批结果、版本 |
 | 推拉流 | `Publish`、`Unpublish`、`Subscribe`、`Unsubscribe` | `MediaGrant`、`StreamChanged`、`MediaRevoked` | 媒体引用、用途、接入协议、地址及可选凭据、有效期。私发给获准连接 |
 | 互动 | `SendChat`、`Like` | `InteractionAck`、`InteractionBatch`、`DegradationChanged` | 事件 ID、文本、聚合计数、批次 ID、降级档位 |
@@ -222,19 +256,19 @@ M1 的内存状态随进程退出而丢失。M2 先持久化房间资料，再�
 ```text
 live-mesh/
 ├── go.mod                      Go 模块与依赖
-├── cmd/
-│   ├── livemesh/               Go 业务后台入口
-│   └── loadgen/                独立 Go 压测入口
-├── internal/                   Go 后台实现
-│   ├── signaling/              客户端请求解码与校验
-│   ├── gateway/                WS、会话、保活、背压和扇出
-│   ├── room/                   Actor、开关播、麦位、元数据缓存
-│   ├── interaction/            消息聚合、计分、榜单
-│   ├── adapters/               外部媒体服务与模拟实现
-│   ├── routing/                跨实例寻址、事件分发
-│   └── telemetry/              日志、指标、Trace 接入
-├── proto/client/v1/            客户端与 Go 后台的业务信令
-├── gen/go/                     共享的 Go 协议生成物
+├── server/                     Go 业务后台
+│   ├── main.go                 进程入口与装配
+│   └── internal/               后台内部实现
+│       ├── signaling/          客户端请求解码与校验
+│       ├── gateway/            WS、会话、保活、背压和扇出
+│       ├── room/               Actor、开关播、麦位、元数据缓存
+│       ├── interaction/        消息聚合、计分、榜单
+│       ├── adapters/           外部媒体服务与模拟实现
+│       ├── routing/            跨实例寻址、事件分发
+│       └── telemetry/          日志、指标、Trace 接入
+├── shared/protobuf/client/v1/  客户端与 Go 后台的业务信令定义
+├── generated/go/client/v1/     Go 信令生成类型
+├── loadgen/                    规划中的独立 Go 压测工具
 ├── client/                     Windows 客户端
 │   ├── CMakeLists.txt
 │   ├── vcpkg.json
@@ -242,10 +276,11 @@ live-mesh/
 │   ├── libs/protocol/          RTP 头部读写
 │   ├── libs/signaling/         业务信令编解码
 │   └── tests/                  C++ 单元测试与互通辅助程序
-└── docs/                       验收记录、学习材料与压测报告
+├── docs/                       验收记录、学习材料与压测报告
+└── openspec/                   现行规格、变更提案与历史归档
 ```
 
-Go 单元测试与各包同目录。压测工具只使用对外协议，不能直接调用后台内部函数。两端通过 Protobuf 定义共享信令，C++ 生成物进入客户端构建目录。Go 后台无需 MinGW 或 vcpkg，客户端无需 Go 运行时。外部流媒体服务器独立维护和部署。
+Go 单元测试与各包同目录。`server/internal/` 只允许 `server/` 内的 Go 包导入。规划中的压测工具位于后台目录以外，可使用 `generated/go/` 中的类型通过公开协议发起请求。两端通过 Protobuf 定义共享信令，C++ 生成物进入客户端构建目录。Go 后台无需 MinGW 或 vcpkg，客户端无需 Go 运行时。外部流媒体服务器独立维护和部署。
 
 ## 待确认的取舍
 

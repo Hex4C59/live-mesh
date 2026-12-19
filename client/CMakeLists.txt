@@ -52,6 +52,7 @@ add_executable(unit_tests
     tests/signaling_test.cpp
     tests/session_test.cpp
     tests/room_test.cpp
+    tests/live_test.cpp
 )
 target_link_libraries(unit_tests PRIVATE livemesh_protocol livemesh_session GTest::gtest_main)
 livemesh_apply_warnings(unit_tests)

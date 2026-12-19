@@ -8,22 +8,50 @@
 
 [M1.1 本机登录与心跳](openspec/specs/websocket-session/spec.md)已于 2026-12-19 验收，详见[验证记录](openspec/changes/archive/2026-12-19-add-websocket-session/tasks.md#验证记录)。已有 RTP 包头读写库和[离线业务信令互通测试](#单独运行离线互通测试)。
 
-**近期目标**　[M1.3 开播与关播](ROADMAP.md#m1-业务闭环)计划用模拟媒体适配器验证场次状态。[Windows 客户端](ROADMAP.md#windows-客户端)的本机预览可独立推进。[产品交付节点](ROADMAP.md#产品交付节点)分别列出模拟业务与真实音视频的验收条件。
+**待验收**　[M1.3 开播与关播](#开播与关播演示)已使用进程内模拟器完成[24 个场景](openspec/changes/add-live-lifecycle/specs/live-lifecycle/spec.md)的[技术验证](openspec/changes/add-live-lifecycle/tasks.md#验证记录)。[Windows 客户端](ROADMAP.md#windows-客户端)的本机预览可独立推进。[产品交付节点](ROADMAP.md#产品交付节点)分别列出模拟业务与真实音视频的验收条件。
 
 **学习资料**　[我的学习问答](docs/qa/README.md) · [Protobuf 与跨语言通信](docs/protobuf-notes.md) · [C++ 语法](docs/cpp-notes.md)
+
+## 从哪里看代码
+
+按职责找代码。Go 后台和 Windows 客户端分别构建，两端共用一份信令定义。
+
+```text
+live-mesh/
+├── client/              Windows C++ 客户端
+├── server/              Go 业务后台
+│   ├── main.go          后台启动入口
+│   └── internal/        仅供后台导入的业务实现
+├── shared/protobuf/     两端共用的协议源文件
+├── generated/go/        自动生成的 Go 类型
+├── docs/                项目文档与学习笔记
+├── openspec/            规格与变更记录
+└── go.mod               Go 模块定义
+```
+
+| 想了解什么 | 从这里看 |
+| --- | --- |
+| Go 后台怎么启动 | [server/main.go](server/main.go) 读取配置、创建网关并开始监听 |
+| 谁能开播，场次如何变化 | [server/internal/room/actor.go](server/internal/room/actor.go) 检查身份与权限，[live.go](server/internal/room/live.go) 管理开关播 |
+| 连接和心跳怎么处理 | [server/internal/gateway/session.go](server/internal/gateway/session.go) 管理会话并分发请求 |
+| Go 与 C++ 约定了哪些消息 | [shared/protobuf/client/v1/signaling.proto](shared/protobuf/client/v1/signaling.proto) 是双方共用的消息定义 |
+| 消息在 Go 里对应什么类型 | [generated/go/client/v1/signaling.pb.go](generated/go/client/v1/signaling.pb.go) 由工具生成，修改字段时从上面的协议定义入手 |
+| Windows 客户端怎么处理输入 | [client/src/console.cpp](client/src/console.cpp) 读取命令，[session.cpp](client/libs/session/src/session.cpp) 生成请求并处理回复 |
+
+[新旧目录对照](docs/qa/project-layout.md#新旧目录对照) · [跟着一次开播请求走](docs/qa/project-layout.md#跟着一次开播请求走)
 
 ## Go 后台
 
 本机预置两个独立测试用户。使用同一身份再次连接会收到 `SESSION_IN_USE`，原连接保留。已认证的连接再次发出建连请求会收到 `ALREADY_CONNECTED`，身份不变。用户退出或心跳超时后才可重新登录。
 
-从仓库根目录使用 Go 1.26 或更高版本，无需安装 CMake、MinGW 或 StreamRelay。
+使用 Go 1.26 或更高版本，从仓库根目录执行以下命令。`go.mod` 保留在根目录，后台入口为 `./server`。单独构建 Go 后台无需 CMake、MinGW 或 StreamRelay。
 
 ```sh
 go build ./...
 go test ./...
 ```
 
-[后台入口](cmd/livemesh/main.go)启动时需要两份临时凭据，见下方演示。[业务信令测试](internal/signaling/)使用已生成的 Go 类型，普通构建与单测无需运行 protoc 或启动 C++ 程序。
+[后台入口](server/main.go)启动时需要两份临时凭据，见下方演示。[业务信令测试](server/internal/signaling/)使用已生成的 Go 类型，普通构建与单测无需运行 protoc 或启动 C++ 程序。
 
 ## 系统边界
 
@@ -80,7 +108,7 @@ ctest --test-dir client/build --no-tests=error --output-on-failure
 ```powershell
 $env:LIVEMESH_TOKEN_A = Read-Host '临时测试值 A' -MaskInput
 $env:LIVEMESH_TOKEN_B = Read-Host '临时测试值 B' -MaskInput
-go build -o ./out/livemesh.exe ./cmd/livemesh
+go build -o ./out/livemesh.exe ./server
 if ($LASTEXITCODE) { throw '后台构建失败' }
 .\out\livemesh.exe -listen 127.0.0.1:8787
 ```
@@ -145,7 +173,7 @@ JOINED room-1 room=1001 revision=1 count=1 title="晚间直播" self=B [B VIEWER
 | 诊断 | 处理 |
 | --- | --- |
 | `ROOM_BUSY` | 房间队列已满，操作未受理，可稍后重新输入 |
-| `ROOM_REQUEST_PENDING` | 已有进退房请求在等待结果，后续操作没有发出 |
+| `ROOM_REQUEST_PENDING` | 已有进退房或场次请求在等待结果，后续操作没有发出 |
 | `ROOM_REQUEST_TIMEOUT` | 进退房等待满 5 秒仍未确认，客户端断开。重新登录后手动操作 |
 | `SLOW_CONSUMER`、`WRITE_FAILED` | 待发队列已满或写入失败（含 2 秒超时），后台清理该连接 |
 | `INVALID_ENVELOPE`、`CORRELATION_MISMATCH` | 名单无效或回复与请求不符，客户端断开，不展示异常名单 |
@@ -156,18 +184,63 @@ JOINED room-1 room=1001 revision=1 count=1 title="晚间直播" self=B [B VIEWER
 {"connection":1,"request_id":"room-3","result":"LEFT","connections":2,"sessions":2,"room_id":1001,"revision":3,"members":1}
 ```
 
-### 自动验证本机会话
+### 开播与关播演示
 
-在已配置 MinGW 路径的终端执行。测试自备临时凭据和随机回环端口，启动真实进程及受控对端，普通 Go 测试和 CTest 不启动对端。两个可执行文件都必须存在。`sessiontest` 会运行 7 组原会话测试、双客户端房间演示、受控对端测试和单侧心跳超时测试。
+本机模拟只验证业务状态。按[会话演示](#本机会话演示)启动一个后台和两个持续运行的客户端。A、B 各自输入 `join 1001`，A 输入 `start`。下例来自全新进程，实际操作请使用本次返回的编号。
+
+```text
+OP start L1 P1 PROCESSING live-1
+LIVE id=L1 phase=PREPARING revision=1 room=1001
+```
+
+`L1` 是场次，`P1` 是开播操作，`live-1` 是客户端发出的请求号。默认模式下，接着只有 A 显示 `MOCK_ACCESS_GRANTED`，随后两人都看到 `LIVE id=L1 phase=LIVE revision=2 room=1001`。B 只接收公开状态，中途进房也能看到当前场次。场次和名单分别计数。
+
+| 接着操作 | 需要核对的结果 |
+| --- | --- |
+| B 输入 `stop L1` | B 收到 `HOST_REQUIRED`，L1 继续直播 |
+| A 再输入 `start` 或 `op P1` | 返回同一个 L1、P1 和最新结果，不重复发放接入 |
+| A 输入 `leave 1001` 后重新 `join 1001` | A 仍能管理 L1。退出后重新登录也要再次进房，空房不会结束场次 |
+| A 输入 `stop L1` | A 拿到关播操作号 S1，两人看到 L1 的 `ENDED`，仍在房间内 |
+| A 输入 `op S1` | 查看这次模拟撤权结果。默认模式收到确认后为 `SUCCEEDED` |
+| A 输入 `start`，再输入 `stop L1` | 新场为 L2，旧命令只返回 S1，L2 继续直播 |
+
+**复现未决操作**　在已设置临时凭据的后台终端退出旧进程，以以下命令重新启动。两个客户端重新登录、进房，重复上述流程。每次重启会清空内存记录，编号从头开始。
 
 ```powershell
-go build -o ./out/livemesh.exe ./cmd/livemesh
+.\out\livemesh.exe -listen 127.0.0.1:8787 -mock-media hold-revoke
+```
+
+| `-mock-media` | 如何核对 |
+| --- | --- |
+| `normal`（默认） | 依次发放模拟接入、通知就绪，关播后确认撤权 |
+| `hold-ready` | A 收到模拟接入，两端停在准备中。等满 5 秒查 `op P1` 得到 `PENDING`。此时仍可 `stop L1`，随后 P1 为 `CANCELLED` |
+| `hold-revoke` | `stop L1` 后立即 `start`，两端看到 L2 直播中。自关播起满 5 秒查 `op S1`，结果仍为 L1 的 `PENDING` |
+
+未知模式会以 `START_FAILED` 退出。模拟接入值不会显示在终端。演示不采集、发布或播放音视频，模拟就绪和撤权成功均不能证明真实媒体已开始或停止传输。
+
+| 输出 | 含义与处理 |
+| --- | --- |
+| `PROCESSING` / `PENDING` | 后台已受理，等待模拟结果。满 5 秒仍无结果时显示未决，可继续按操作号查询，查询不会延长等待时间 |
+| `SUCCEEDED` / `FAILED` / `CANCELLED` | 操作完成、明确失败或准备中被取消。拒绝分支由测试注入，失败原因分别为 `PUBLISH_DENIED`、`REVOKE_DENIED` |
+| `NOT_IN_ROOM` / `HOST_REQUIRED` | 先用主播身份 A 进入房间。昵称不会改变角色 |
+| `LIVE_NOT_FOUND` / `OPERATION_NOT_FOUND` | 场次号或操作号不存在，核对当前后台进程返回的编号 |
+| `LIVE_ENDED` / `REQUEST_CONFLICT` | 场次已结束且没有可复用的关播操作，或已受理的请求号被用于不同命令 |
+| `ROOM_REQUEST_PENDING` | 正等待前一条进退房或场次命令的回复，后续命令没有发出 |
+| `LIVE_REQUEST_TIMEOUT` | 客户端等满 5 秒仍未收到场次命令回执，断开且不自动重发。重新登录并入房核对状态 |
+| `HEARTBEAT_TIMEOUT` | 15 秒没有有效业务保活。场次推送不延长心跳期限 |
+
+### 自动验证本机会话
+
+在已配置 MinGW 路径的终端执行。测试自备临时凭据和随机回环端口，启动真实进程及受控对端，普通 Go 测试和 CTest 不启动对端。两个可执行文件都必须存在。`sessiontest` 共 15 组，含 7 组会话测试、3 组房间测试、5 组场次测试。覆盖双客户端演示、受控对端、异常断开与单侧心跳超时。
+
+```powershell
+go build -o ./out/livemesh.exe ./server
 if ($LASTEXITCODE) { throw '后台构建失败' }
 cmake --build client/build
 if ($LASTEXITCODE) { throw '客户端构建失败' }
 $env:LIVEMESH_SERVER = (Resolve-Path './out/livemesh.exe' -ErrorAction Stop).Path
 $env:LIVEMESH_CLIENT = (Resolve-Path './client/build/live_mesh_client.exe' -ErrorAction Stop).Path
-go test -tags sessiontest -count=1 -timeout 120s -v ./cmd/livemesh
+go test -tags sessiontest -count=1 -timeout 120s -v ./server
 if ($LASTEXITCODE) { throw '本机会话验证失败' }
 ```
 
@@ -175,7 +248,9 @@ if ($LASTEXITCODE) { throw '本机会话验证失败' }
 
 M0 已于 2026-12-19 验收。[现行规格](openspec/specs/signaling/spec.md)与[归档证据](openspec/changes/archive/2026-12-19-add-signaling-protobuf/tasks.md#验证记录)覆盖离线互读、请求关联和拒绝条件。
 
-两端使用同一份 [signaling.proto](proto/client/v1/signaling.proto)。CMake 通过 vcpkg 基线中的 Protobuf `6.33.4#2` 自动生成 C++ 文件到 `client/build/`，无需 Go。Go 生成文件 [signaling.pb.go](gen/go/client/v1/signaling.pb.go) 随源码维护。
+两端使用同一份 [signaling.proto](shared/protobuf/client/v1/signaling.proto)。CMake 通过 vcpkg 基线中的 Protobuf `6.33.4#2` 自动生成 C++ 文件到 `client/build/`，无需 Go。Go 生成文件 [signaling.pb.go](generated/go/client/v1/signaling.pb.go) 随源码维护。
+
+在线场次命令使用 `StartLive`、`StopLive` 和 `GetOperation`。`OperationStatus` 单独回复发起者，`LiveSnapshot` 向在房成员同步公开状态，`PublishAccess` 只送达首次申请时的主播入房记录。`Joined.live` 携带最新场次，首次开播前该字段为空。
 
 以下规则适用于离线进房样例。每条消息是一个原始二进制 `Envelope`。Go 接收 `JoinRoom`，C++ 接收 `Joined`。两端只交付通过全部检查的消息，按下表顺序返回首个错误。已知载荷可与合法的未知普通字段共存。
 
@@ -200,8 +275,8 @@ $protoc = './client/build/vcpkg_installed/x64-mingw-dynamic/tools/protobuf/proto
 & $protoc --version
 protoc-gen-go --version
 go list -m google.golang.org/protobuf
-& $protoc -I proto --go_out=. '--go_opt=module=github.com/Hex4C59/live-mesh' proto/client/v1/signaling.proto
-go test -count=1 ./internal/signaling
+& $protoc -I shared/protobuf --go_out=. '--go_opt=module=github.com/Hex4C59/live-mesh' shared/protobuf/client/v1/signaling.proto
+go test -count=1 ./server/internal/signaling
 ```
 
 核对生成差异，连同协议源文件一起维护。单独修改生成文件会在下次生成时被覆盖。
@@ -214,7 +289,7 @@ go test -count=1 ./internal/signaling
 cmake --build client/build --target signaling_interop
 if ($LASTEXITCODE) { throw '互通辅助程序构建失败' }
 $env:LIVEMESH_INTEROP_HELPER = (Resolve-Path './client/build/signaling_interop.exe').Path
-$results = go test -tags interop -count=1 -v -run '^TestInterop' ./internal/signaling
+$results = go test -tags interop -count=1 -v -run '^TestInterop' ./server/internal/signaling
 $results
 if ($LASTEXITCODE -or ($results -match '^--- PASS: TestInteropAC0[1-8] ').Count -ne 8) { throw '互通用例失败或未执行完整' }
 ```

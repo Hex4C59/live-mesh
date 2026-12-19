@@ -34,6 +34,9 @@ std::optional<Command> Parse(const std::string& line) {
     std::string verb, number, tail;
     if (!(input >> verb)) return {};
     if (verb == "quit" && !(input >> tail)) return Command{Action::Quit};
+    if (verb == "start" && !(input >> tail)) return Command{Action::Start};
+    if ((verb == "stop" || verb == "op") && (input >> number) && !(input >> tail))
+        return Command{verb == "stop" ? Action::Stop : Action::Query, 0, {}, number};
     if ((verb == "join" || verb == "leave") && input >> number) {
         std::uint64_t id{};
         auto end = number.data() + number.size();
@@ -42,7 +45,9 @@ std::optional<Command> Parse(const std::string& line) {
         if (err == std::errc{} && ptr == end && id && (verb == "join" || tail.empty()))
             return Command{verb == "join" ? Action::Join : Action::Leave, id, std::move(tail)};
     }
-    Print("COMMANDS  join <room> [nickname] | leave <room> | quit");
+    Print(
+        "COMMANDS  join <room> [nickname] | leave <room> | start | stop <live_id> | op <operation_id> | "
+        "quit");
     return {};
 }
 }  // namespace
@@ -140,12 +145,27 @@ void Console::Present(const Event& e) {
         case Kind::Rejected:
             out << "REJECTED " << e.error;
             break;
+        case Kind::Live:
+            out << "LIVE id=" << e.view.live.id << " phase=" << e.view.live.phase
+                << " revision=" << e.view.live.revision;
+            break;
+        case Kind::Access:
+            out << "MOCK_ACCESS_GRANTED";
+            break;
+        case Kind::Operation:
+            out << "OP " << e.receipt.kind << " " << e.receipt.live << " " << e.receipt.operation << " "
+                << e.receipt.status;
+            if (!e.receipt.reason.empty()) out << " " << e.receipt.reason;
+            break;
         case Kind::Ignored:
             return;
     }
     if (!e.request.empty()) out << " " << e.request;
     const auto& v = e.view;
-    if (v.room) out << " room=" << v.room << " revision=" << v.revision;
+    if (v.room) out << " room=" << v.room;
+    if (v.room && e.kind != Kind::Live) out << " revision=" << v.revision;
+    if (e.kind == Kind::Joined && v.live.revision)
+        out << " id=" << v.live.id << " phase=" << v.live.phase << " live_revision=" << v.live.revision;
     if (!v.members.empty()) {
         out << " count=" << v.members.size() << " title=" << std::quoted(v.title) << " self=" << v.self;
         for (const auto& m : v.members)

@@ -16,7 +16,7 @@
 
 - [x] 2026-12-15 在当前仓库另建 Debug 目录重测，16 项中 14 项通过。两项失败均来自始终返回空集合的 SFU 练习。见[旧练习的测试记录](docs/baseline.md#旧练习的测试记录)。
 - [x] 移出旧服务端入口、四项转发测试和测试专用的 `src` 包含路径。比较清理前后的 CTest 清单，保留的 1 项构建和 11 项 RTP 测试名称一致，全部通过。客户端启动后正常退出。
-- [x] 根目录建立 Go 模块与 `cmd/livemesh` 入口。Windows 上验证启动与 `go vet ./...`，交叉编译 Linux amd64。当时 Go 尚无测试用例。C++ 工程迁至 `client/`，重新配置后 12 项测试清单一致且全部通过。
+- [x] 根目录建立 Go 模块和后台入口，入口现位于 [server/main.go](server/main.go)。Windows 上验证启动与 `go vet ./...`，交叉编译 Linux amd64。当时 Go 尚无测试用例。C++ 工程迁至 `client/`，重新配置后 12 项测试清单一致且全部通过。
 - [x] 2026-12-18 从候选版本文件重新检出，复核 Go 构建、C++ 的 12 项测试和 OpenSpec 配置。范围与已知警告见[工程基线](docs/baseline.md)。
 - [x] 2026-12-19 开发者验收 [Go 与 C++ 业务信令离线互通](openspec/specs/signaling/spec.md)。[2026-12-18 验证记录](openspec/changes/archive/2026-12-19-add-signaling-protobuf/tasks.md#验证记录)包含 Go 单测 7 项、CTest 20 项、跨语言 AC-01 至 AC-08，全部通过。
 
@@ -29,6 +29,8 @@ M0 的离线交换仅覆盖 `JoinRoom` / `Joined`、请求关联和错误处理�
 **M1.1 已于 2026-12-19 验收**　[本机会话演示](README.md#本机会话演示) · [正式规格与 16 个验收场景](openspec/specs/websocket-session/spec.md) · [归档提案](openspec/changes/archive/2026-12-19-add-websocket-session/proposal.md) · [关键设计](openspec/changes/archive/2026-12-19-add-websocket-session/design.md) · [验证记录](openspec/changes/archive/2026-12-19-add-websocket-session/tasks.md#验证记录)
 
 **M1.2 已于 2026-12-19 验收**　[双窗口操作](README.md#进入预置房间) · [20 个验收场景](openspec/specs/room-membership/spec.md) · [变更提案](openspec/changes/archive/2026-12-19-add-room-membership/proposal.md) · [关键设计](openspec/changes/archive/2026-12-19-add-room-membership/design.md) · [验证记录](openspec/changes/archive/2026-12-19-add-room-membership/tasks.md#验证记录)
+
+**M1.3 已于 2026-12-19 通过本机模拟验证，待开发者验收**　[双窗口演示](README.md#开播与关播演示) · [24 个验收场景](openspec/changes/add-live-lifecycle/specs/live-lifecycle/spec.md) · [变更提案](openspec/changes/add-live-lifecycle/proposal.md) · [关键设计](openspec/changes/add-live-lifecycle/design.md) · [实施记录](openspec/changes/add-live-lifecycle/tasks.md#验证记录)
 
 | 顺序 | 本步交付 | 可观察的验收条件 |
 | --- | --- | --- |

@@ -4,7 +4,7 @@
 
 [为什么需要序列化](#为什么需要序列化) · [读懂消息定义](#读懂消息定义) · [两端怎样收发](#两端怎样收发) · [拆开这条消息](#拆开这条消息) · [与 JSON 比较](#与-json-比较) · [协议怎样升级](#协议怎样升级) · [复习题](#复习题)
 
-> 本文用 Alice 进入 8888 号直播间演示编码。示例字段只为教学设计。Go 与 C++ 离线互通已验收，实际约定见[现行规格](../openspec/specs/signaling/spec.md)和[业务信令定义](../proto/client/v1/signaling.proto)。
+> 本文用 Alice 进入 8888 号直播间演示编码。示例字段只为教学设计。Go 与 C++ 离线互通已验收，实际约定见[现行规格](../openspec/specs/signaling/spec.md)和[业务信令定义](../shared/protobuf/client/v1/signaling.proto)。
 
 ## 为什么需要序列化
 
@@ -32,7 +32,7 @@
 syntax = "proto3";
 
 package livemesh.example.v1;
-option go_package = "github.com/Hex4C59/live-mesh/gen/go/example/v1";
+option go_package = "github.com/Hex4C59/live-mesh/generated/go/example/v1";
 
 message JoinRoomRequest {
   uint64 user_id = 1;
@@ -74,7 +74,7 @@ bool encode_join(std::string& data) {
 package example
 
 import (
-    pb "github.com/Hex4C59/live-mesh/gen/go/example/v1"
+    pb "github.com/Hex4C59/live-mesh/generated/go/example/v1"
     "google.golang.org/protobuf/proto"
 )
 

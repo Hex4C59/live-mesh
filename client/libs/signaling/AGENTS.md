@@ -6,7 +6,7 @@
 
 | 名称 | 类型 | 作用说明 |
 | :--- | :--- | :--- |
-| `CMakeLists.txt` | 文件 | 从共享定义生成 C++ 类型并构建 livemesh_signaling |
+| `CMakeLists.txt` | 文件 | 从 [共享协议](../../../shared/protobuf/client/v1/signaling.proto)生成 C++ 类型并构建 livemesh_signaling |
 | `include/` | 目录 | 信令公开头文件，详见其内部 AGENTS.md |
 | `src/` | 目录 | 编解码实现，详见其内部 AGENTS.md |
 

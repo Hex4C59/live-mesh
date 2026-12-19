@@ -8,6 +8,7 @@
 | :--- | :--- | :--- |
 | `AGENTS.md` | 文件 | 收录范围、整理方式与维护约定 |
 | [`README.md`](README.md) | 文件 | 专题讲解与个人问答的总索引 |
+| [`project-layout.md`](project-layout.md) | 文件 | 新旧目录对照、Go 导入范围、共享协议生成与一次开播请求的处理过程 |
 | [`signaling.md`](signaling.md) | 文件 | 进房信令方案、共享协议源码讲解、开发者原答与纠正 |
 | [`signaling-codec.md`](signaling-codec.md) | 文件 | C++ 信令接口、请求字节、解码结果与错误处理讲解 |
 | [`spec-review.md`](spec-review.md) | 文件 | 以版本兼容为例讲解 OpenSpec 的阅读顺序与审查要点 |

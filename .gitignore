@@ -8,7 +8,8 @@ node_modules/
 # vcpkg manifest install output
 /client/vcpkg_installed/
 
-# Go command output when building without -o
+# Go executable built by go build ./server on Windows, or with an explicit -o
+/server.exe
 /livemesh
 /livemesh.exe
 

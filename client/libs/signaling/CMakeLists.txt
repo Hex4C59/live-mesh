@@ -1,6 +1,6 @@
 find_package(protobuf CONFIG REQUIRED)
 
-set(proto_root "${PROJECT_SOURCE_DIR}/../proto")
+set(proto_root "${PROJECT_SOURCE_DIR}/../shared/protobuf")
 add_library(livemesh_signaling STATIC src/codec.cpp)
 protobuf_generate(
     TARGET livemesh_signaling

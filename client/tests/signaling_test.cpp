@@ -9,9 +9,22 @@ using livemesh::signaling::DecodeError;
 TEST(Signaling, PayloadContract) {
     const auto* payload = Envelope::descriptor()->FindOneofByName("payload");
     ASSERT_NE(payload, nullptr);
-    ASSERT_EQ(payload->field_count(), 10);
-    ASSERT_EQ(Envelope::descriptor()->field_count(), 14);
+    ASSERT_EQ(payload->field_count(), 16);
+    ASSERT_EQ(Envelope::descriptor()->field_count(), 20);
     for (int id : {12, 100}) EXPECT_EQ(Envelope::descriptor()->FindFieldByNumber(id), nullptr);
+    int live_tag = 40;
+    for (const auto* name : {"start_live", "stop_live", "get_operation", "operation_status", "live_snapshot",
+                             "publish_access"}) {
+        const auto* field = Envelope::descriptor()->FindFieldByName(name);
+        ASSERT_NE(field, nullptr);
+        EXPECT_EQ(field->number(), live_tag++);
+        EXPECT_EQ(field->containing_oneof(), payload);
+        EXPECT_EQ(field->type(), google::protobuf::FieldDescriptor::TYPE_MESSAGE);
+    }
+    const auto* live = livemesh::client::v1::Joined::descriptor()->FindFieldByName("live");
+    ASSERT_NE(live, nullptr);
+    EXPECT_EQ(live->number(), 4);
+    EXPECT_EQ(live->message_type()->name(), "LiveSnapshot");
     int room_tag = 30;
     for (const auto* name : {"leave_room", "left", "room_snapshot"}) {
         const auto* field = Envelope::descriptor()->FindFieldByName(name);

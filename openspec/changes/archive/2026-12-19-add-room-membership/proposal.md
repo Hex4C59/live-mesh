@@ -36,6 +36,6 @@
 
 ## Impact
 
-沿用 [M0 离线契约](../../../specs/signaling/spec.md)和 M1.1 的认证、独占登录与心跳。扩展 [Protobuf v1](../../../../proto/client/v1/signaling.proto)，同步两端编解码与测试。Go 增加单房间状态管理，并让[网关](../../../../internal/gateway/)能主动推送。Windows [会话库](../../../../client/libs/session/)把结构化结果交给[客户端入口](../../../../client/src/main.cpp)显示。无需新外部服务。
+沿用 [M0 离线契约](../../../specs/signaling/spec.md)和 M1.1 的认证、独占登录与心跳。扩展 [Protobuf v1](../../../../shared/protobuf/client/v1/signaling.proto)，同步两端编解码与测试。Go 增加单房间状态管理，并让[网关](../../../../server/internal/gateway/)能主动推送。Windows [会话库](../../../../client/libs/session/)把结构化结果交给[客户端入口](../../../../client/src/main.cpp)显示。无需新外部服务。
 
 本次确认覆盖[20 个验收场景](specs/room-membership/spec.md)、[关键设计](design.md)和[实施与回归计划](tasks.md)。已完成技术验证与开发者验收。

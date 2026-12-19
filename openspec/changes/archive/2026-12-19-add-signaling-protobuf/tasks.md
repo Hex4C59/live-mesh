@@ -38,7 +38,7 @@
 
 2026-12-18 · **Verified 技术验证通过** · AC-01 至 AC-08 离线互通通过。次日验收结论见上方记录。
 
-**代码阅读顺序**　从 [v1 消息定义](../../../../proto/client/v1/signaling.proto) 开始，按 [C++ 请求编码](../../../../client/libs/signaling/src/codec.cpp) → [Go 请求解码](../../../../internal/signaling/codec.go) → [Go 测试驱动](../../../../internal/signaling/interop_test.go) → [C++ 辅助程序](../../../../client/tests/signaling_interop.cpp) 阅读。两个解码器都只返回完整的合法消息。生成响应和两条消息间的 ID 比对只在测试中进行。
+**代码阅读顺序**　从 [v1 消息定义](../../../../shared/protobuf/client/v1/signaling.proto) 开始，按 [C++ 请求编码](../../../../client/libs/signaling/src/codec.cpp) → [Go 请求解码](../../../../server/internal/signaling/codec.go) → [Go 测试驱动](../../../../server/internal/signaling/interop_test.go) → [C++ 辅助程序](../../../../client/tests/signaling_interop.cpp) 阅读。两个解码器都只返回完整的合法消息。生成响应和两条消息间的 ID 比对只在测试中进行。
 
 ### 按场景核对
 

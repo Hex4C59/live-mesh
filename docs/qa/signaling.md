@@ -158,7 +158,7 @@ M0 只验证图中两根箭头上的消息。测试程序会生成一条带固�
 
 ### 这一步会留下什么
 
-实施后，共享定义放在 [proto/client/v1/](../../proto/client/v1/)，Go 生成类型放在 [gen/go/client/v1/](../../gen/go/client/v1/)，手写校验放在 [internal/signaling/](../../internal/signaling/)。C++ 生成文件进入客户端构建目录，业务信令逻辑放在独立的 [client/libs/signaling/](../../client/libs/signaling/)，与已有 RTP 包头读写库分开。
+当前工程中，共享定义放在 [shared/protobuf/client/v1/](../../shared/protobuf/client/v1/)，Go 生成类型放在 [generated/go/client/v1/](../../generated/go/client/v1/)，手写校验放在 [server/internal/signaling/](../../server/internal/signaling/)。C++ 生成文件进入客户端构建目录，业务信令逻辑放在独立的 [client/libs/signaling/](../../client/libs/signaling/)，与已有 RTP 包头读写库分开。
 
 | 后续功能 | 可以直接复用的部分 | 还需开发的部分 |
 | --- | --- | --- |
@@ -173,7 +173,7 @@ M0 只验证图中两根箭头上的消息。测试程序会生成一条带固�
 
 ## 第一次代码审查
 
-2026-12-18 · [signaling.proto](../../proto/client/v1/signaling.proto) · 对照 [AC-01 和 AC-02](../../openspec/changes/archive/2026-12-19-add-signaling-protobuf/specs/signaling/spec.md) 阅读。
+2026-12-18 · [signaling.proto](../../shared/protobuf/client/v1/signaling.proto) · 对照 [AC-01 和 AC-02](../../openspec/changes/archive/2026-12-19-add-signaling-protobuf/specs/signaling/spec.md) 阅读。
 
 **为什么定义里写着 `uint64 room_id = 4;`，Go 却能读出房间号 `9007199254740993`？** 沿着一条消息看三个地方就能答清楚。共享定义给字段编号，发送端填入这次的值，接收端按项目规则判断能否交付这条消息。
 
@@ -184,12 +184,12 @@ syntax = "proto3";
 
 package livemesh.client.v1;
 
-option go_package = "github.com/Hex4C59/live-mesh/gen/go/client/v1;clientv1";
+option go_package = "github.com/Hex4C59/live-mesh/generated/go/client/v1;clientv1";
 ```
 
 - `syntax` 选择编写这份文件的 Protobuf 语法。这里的 3 与本次消息里的业务版本 1 各有用途。
 - `package` 为消息类型命名。C++ 代码里的 [livemesh::client::v1::Envelope](../../client/libs/signaling/src/codec.cpp) 就来自这里。包名中的 `v1` 帮助组织代码，收到一条消息时仍要检查其中的版本值。
-- `go_package` 告诉 Go 生成工具使用哪个导入路径和包名。分号左侧是路径，右侧是 `clientv1`。打开 [Go 生成文件](../../gen/go/client/v1/signaling.pb.go) 可以看到 `package clientv1`。这条配置不会给每条消息添上一个路径字段。
+- `go_package` 告诉 Go 生成工具使用哪个导入路径和包名。分号左侧是路径，右侧是 `clientv1`。打开 [Go 生成文件](../../generated/go/client/v1/signaling.pb.go) 可以看到 `package clientv1`。这条配置不会给每条消息添上一个路径字段。
 
 ### 第 8 至 17 行，把定义和值对上
 
@@ -224,7 +224,7 @@ request.set_request_id(std::move(request_id));
 request.set_room_id(room_id);
 ```
 
-三个调用分别写入版本值 1、请求编号和房间编号。若省略第一个调用，这个普通 proto3 数值字段在 Go 里读到的默认值是 0。[Go 解码器](../../internal/signaling/codec.go) 会返回 `UNSUPPORTED_VERSION`。这就是 [AC-05](../../internal/signaling/interop_test.go) 要分别测试显式 0 和缺失版本的原因。
+三个调用分别写入版本值 1、请求编号和房间编号。若省略第一个调用，这个普通 proto3 数值字段在 Go 里读到的默认值是 0。[Go 解码器](../../server/internal/signaling/codec.go) 会返回 `UNSUPPORTED_VERSION`。这就是 [AC-05](../../server/internal/signaling/interop_test.go) 要分别测试显式 0 和缺失版本的原因。
 
 ### 第 13 至 25 行，识别具体操作
 
@@ -260,9 +260,9 @@ Envelope
 | 没选中任何分支 | `UNEXPECTED_PAYLOAD` | 无法确定要处理的请求 |
 | 选中 `joined`，标题完整 | `UNEXPECTED_PAYLOAD` | 当前 Go 入口只接收进房请求 |
 
-[Go 单测](../../internal/signaling/codec_test.go) 中的 `TestDecodeEmptyNickname` 与 `TestDecodeUnexpectedPayload` 可以对照阅读。Go 检查的是 `request.GetJoinRoom() == nil`，这会区分「存在一条空昵称的进房请求」和「没有进房请求」。[C++ 响应解码](../../client/libs/signaling/src/codec.cpp) 则检查 `has_joined()`。
+[Go 单测](../../server/internal/signaling/codec_test.go) 中的 `TestDecodeEmptyNickname` 与 `TestDecodeUnexpectedPayload` 可以对照阅读。Go 检查的是 `request.GetJoinRoom() == nil`，这会区分「存在一条空昵称的进房请求」和「没有进房请求」。[C++ 响应解码](../../client/libs/signaling/src/codec.cpp) 则检查 `has_joined()`。
 
-最后看第 7 行的注释。两个 ID 原样回传是一项跨消息约定。[Go 测试驱动的 response 函数](../../internal/signaling/interop_test.go) 负责从请求复制它们，[C++ 辅助程序](../../client/tests/signaling_interop.cpp) 负责与原请求核对。两条消息都能各自通过解码，仍可能因为其中一个 ID 对不上而得到 `CORRELATION_MISMATCH`。这次代码审查验证的是离线消息的对应关系，实际进房权限留给后续业务处理。
+最后看第 7 行的注释。两个 ID 原样回传是一项跨消息约定。[Go 测试驱动的 response 函数](../../server/internal/signaling/interop_test.go) 负责从请求复制它们，[C++ 辅助程序](../../client/tests/signaling_interop.cpp) 负责与原请求核对。两条消息都能各自通过解码，仍可能因为其中一个 ID 对不上而得到 `CORRELATION_MISMATCH`。这次代码审查验证的是离线消息的对应关系，实际进房权限留给后续业务处理。
 
 ---
 
@@ -320,7 +320,7 @@ Go 回复时，载荷换成 `Joined`，其中可以包含房间标题。保留�
 你说对了字段编号和发生的时间。这里可以用两个动词区分发送请求和生成响应的过程。
 
 1. **赋值**　[C++ 的 EncodeJoinRoom](../../client/libs/signaling/src/codec.cpp) 收到参数 `room_id`，执行 `request.set_room_id(room_id);`。若传入 8888，信封的 4 号字段就存着 8888。换一个房间，字段编号仍是 4。
-2. **复制**　[Go 测试驱动的 response 函数](../../internal/signaling/interop_test.go) 构造响应时执行 `RoomId: req.RoomId`，把刚解码的房间号原样写入新响应。这样客户端才能核对这条响应对应哪个房间。
+2. **复制**　[Go 测试驱动的 response 函数](../../server/internal/signaling/interop_test.go) 构造响应时执行 `RoomId: req.RoomId`，把刚解码的房间号原样写入新响应。这样客户端才能核对这条响应对应哪个房间。
 
 ## Q04 一个对象怎么会有分支
 
@@ -332,7 +332,7 @@ Go 回复时，载荷换成 `Joined`，其中可以包含房间标题。保留�
 
 **解释与纠正**
 
-你数的是外层 `Envelope` 对象的个数。一次看一条请求，确实只有一个外层信封。“分支”说的是信封里**这次选了哪一种内容**。读下面这段[协议定义](../../proto/client/v1/signaling.proto)时，可以把“分支”换成“选项”。
+你数的是外层 `Envelope` 对象的个数。一次看一条请求，确实只有一个外层信封。“分支”说的是信封里**这次选了哪一种内容**。读下面这段[协议定义](../../shared/protobuf/client/v1/signaling.proto)时，可以把“分支”换成“选项”。
 
 ```proto
   oneof payload {
@@ -401,7 +401,7 @@ msg.mutable_joined()->set_room_title("晚间直播");    // ③
 
 **3. 你抓住了互斥性。** 精确地说，解析后的一个对象里，同一个 `oneof` 最多有一个选项生效，也允许暂时一个都没选。它让接收方能确定这条消息携带哪种内容。用户从申请进房到成为成员的过程，由业务逻辑管理。
 
-这道题里的弹幕、点赞和成员检查用于讲解。[当前 v1 定义](../../proto/client/v1/signaling.proto) 只有 `join_room` 和 `joined`，M0 的响应由离线测试生成。
+这道题里的弹幕、点赞和成员检查用于讲解。M0 当时只用 `join_room` 和 `joined`，响应由离线测试生成。[当前 v1 定义](../../shared/protobuf/client/v1/signaling.proto)已扩展到会话、房间与开关播。
 
 ### 谁来检查发言资格
 
@@ -466,7 +466,7 @@ Go 后台
 
 你提到的“看字段值”在检查内容时有用。例如，若规则要求正文不能为空，就可以检查 `send_chat.content`。检查禁言时，Go 后台需要从已认证会话确定发送者，结合目标房间和当前时间，查看该用户在这个房间的禁言是否仍然生效。即使小林换一句话，只要禁言仍然生效，后台仍应拒绝。
 
-以上是教学场景。[当前 v1 协议](../../proto/client/v1/signaling.proto) 只定义了进房请求和响应，尚未实现弹幕与禁言。
+以上是教学场景。M0 的示例只涉及进房请求和响应。[当前 v1 协议](../../shared/protobuf/client/v1/signaling.proto)尚未实现弹幕与禁言。
 
 #### 解除禁言后什么变了
 
@@ -497,9 +497,9 @@ Go 后台
 
 你说的“帮 Go 后台确定消息种类”是对的。“消息状态”可以说得更具体些，指**当前这个 `Envelope` 对象的 `payload` 选中了哪一个字段**。
 
-在[当前协议](../../proto/client/v1/signaling.proto)中，外层类型始终是 `Envelope`。里面可以选中 `join_room`（进房请求）、选中 `joined`（进房响应），也可以暂时都没选。把两个字段放进同一个 `oneof`，就保证了解析后的对象里**最多一个生效**，避免同一条消息同时表达申请和响应。
+在[当前协议](../../shared/protobuf/client/v1/signaling.proto)中，外层类型始终是 `Envelope`。里面可以选中 `join_room`（进房请求）、选中 `joined`（进房响应），也可以暂时都没选。把两个字段放进同一个 `oneof`，就保证了解析后的对象里**最多一个生效**，避免同一条消息同时表达申请和响应。
 
-[Go 解码器](../../internal/signaling/codec.go) 用 `request.GetJoinRoom() == nil` 检查是否缺少进房请求。[C++ 解码器](../../client/libs/signaling/src/codec.cpp) 用 `response.has_joined()` 检查是否收到了进房响应。两端都能查看这条消息选中的内容。用户是否仍在房间、是否被禁言，要由后台另外记录和查询。
+[Go 解码器](../../server/internal/signaling/codec.go) 用 `request.GetJoinRoom() == nil` 检查是否缺少进房请求。[C++ 解码器](../../client/libs/signaling/src/codec.cpp) 用 `response.has_joined()` 检查是否收到了进房响应。两端都能查看这条消息选中的内容。用户是否仍在房间、是否被禁言，要由后台另外记录和查询。
 
 ## Q05 解析之后还要校验什么
 
@@ -520,7 +520,7 @@ Go 后台
 | 公共字段有效，Go 的进房请求入口收到了 `joined` | 成功，响应类型有定义 | 返回 `UNEXPECTED_PAYLOAD` |
 | 公共字段有效，Go 收到 `join_room`，昵称为空 | 成功，进房申请存在 | M0 允许空昵称，接收这条请求 |
 
-再看 [Go 解码器](../../internal/signaling/codec.go) 的 `request.GetJoinRoom() == nil`。它检查的是「有没有进房申请」。即使昵称为空，申请依然可以存在。这正是 Q04 中「还没选择」和「已经选了申请」的区别。
+再看 [Go 解码器](../../server/internal/signaling/codec.go) 的 `request.GetJoinRoom() == nil`。它检查的是「有没有进房申请」。即使昵称为空，申请依然可以存在。这正是 Q04 中「还没选择」和「已经选了申请」的区别。
 
 发送方可以提前检查自己构造的数据，接收方仍要独立检查。当前 [C++ 的 EncodeJoinRoom](../../client/libs/signaling/src/codec.cpp) 负责填值和序列化，接收端负责依次检查解析结果、版本、两个 ID 和载荷方向。两条消息各自合法以后，互通测试还会核对它们的两个 ID 是否相符。
 

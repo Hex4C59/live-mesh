@@ -312,7 +312,7 @@ JoinedResult DecodeJoined(const std::string& data);
 响应  C++ 结果 ◄── DecodeJoined  ── 响应字节 ◄── Go 构造 Joined
 ```
 
-M0 的[互通测试](../../internal/signaling/interop_test.go)通过临时文件交换字节。两个函数只负责数据转换和相应的检查，调用方负责把字节交给对端。
+M0 的[互通测试](../../server/internal/signaling/interop_test.go)通过临时文件交换字节。两个函数只负责数据转换和相应的检查，调用方负责把字节交给对端。
 
 ### 为什么编码结果用 std::string
 
@@ -634,7 +634,7 @@ if (const auto* env = std::get_if<Envelope>(&result)) {
 
 | 看哪里 | 要回答的问题 | 本项目的选项 |
 | --- | --- | --- |
-| [协议定义](../../proto/client/v1/signaling.proto)中的 `oneof payload` | 信封里装了什么？ | `join_room`、`joined`，也可能都没选 |
+| [协议定义](../../shared/protobuf/client/v1/signaling.proto)中的 `oneof payload` | 信封里装了什么？ | `join_room`、`joined`，也可能都没选 |
 | C++ 函数返回的 `std::variant` | 本次解码交付了什么？ | 通过校验的 `Envelope` 或 `DecodeError` |
 
 假设有人把一条格式正确、版本和两个 ID 都有效的进房**请求**交给 `DecodeJoined`。Protobuf 可以读出 `join_room`。C++ 此处期望的是响应，检查 `has_joined()` 时失败，返回值中就只有 `DecodeError::UnexpectedPayload`。这个例子让我们同时看到两个选择发生的位置。信封内部的选择描述消息内容，函数返回值的选择描述处理结果。
@@ -662,7 +662,7 @@ if (const auto* env = std::get_if<Envelope>(&result)) {
 
 **signaling 在通信里指“信令”。** 客户端用 `JoinRoom` 表达“我想进房”，后台用 `Joined` 回复进房结果。双方用这些消息提出请求、反馈结果或通知状态。英语里“对齐”用 `alignment`，所以“信号对齐”通常写作 `signal alignment`。
 
-在 C++ 中通过 `#include "livemesh/signaling/codec.hpp"` 引入函数声明，构建时链接 `livemesh_signaling`。生成类型 `livemesh::client::v1::Envelope` 的命名空间来自 [signaling.proto](../../proto/client/v1/signaling.proto) 的 `package` 声明。这次改名没有改变 Go 收到的 Protobuf 消息格式。
+在 C++ 中通过 `#include "livemesh/signaling/codec.hpp"` 引入函数声明，构建时链接 `livemesh_signaling`。生成类型 `livemesh::client::v1::Envelope` 的命名空间来自 [signaling.proto](../../shared/protobuf/client/v1/signaling.proto) 的 `package` 声明。这次改名没有改变 Go 收到的 Protobuf 消息格式。
 
 ## 续审新版接口能保证什么
 
@@ -685,7 +685,7 @@ JoinedResult DecodeJoined(const std::string& data);
 | 房间号 9999，选中 `joined` | `Envelope` | 与原请求的 8888 对比，报告 `CORRELATION_MISMATCH` |
 | 房间号 8888，选中 `join_room` | `DecodeError::UnexpectedPayload` | 收到的是进房申请，无法作为响应交付 |
 
-这解释了为什么 [AC-03](../../openspec/changes/archive/2026-12-19-add-signaling-protobuf/specs/signaling/spec.md) 的关联错误没有出现在头文件的四个枚举值里。实际的 [Go 互通测试](../../internal/signaling/interop_test.go) 每次只换错一个 ID。[C++ 辅助程序](../../client/tests/signaling_interop.cpp) 手里同时有原请求的两个 ID 和解码后的响应，能比较两者。在 M0 中，这条路径只验证离线互通。
+这解释了为什么 [AC-03](../../openspec/changes/archive/2026-12-19-add-signaling-protobuf/specs/signaling/spec.md) 的关联错误没有出现在头文件的四个枚举值里。实际的 [Go 互通测试](../../server/internal/signaling/interop_test.go) 每次只换错一个 ID。[C++ 辅助程序](../../client/tests/signaling_interop.cpp) 手里同时有原请求的两个 ID 和解码后的响应，能比较两者。在 M0 中，这条路径只验证离线互通。
 
 ### 同样是 Envelope，哪里保证了它有效
 
@@ -704,7 +704,7 @@ const auto decoded = livemesh::signaling::DecodeJoined(response_bytes);
 
 ### 编码函数的边界
 
-[编码实现](../../client/libs/signaling/src/codec.cpp)把参数写进信封，再调用 `SerializeAsString()`。例如 `livemesh::signaling::EncodeJoinRoom("join-0007", 0, "小林")` 能产生字节，函数本身没有检查房间号是否为零。[Go 解码器](../../internal/signaling/codec.go) 读到的房间号为 0 时会返回 `INVALID_ENVELOPE`。当前规格要求接收端拒绝此类输入。拿到请求字节只说明完成了编码，不能据此判断后台会接受请求。
+[编码实现](../../client/libs/signaling/src/codec.cpp)把参数写进信封，再调用 `SerializeAsString()`。例如 `livemesh::signaling::EncodeJoinRoom("join-0007", 0, "小林")` 能产生字节，函数本身没有检查房间号是否为零。[Go 解码器](../../server/internal/signaling/codec.go) 读到的房间号为 0 时会返回 `INVALID_ENVELOPE`。当前规格要求接收端拒绝此类输入。拿到请求字节只说明完成了编码，不能据此判断后台会接受请求。
 
 **本次审查结论**　按 M0 范围，接口、实现和调用方的分工一致。需要留意的是，单独构造的 `JoinedResult` 没有经过解码校验，且单条响应通过校验后仍需与原请求匹配。
 

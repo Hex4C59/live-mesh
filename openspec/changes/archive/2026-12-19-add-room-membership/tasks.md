@@ -56,7 +56,7 @@
 
 ### 场景与证据
 
-下表中的用例分布在 [网关](../../../../internal/gateway/)、[房间](../../../../internal/room/actor_test.go)、[Windows 单测](../../../../client/tests/room_test.cpp)、[信令单测](../../../../client/tests/signaling_test.cpp)和[进程测试](../../../../cmd/livemesh/room_test.go)。双客户端用例名为 `TestRoomConsoleAC01AC06AC07AC09AC10AC11AC17`，受控对端用例名为 `TestRoomPeerAC14AC15AC18AC19`。
+下表中的用例分布在 [网关](../../../../server/internal/gateway/)、[房间](../../../../server/internal/room/actor_test.go)、[Windows 单测](../../../../client/tests/room_test.cpp)、[信令单测](../../../../client/tests/signaling_test.cpp)和[进程测试](../../../../server/room_test.go)。双客户端用例名为 `TestRoomConsoleAC01AC06AC07AC09AC10AC11AC17`，受控对端用例名为 `TestRoomPeerAC14AC15AC18AC19`。
 
 | 场景 | 代表测试 | 观察结果 |
 | --- | --- | --- |
@@ -86,7 +86,7 @@
 - Go 通过 `go mod verify`、`go mod tidy -diff`、`go build ./...`、`go vet ./...`、`go vet -tags 'interop,sessiontest' ./...`、`go test -count=1 ./...` 和 `go test -race -count=1 ./...`。设置 `GOOS=linux GOARCH=amd64 CGO_ENABLED=0` 后全部包及后台入口交叉构建通过，未在 Linux 实机运行。
 - `go test -race -count=100 ./internal/room` 连续 100 轮通过。网关另跑 `go test -race -count=10 -timeout 90s ./internal/gateway`，10 轮通过。
 - 按 [README 构建步骤](../../../../README.md#构建与测试)在空目录 `test-results/_rooms-20261219/fresh` 配置 MinGW、Ninja 和 Debug，构建并执行 CTest。常用目录另跑 `cmake --build client/build`、`ctest --test-dir client/build --no-tests=error --output-on-failure`。两处均为 **35/35**，逐名核对原 27 项全部保留，新增 7 项 Room 和 1 项 Signaling。
-- 重新生成 [Go 文件](../../../../gen/go/client/v1/signaling.pb.go)前后 SHA-256 相同。按 [README 互通步骤](../../../../README.md#单独运行离线互通测试)设置辅助程序后，`go test -tags interop -count=1 -v -run '^TestInterop' ./internal/signaling` 通过 **8/8**。
+- 重新生成 [Go 文件](../../../../generated/go/client/v1/signaling.pb.go)前后 SHA-256 相同。按 [README 互通步骤](../../../../README.md#单独运行离线互通测试)设置辅助程序后，`go test -tags interop -count=1 -v -run '^TestInterop' ./internal/signaling` 通过 **8/8**。
 - 按 [README 进程步骤](../../../../README.md#自动验证本机会话)设置两个可执行文件后，`go test -tags sessiontest -count=1 -timeout 120s -v ./cmd/livemesh` 和增加 `-race` 的同一组测试均通过 **10/10**，含原 7 组和新增 3 组。依次清空辅助程序、客户端或后台路径，相关显式测试均按预期非零退出，指出缺少的环境变量。
 - 双控制台另测使用同一后台和两个独立 Windows 控制台进程，通过 `WriteConsoleInputW` 输入并通过 `ReadConsoleOutputCharacterW` 读取实际控制台缓冲区。按 [README 双窗口步骤](../../../../README.md#双窗口核对)核对中文、版本 1 至 5、重复操作、错误提示、退出和最终计数。窗口在后台隐藏。**此项由自动化完成，未代替开发者人工验收。** 输入法候选、字体和肉眼观感尚未确认。
 - 自审确认已认证进退房进入房间路由，原登录后仅处理心跳的分发已替换，WinHTTP 不直接打印业务结果。RTP 目录和实现保持独立，未引入旧名称别名或兼容分支。只验证本机回环、两个预置身份和单进程内存房间，未验证生产鉴权、跨实例恢复、压力容量或真实媒体。
