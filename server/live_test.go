@@ -70,6 +70,7 @@ func TestLiveNormalAC03AC06AC07(t *testing.T) {
 	for _, p := range []*console{a, b} {
 		p.expect(t, "LIVE id=L1 phase=LIVE", "revision=2")
 	}
+	expectGrant(t, b, "W1", "L1", "1")
 	a.send(t, "start")
 	a.expect(t, "OP start L1 P1 SUCCEEDED")
 	b.send(t, "stop L1")
@@ -123,6 +124,7 @@ func TestLiveRestartAC12AC13AC14AC15AC23(t *testing.T) {
 		for _, p := range []*console{a, b} {
 			p.expect(t, "LIVE id="+scene.id+" phase=LIVE", scene.live)
 		}
+		expectGrant(t, b, "W"+scene.id[1:], scene.id, "1")
 		if scene.id == "L1" {
 			stopFirst(t, a, b, "revision=3")
 		}
@@ -201,6 +203,7 @@ func TestLiveReconnectAC16AC17(t *testing.T) {
 					a.expect(t, "LIVE id=L1 phase=LIVE")
 					if b != nil {
 						b.expect(t, "LIVE id=L1 phase=LIVE")
+						expectGrant(t, b, "W1", "L1", "1")
 					}
 				}
 				switch exit {

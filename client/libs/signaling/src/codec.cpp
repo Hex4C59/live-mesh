@@ -55,6 +55,42 @@ bool ValidOperation(const client::v1::OperationStatus& op) {
     }
 }
 
+bool ValidWatch(const client::v1::WatchStatus& w, bool push) {
+    using namespace client::v1;
+    if (w.watch_id().empty() || w.live_id().empty() || !w.generation() || !w.revision()) return false;
+    switch (w.revoke()) {
+        case OPERATION_STATE_UNSPECIFIED:
+        case PROCESSING:
+        case PENDING:
+        case SUCCEEDED:
+            if (!w.revoke_reason().empty()) return false;
+            break;
+        case FAILED:
+            if (w.revoke_reason() != "REVOKE_DENIED") return false;
+            break;
+        default:
+            return false;
+    }
+    if (w.state() == WATCH_FAILED)
+        return w.reason() == "WATCH_DENIED" || w.reason() == "WATCH_TIMEOUT" || w.reason() == "WATCH_BUSY";
+    if (!w.reason().empty()) return false;
+    if (w.state() == WATCH_EXPIRED || w.state() == WATCH_CANCELLED)
+        return !push && w.revoke() != OPERATION_STATE_UNSPECIFIED;
+    if (w.revoke() != OPERATION_STATE_UNSPECIFIED) return false;
+    switch (w.state()) {
+        case WATCH_REQUESTING:
+            return w.generation() == 1;
+        case WATCH_RENEWING:
+            return w.generation() > 1;
+        case WATCH_GRANTED:
+            return true;
+        case WATCH_RECOVERABLE:
+            return !push;
+        default:
+            return false;
+    }
+}
+
 DecodeResult Parse(const std::string& data) {
     Envelope response;
     if (!response.ParseFromString(data)) return DecodeError::MalformedMessage;
@@ -69,7 +105,8 @@ DecodeResult DecodeSession(const std::string& data) {
     const auto* response = std::get_if<Envelope>(&result);
     if (!response) return result;
     if (response->has_joined() || response->has_left() || response->has_room_snapshot() ||
-        response->has_live_snapshot() || response->has_operation_status() || response->has_publish_access()) {
+        response->has_live_snapshot() || response->has_watch_changed() || response->has_watch_status() ||
+        response->has_operation_status() || response->has_publish_access()) {
         if (!response->room_id() || response->session_id().empty()) return DecodeError::InvalidEnvelope;
         if (response->has_joined()) {
             const auto& j = response->joined();
@@ -81,6 +118,14 @@ DecodeResult DecodeSession(const std::string& data) {
             return DecodeError::InvalidEnvelope;
         if (response->has_operation_status() && !ValidOperation(response->operation_status()))
             return DecodeError::InvalidEnvelope;
+        if (response->has_watch_status() && !ValidWatch(response->watch_status(), false))
+            return DecodeError::InvalidEnvelope;
+        if (response->has_watch_changed()) {
+            const auto& c = response->watch_changed();
+            if (!c.joined_revision() || !ValidWatch(c.status(), true) ||
+                (c.status().state() == client::v1::WATCH_GRANTED) != !c.access().empty())
+                return DecodeError::InvalidEnvelope;
+        }
         if (response->has_publish_access()) {
             const auto& access = response->publish_access();
             if (access.live_id().empty() || access.operation_id().empty() || access.access().empty())

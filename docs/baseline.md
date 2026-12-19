@@ -9,7 +9,7 @@
 - `go mod verify`、`go mod tidy -diff`、`go build ./...`、`go vet ./...`、`go vet -tags 'interop,sessiontest' ./...`、`go test -count=1 ./...` 和 `go test -race -count=1 ./...` 均通过。房间包另跑 `go test -race -count=100 ./server/internal/room` 通过。Linux amd64 交叉构建通过，未在 Linux 上运行。
 - 逐名对照迁移前后的 49 组 Go 测试、44 项 CTest、8 组互通测试和 15 组进程测试，均无增减。普通构建和空目录构建分别通过 CTest 与互通。普通与带竞态检测的进程测试分别使用这两套客户端，通过[同一套场景](../README.md#自动验证本机会话)。
 
-本机证据位于 `test-results/_layout-20261219/`。本次复核只验证工程迁移和原有行为，M1.3 仍待开发者验收，未进行真实媒体联调。
+本机证据位于 `test-results/_layout-20261219/`。本次复核只验证工程迁移和原有行为。开发者随后[验收了 M1.3 本机模拟开关播](../openspec/changes/archive/2026-12-19-add-live-lifecycle/tasks.md#开发者验收)，未进行真实媒体联调。
 
 ## 2026-12-18 首次迁移
 

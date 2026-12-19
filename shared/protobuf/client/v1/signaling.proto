@@ -28,6 +28,9 @@ message Envelope {
     OperationStatus operation_status = 43;
     LiveSnapshot live_snapshot = 44;
     PublishAccess publish_access = 45;
+    GetWatchStatus watch_query = 50;
+    WatchStatus watch_status = 51;
+    WatchChanged watch_changed = 52;
   }
 }
 
@@ -120,6 +123,40 @@ message LiveSnapshot {
 message PublishAccess {
   string live_id = 1;
   string operation_id = 2;
+  string access = 3;
+}
+
+message GetWatchStatus {
+  string watch_id = 1;
+}
+
+enum WatchState {
+  WATCH_UNSPECIFIED = 0;
+  WATCH_REQUESTING = 1;
+  WATCH_GRANTED = 2;
+  WATCH_RECOVERABLE = 3;
+  WATCH_RENEWING = 4;
+  WATCH_FAILED = 5;
+  WATCH_CANCELLED = 6;
+  WATCH_EXPIRED = 7;
+}
+
+// History never contains access data. An unspecified revoke means no revocation is needed.
+message WatchStatus {
+  string watch_id = 1;
+  string live_id = 2;
+  uint64 generation = 3;
+  uint64 revision = 4;
+  WatchState state = 5;
+  string reason = 6;
+  OperationState revoke = 7;
+  string revoke_reason = 8;
+}
+
+// Private push to one membership. Only a fresh grant carries access.
+message WatchChanged {
+  uint64 joined_revision = 1;
+  WatchStatus status = 2;
   string access = 3;
 }
 

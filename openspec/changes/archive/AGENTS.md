@@ -11,6 +11,8 @@
 | [`2026-12-19-add-signaling-protobuf/`](2026-12-19-add-signaling-protobuf/AGENTS.md) | 目录 | M0 已验收的进房信令离线互通、验证记录和规格增量，详见其内部 AGENTS.md |
 | [`2026-12-19-add-websocket-session/`](2026-12-19-add-websocket-session/AGENTS.md) | 目录 | M1.1 已验收的本机会话、设计与验证记录，详见其内部 AGENTS.md |
 | [`2026-12-19-add-room-membership/`](2026-12-19-add-room-membership/AGENTS.md) | 目录 | M1.2 已验收的房间成员、双窗口演示与验证记录，详见其内部 AGENTS.md |
+| [`2026-12-19-add-live-lifecycle/`](2026-12-19-add-live-lifecycle/AGENTS.md) | 目录 | M1.3 已验收的本机模拟开关播、场次隔离与验证记录，详见其内部 AGENTS.md |
+| [`2026-12-19-add-media-authorization/`](2026-12-19-add-media-authorization/AGENTS.md) | 目录 | M1.4 已验收的本机发布与观看授权、断线换发和撤权验证记录，详见其内部 AGENTS.md |
 
 ## 模块约束
 

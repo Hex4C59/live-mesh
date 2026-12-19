@@ -187,15 +187,18 @@ func TestLiveEventsAC04AC06AC07AC14(t *testing.T) {
 	}
 	a.events <- ready
 	a.events <- ready
-	if act(a, host, Query, "op2", job.OperationID).Operation.GetStatus() != pb.OperationState_SUCCEEDED || len(mine) != 3 || len(theirs) != 2 || theirs[1].Live.GetPhase() != pb.LivePhase_LIVE {
+	if act(a, host, Query, "op2", job.OperationID).Operation.GetStatus() != pb.OperationState_SUCCEEDED || len(mine) != 3 || len(theirs) != 3 || theirs[2].Watch.GetStatus().GetState() != pb.WatchState_WATCH_REQUESTING || theirs[1].Live.GetPhase() != pb.LivePhase_LIVE {
 		t.Fatal("bad readiness")
+	}
+	if takeJob(t, a).Action != RequestWatch {
+		t.Fatal("no viewer application")
 	}
 	if act(a, host, Start, "again", "").Operation.GetStatus() != pb.OperationState_SUCCEEDED || len(a.jobs) != 0 {
 		t.Fatal("published twice")
 	}
 	stop := act(a, host, Stop, "stop", one.LiveId).Operation
 	closed := takeJob(t, a)
-	if !closed.Revoke || closed.PublishID != job.OperationID {
+	if closed.Action != RevokeLive || closed.PublishID != job.OperationID {
 		t.Fatal("wrong revoke target")
 	}
 	if again := act(a, host, Stop, "stop-again", one.LiveId); !proto.Equal(stop, again.Operation) {
@@ -206,7 +209,7 @@ func TestLiveEventsAC04AC06AC07AC14(t *testing.T) {
 		t.Fatal("repeat command submitted a new media job")
 	}
 	view := act(a, viewer, Join, "read", "")
-	if view.Live.GetPhase() != pb.LivePhase_ENDED || view.Roster.Revision != 2 || len(view.Roster.Members) != 2 || len(theirs) != 3 || len(mine) != 4 {
+	if view.Live.GetPhase() != pb.LivePhase_ENDED || view.Roster.Revision != 2 || len(view.Roster.Members) != 2 || len(theirs) != 4 || len(mine) != 4 {
 		t.Fatal("duplicate end or changed membership")
 	}
 	next := act(a, host, Start, "new", "").Operation
@@ -218,7 +221,7 @@ func TestLiveEventsAC04AC06AC07AC14(t *testing.T) {
 		t.Fatal("lost old receipt")
 	}
 	current := act(a, host, Join, "view", "").Live
-	if current.GetLiveId() != next.LiveId || current.Phase != pb.LivePhase_PREPARING || current.Revision != 4 || len(theirs) != 4 || len(mine) != 5 {
+	if current.GetLiveId() != next.LiveId || current.Phase != pb.LivePhase_PREPARING || current.Revision != 4 || len(theirs) != 5 || len(mine) != 5 {
 		t.Fatal("old results affected next broadcast")
 	}
 }
@@ -288,7 +291,7 @@ func TestLiveLateResultsAC09AC10AC12AC13(t *testing.T) {
 				}
 				stop := act(a, host, Stop, "stop", op.LiveId).Operation
 				revoke := takeJob(t, a)
-				if !revoke.Revoke || revoke.PublishID != op.OperationId {
+				if revoke.Action != RevokeLive || revoke.PublishID != op.OperationId {
 					t.Fatal("revoke missing")
 				}
 				before := private
@@ -342,7 +345,7 @@ func TestLiveReturnAC16AC17AC18(t *testing.T) {
 			job := takeJob(t, a)
 			old := host
 			if way == "new-session" || way == "empty" {
-				a.Detach(old)
+				a.Detach(old, Departure{})
 				host = &Peer{User: "A", Notify: notify}
 				if act(a, old, Stop, "ignored", op.LiveId).Code != "INVALID_SESSION" {
 					t.Fatal("retired session")
@@ -361,7 +364,7 @@ func TestLiveReturnAC16AC17AC18(t *testing.T) {
 			a.events <- MediaEvent{Job: job, Result: Granted, Reference: "ref", Access: "private"}
 			a.events <- MediaEvent{Job: job, Result: Ready, Reference: "ref"}
 			if old != host {
-				a.Detach(old)
+				a.Detach(old, Departure{})
 			}
 			if way != "empty" && act(a, viewer, Join, "view", "").Live.GetPhase() != pb.LivePhase_LIVE {
 				t.Fatal("viewer missed live")

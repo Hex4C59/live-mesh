@@ -89,7 +89,7 @@ func TestLiveFirstAC03AC19(t *testing.T) {
 
 func TestLivePrivateAC06AC07AC23(t *testing.T) {
 	var buf bytes.Buffer
-	s, err := New("test-token-a", "test-token-b", slog.New(slog.NewJSONHandler(&buf, nil)), adapters.Normal)
+	s, err := New("test-token-a", "test-token-b", slog.New(slog.NewJSONHandler(&buf, nil)), adapters.Mock{Mode: adapters.Normal, Address: "path"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,6 +126,43 @@ func TestLivePrivateAC06AC07AC23(t *testing.T) {
 			t.Fatal("unexpected private data on viewer connection")
 		}
 	}
+	var playback string
+	for i, state := range []pb.WatchState{pb.WatchState_WATCH_REQUESTING, pb.WatchState_WATCH_GRANTED} {
+		frame := roomRead(t, b)
+		change := frame.GetWatchChanged()
+		status := change.GetStatus()
+		if frame.RoomId != 1001 || frame.SessionId != bs || change.GetJoinedRevision() != 2 || status.GetWatchId() != "W1" || status.GetLiveId() != op.LiveId || status.GetState() != state || status.GetRevision() != uint64(i+1) || status.GetGeneration() != 1 || frame.GetPublishAccess() != nil || strings.Contains(frame.String(), access) {
+			t.Fatal("wrong private recipient or payload")
+		}
+		playback = change.GetAccess()
+		if (i == 1) != (playback != "") {
+			t.Fatal("access outside grant")
+		}
+	}
+	checkPong(t, a, as)
+	for _, id := range []string{"W1", "W99"} {
+		if roomRequest(t, a, watchRequest(as, id)).GetError().GetCode() != "WATCH_NOT_FOUND" {
+			t.Fatal("exposed private record")
+		}
+	}
+	if roomRequest(t, b, watchRequest(bs, "W1")).GetWatchStatus().GetState() != pb.WatchState_WATCH_GRANTED {
+		t.Fatal("cannot inspect grant")
+	}
+	roomRequest(t, b, leave(bs))
+	snapshot(t, a, as)
+	if roomRequest(t, b, watchRequest(bs, "W1")).GetError().GetCode() != "NOT_IN_ROOM" {
+		t.Fatal("outside room")
+	}
+	roomRequest(t, b, join(bs, ""))
+	snapshot(t, a, as)
+	for range 2 {
+		if roomRead(t, b).GetWatchChanged().GetStatus().GetWatchId() != "W2" {
+			t.Fatal("missing W2")
+		}
+	}
+	if roomRequest(t, b, watchRequest(bs, "W1")).GetWatchStatus().GetState() != pb.WatchState_WATCH_EXPIRED {
+		t.Fatal("missing expired record")
+	}
 	cmd := start(bs)
 	cmd.Payload = &pb.Envelope_GetOperation{GetOperation: &pb.GetOperation{OperationId: op.OperationId}}
 	if roomRequest(t, b, cmd).GetError().GetCode() != "HOST_REQUIRED" {
@@ -148,7 +185,7 @@ func TestLivePrivateAC06AC07AC23(t *testing.T) {
 	b.CloseNow()
 	s.workers.Wait()
 	logs := buf.String()
-	for _, sensitive := range []string{as, bs, access, "test-token-a", "test-token-b", "private-name"} {
+	for _, sensitive := range []string{as, bs, playback, access, "test-token-a", "test-token-b", "private-name"} {
 		if strings.Contains(logs, sensitive) {
 			t.Fatal("sensitive value in diagnostics")
 		}
@@ -156,4 +193,16 @@ func TestLivePrivateAC06AC07AC23(t *testing.T) {
 	if !strings.Contains(logs, "UNEXPECTED_PAYLOAD") || !strings.Contains(logs, `"operation_id":"P1"`) {
 		t.Fatal("missing correlation")
 	}
+}
+
+func watchRequest(session, id string) *pb.Envelope {
+	return &pb.Envelope{Version: 1, RoomId: 1001, SessionId: session, RequestId: "watch-1",
+		Payload: &pb.Envelope_WatchQuery{WatchQuery: &pb.GetWatchStatus{WatchId: id}}}
+}
+func TestWatchQueryAC16AC17(t *testing.T) {
+	_, url := serve(t)
+	reject(t, dial(t, url), watchRequest("", "W1"), "UNAUTHENTICATED")
+	b := dial(t, url)
+	exchange(t, b, login("bravo"))
+	reject(t, b, watchRequest("wrong", "W1"), "INVALID_SESSION")
 }

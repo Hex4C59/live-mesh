@@ -2,13 +2,15 @@
 
 **分布式实时互动直播应用**　目标是用 Go 处理直播间、场次、权限、长连接和高并发互动，用 C/C++ 开发 Windows 主播端与观众端。客户端直接连接外部媒体服务，音视频数据不经过业务后台。
 
-> **当前状态**　M1.2 [双人同房](#进入预置房间)已于 2026-12-19 验收。[验收场景](openspec/specs/room-membership/spec.md) · [验证记录](openspec/changes/archive/2026-12-19-add-room-membership/tasks.md#验证记录)。当前支持一个本机后台和两个独立 Windows 控制台，尚未接入真实音视频。
+> **当前状态**　M1.4 [观看授权与撤权](#观看授权与撤权)已于 2026-12-19 验收。[正式规格](openspec/specs/media-authorization/spec.md) · [验证与验收记录](openspec/changes/archive/2026-12-19-add-media-authorization/tasks.md#验证记录)。当前支持一个本机后台和两个独立 Windows 控制台，尚未接入真实音视频。请使用同批构建的 Go 后台和 Windows 客户端，旧客户端不能识别新增推送。
+
+M1.3 [模拟开关播](#开播与关播演示)已于 2026-12-19 验收。[24 个验收场景](openspec/specs/live-lifecycle/spec.md) · [验证记录](openspec/changes/archive/2026-12-19-add-live-lifecycle/tasks.md#验证记录)。
 
 [工程基线](docs/baseline.md) · [开发制度](docs/development.md) · [系统架构与交互时序](ARCHITECTURE.md) · [目标目录](ARCHITECTURE.md#目标目录) · [业务信令](ARCHITECTURE.md#协议清单) · [分阶段路线图](ROADMAP.md)
 
 [M1.1 本机登录与心跳](openspec/specs/websocket-session/spec.md)已于 2026-12-19 验收，详见[验证记录](openspec/changes/archive/2026-12-19-add-websocket-session/tasks.md#验证记录)。已有 RTP 包头读写库和[离线业务信令互通测试](#单独运行离线互通测试)。
 
-**待验收**　[M1.3 开播与关播](#开播与关播演示)已使用进程内模拟器完成[24 个场景](openspec/changes/add-live-lifecycle/specs/live-lifecycle/spec.md)的[技术验证](openspec/changes/add-live-lifecycle/tasks.md#验证记录)。[Windows 客户端](ROADMAP.md#windows-客户端)的本机预览可独立推进。[产品交付节点](ROADMAP.md#产品交付节点)分别列出模拟业务与真实音视频的验收条件。
+M1.2 [双人同房](#进入预置房间)已于 2026-12-19 验收。[验收场景](openspec/specs/room-membership/spec.md) · [验证记录](openspec/changes/archive/2026-12-19-add-room-membership/tasks.md#验证记录)。[Windows 客户端](ROADMAP.md#windows-客户端)的本机预览可独立推进。[产品交付节点](ROADMAP.md#产品交付节点)分别列出模拟业务与真实音视频的验收条件。
 
 **学习资料**　[我的学习问答](docs/qa/README.md) · [Protobuf 与跨语言通信](docs/protobuf-notes.md) · [C++ 语法](docs/cpp-notes.md)
 
@@ -33,6 +35,7 @@ live-mesh/
 | --- | --- |
 | Go 后台怎么启动 | [server/main.go](server/main.go) 读取配置、创建网关并开始监听 |
 | 谁能开播，场次如何变化 | [server/internal/room/actor.go](server/internal/room/actor.go) 检查身份与权限，[live.go](server/internal/room/live.go) 管理开关播 |
+| 谁能观看，断线后如何换发 | [watch.go](server/internal/room/watch.go) 管理当前观看资格与历史，[mock.go](server/internal/adapters/mock.go) 模拟接入与撤权 |
 | 连接和心跳怎么处理 | [server/internal/gateway/session.go](server/internal/gateway/session.go) 管理会话并分发请求 |
 | Go 与 C++ 约定了哪些消息 | [shared/protobuf/client/v1/signaling.proto](shared/protobuf/client/v1/signaling.proto) 是双方共用的消息定义 |
 | 消息在 Go 里对应什么类型 | [generated/go/client/v1/signaling.pb.go](generated/go/client/v1/signaling.pb.go) 由工具生成，修改字段时从上面的协议定义入手 |
@@ -97,7 +100,7 @@ cmake --build client/build
 ctest --test-dir client/build --no-tests=error --output-on-failure
 ```
 
-[`client/CMakeLists.txt`](client/CMakeLists.txt) 首次配置从 `VCPKG_ROOT` 选择工具链。宿主工具和目标库默认都用 `x64-mingw-dynamic`。CTest 覆盖 1 项构建冒烟、11 项 RTP 测试、10 项信令测试、6 项会话测试和 7 项房间测试。客户端的 WebSocket 传输使用系统 WinHTTP。目录索引见 [AGENTS.md](AGENTS.md)。
+[`client/CMakeLists.txt`](client/CMakeLists.txt) 首次配置从 `VCPKG_ROOT` 选择工具链。宿主工具和目标库默认都用 `x64-mingw-dynamic`。CTest 覆盖 1 项构建冒烟、11 项 RTP 测试、10 项信令测试、6 项会话测试、7 项房间测试、9 项开关播测试和 6 项观看授权测试。客户端的 WebSocket 传输使用系统 WinHTTP。目录索引见 [AGENTS.md](AGENTS.md)。
 
 ## 本机会话演示
 
@@ -168,6 +171,8 @@ JOINED room-1 room=1001 revision=1 count=1 title="晚间直播" self=B [B VIEWER
 | A 再输入 `leave 1001`，随后 B 输入 `leave 1001` | 重复离房仍为版本 3，之后收不到名单 | `LEFT`，版本 4 |
 | A 输入 `join 1001`，随后输入 `quit` | 版本 5，昵称 A，随后关闭连接 | 保持登录，可输入 `quit` 关闭 |
 
+B 主动离房或正常退出立即失去观看资格。异常中断、写失败、慢连接清理或心跳超时时，已获准的 B 可以从后台判定断开起 10 秒内重新登录并进同一场。客户端不会自动登录。
+
 离房保留登录。直接退出、断线或超时会释放在线身份并退出房间。重新启动客户端后需重新登录、手动进房。版本从后台进程启动起累计，房间变空后继续递增。
 
 | 诊断 | 处理 |
@@ -193,7 +198,26 @@ OP start L1 P1 PROCESSING live-1
 LIVE id=L1 phase=PREPARING revision=1 room=1001
 ```
 
-`L1` 是场次，`P1` 是开播操作，`live-1` 是客户端发出的请求号。默认模式下，接着只有 A 显示 `MOCK_ACCESS_GRANTED`，随后两人都看到 `LIVE id=L1 phase=LIVE revision=2 room=1001`。B 只接收公开状态，中途进房也能看到当前场次。场次和名单分别计数。
+`L1` 是场次，`P1` 是开播操作，`live-1` 是客户端发出的请求号。默认模式下，接着只有 A 显示 `MOCK_ACCESS_GRANTED`，随后两人都看到 `LIVE id=L1 phase=LIVE revision=2 room=1001`。B 在直播中进房或已在房时等到开播，都会自动申请观看。场次、名单和观看结果分别计数。
+
+### 观看授权与撤权
+
+默认模式下，只有 B 看到以下两行。只显示办理结果，不显示模拟地址。
+
+```text
+WATCH W1 L1 REQUESTING generation=1
+WATCH W1 L1 GRANTED generation=1
+```
+
+B 输入 `watch-status W1` 可查看本人的结果。A 查询同一编号收到 `WATCH_NOT_FOUND`。在同一场直播中，可分别验证以下行为。
+
+| B 的操作 | 预期结果 |
+| --- | --- |
+| 主动执行 `leave 1001` 后重新 `join 1001` | 旧记录变为 `EXPIRED`，新记录分配新编号 |
+| 正常 `quit` 后重启并进房 | 原资格立即失效，重新申请 |
+| 强制结束 B 的演示进程，在后台判定异常后的 10 秒内重新登录并进房 | 先显示 `RENEWING`，再显示 `GRANTED`，沿用原 W 编号，代次加一 |
+| 仅登录，满 10 秒再进房 | 原编号失效，按新编号申请 |
+| 窗口中 A 关播 | 原资格失效，未开新场时再次进房不会自动申请 |
 
 | 接着操作 | 需要核对的结果 |
 | --- | --- |
@@ -215,13 +239,19 @@ LIVE id=L1 phase=PREPARING revision=1 room=1001
 | `normal`（默认） | 依次发放模拟接入、通知就绪，关播后确认撤权 |
 | `hold-ready` | A 收到模拟接入，两端停在准备中。等满 5 秒查 `op P1` 得到 `PENDING`。此时仍可 `stop L1`，随后 P1 为 `CANCELLED` |
 | `hold-revoke` | `stop L1` 后立即 `start`，两端看到 L2 直播中。自关播起满 5 秒查 `op S1`，结果仍为 L1 的 `PENDING` |
+| `deny-watch` | B 只看到 `FAILED` 和 `WATCH_DENIED`，主播继续直播。离房后重新进房可触发新申请 |
+| `deny-revoke` | 关播后 A 查 `op S1`，B 查 `watch-status W1`，两者均显示撤权失败 `REVOKE_DENIED`，原资格仍失效 |
 
-未知模式会以 `START_FAILED` 退出。模拟接入值不会显示在终端。演示不采集、发布或播放音视频，模拟就绪和撤权成功均不能证明真实媒体已开始或停止传输。
+加上 `-mock-address path`（默认）或 `-mock-address query` 可切换两种模拟地址格式。两者都不发真实网络请求。
+
+B 重新入房后可输入 `watch-status W1` 核对本人旧记录。个人撤权和整场撤权均显示处理进度。资格已失效时，`PENDING` 表示等满 5 秒仍没有模拟器的最终确认，`FAILED` 表示明确失败，均不恢复观看资格。A 仍使用 `op S1` 查询整场结果。
+
+未知模式或地址格式会以 `START_FAILED` 退出。模拟接入值不会显示在终端。演示不采集、发布或播放音视频，模拟就绪和撤权成功均不能证明真实媒体已开始或停止传输。
 
 | 输出 | 含义与处理 |
 | --- | --- |
 | `PROCESSING` / `PENDING` | 后台已受理，等待模拟结果。满 5 秒仍无结果时显示未决，可继续按操作号查询，查询不会延长等待时间 |
-| `SUCCEEDED` / `FAILED` / `CANCELLED` | 操作完成、明确失败或准备中被取消。拒绝分支由测试注入，失败原因分别为 `PUBLISH_DENIED`、`REVOKE_DENIED` |
+| `SUCCEEDED` / `FAILED` / `CANCELLED` | 操作完成、明确失败或准备中被取消。发布和撤权明确失败的原因分别为 `PUBLISH_DENIED`、`REVOKE_DENIED` |
 | `NOT_IN_ROOM` / `HOST_REQUIRED` | 先用主播身份 A 进入房间。昵称不会改变角色 |
 | `LIVE_NOT_FOUND` / `OPERATION_NOT_FOUND` | 场次号或操作号不存在，核对当前后台进程返回的编号 |
 | `LIVE_ENDED` / `REQUEST_CONFLICT` | 场次已结束且没有可复用的关播操作，或已受理的请求号被用于不同命令 |
@@ -231,7 +261,9 @@ LIVE id=L1 phase=PREPARING revision=1 room=1001
 
 ### 自动验证本机会话
 
-在已配置 MinGW 路径的终端执行。测试自备临时凭据和随机回环端口，启动真实进程及受控对端，普通 Go 测试和 CTest 不启动对端。两个可执行文件都必须存在。`sessiontest` 共 15 组，含 7 组会话测试、3 组房间测试、5 组场次测试。覆盖双客户端演示、受控对端、异常断开与单侧心跳超时。
+若用脚本启动后台并将标准错误重定向到管道，脚本应持续读取日志。管道写满会阻塞同步日志输出，可能导致客户端等不到回复。
+
+在已配置 MinGW 路径的终端执行。测试自备临时凭据和随机回环端口，启动真实进程及受控对端，普通 Go 测试和 CTest 不启动对端。两个可执行文件都必须存在。`sessiontest` 共 17 组，含 7 组会话测试、3 组房间测试、5 组场次测试和 2 组观看测试。观看测试分别用 `path` 和 `query` 核对换发、到期、明确拒绝和未决撤权。覆盖双客户端演示、受控对端、异常断开与单侧心跳超时。
 
 ```powershell
 go build -o ./out/livemesh.exe ./server

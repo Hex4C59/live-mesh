@@ -12,11 +12,23 @@ type Media interface {
 	Run(context.Context, <-chan MediaJob, chan<- MediaEvent)
 }
 
+type MediaAction uint8
+
+const (
+	Publish MediaAction = iota + 1
+	RequestWatch
+	RenewWatch
+	RevokeWatch
+	RevokeLive
+)
+
 type MediaJob struct {
 	RoomID                         uint64
 	LiveID, OperationID, PublishID string
 	Revision                       uint64
-	Revoke                         bool
+	Action                         MediaAction
+	WatchID, Reference             string
+	Generation                     uint64
 }
 
 type MediaResult uint8
@@ -25,6 +37,7 @@ const (
 	Granted MediaResult = iota + 1
 	Ready
 	PublishDenied
+	WatchDenied
 	Revoked
 	RevokeDenied
 )
@@ -35,21 +48,32 @@ type MediaEvent struct {
 	Reference, Access string
 }
 
+func (o *operation) receiveRevoke(e MediaEvent) {
+	if o == nil || o.job != e.Job || o.status != pb.OperationState_PROCESSING {
+		return
+	}
+	switch e.Result {
+	case Revoked:
+		o.status = pb.OperationState_SUCCEEDED
+	case RevokeDenied:
+		o.status, o.reason = pb.OperationState_FAILED, "REVOKE_DENIED"
+	}
+}
+
 // Only the actor consumes provider events. A late revoke belongs to its own
 // operation even when another broadcast is already on the air.
 func (s *state) consume(e MediaEvent) {
+	if e.Job.WatchID != "" {
+		s.consumeWatch(e)
+		return
+	}
 	b := &s.live
 	op := b.operations[e.Job.OperationID]
 	if op == nil || op.job != e.Job || op.status != pb.OperationState_PROCESSING {
 		return
 	}
-	if e.Job.Revoke {
-		switch e.Result {
-		case Revoked:
-			op.status = pb.OperationState_SUCCEEDED
-		case RevokeDenied:
-			op.status, op.reason = pb.OperationState_FAILED, "REVOKE_DENIED"
-		}
+	if e.Job.Action == RevokeLive {
+		op.receiveRevoke(e)
 		return
 	}
 	if b.current.LiveId != e.Job.LiveID || b.current.Phase != pb.LivePhase_PREPARING {
@@ -64,7 +88,7 @@ func (s *state) consume(e MediaEvent) {
 		current.reference = e.Reference
 		m, ok := s.members[owner]
 		if ok && m.joined == current.applicant && m.peer.Notify != nil {
-			m.peer.Notify(Update{Access: &pb.PublishAccess{LiveId: e.Job.LiveID, OperationId: e.Job.OperationID, Access: e.Access}})
+			m.peer.Notify(Update{Invalid: s.delivery(owner), Access: &pb.PublishAccess{LiveId: e.Job.LiveID, OperationId: e.Job.OperationID, Access: e.Access}})
 		}
 	case Ready:
 		if current.reference == "" || current.reference != e.Reference {

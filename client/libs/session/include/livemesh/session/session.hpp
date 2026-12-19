@@ -12,7 +12,7 @@ namespace livemesh::session {
 using Clock = std::chrono::steady_clock;
 using Time = Clock::time_point;
 
-enum class Action { Join, Leave, Start, Stop, Query, Quit };
+enum class Action { Join, Leave, Start, Stop, Query, WatchQuery, Quit };
 struct Command {
     Action action;
     std::uint64_t room = 0;
@@ -30,6 +30,11 @@ struct Broadcast {
 struct Receipt {
     std::string kind, live, operation, status, reason;
 };
+// Public display data only. The simulated access value never leaves Receive.
+struct Watch {
+    std::string id, live, state, reason, revoke, revoke_reason;
+    std::uint64_t generation = 0, revision = 0;
+};
 struct View {
     std::uint64_t room = 0, revision = 0;
     std::string title, self;
@@ -37,13 +42,26 @@ struct View {
     Broadcast live{};
 };
 
-enum class Kind { Connected, Pong, Joined, Left, Snapshot, Live, Operation, Access, Rejected, Ignored };
+enum class Kind {
+    Connected,
+    Pong,
+    Joined,
+    Left,
+    Snapshot,
+    Live,
+    Operation,
+    Access,
+    WatchUpdate,
+    Rejected,
+    Ignored
+};
 struct Event {
     Kind kind;
     std::string request{};
     View view{};
     std::string error{};
     Receipt receipt{};
+    Watch watch{};
 };
 
 class Session {
@@ -71,6 +89,9 @@ private:
     std::uint64_t sequence_ = 0, room_sequence_ = 0, live_sequence_ = 0;
     std::string publishing_, publish_operation_;
     std::optional<Operation> operation_;
+    Event WatchUpdate(Watch next, std::uint64_t joined);
+    std::uint64_t joined_ = 0;
+    std::optional<Watch> watch_;
     View view_;
     Time expires_;
     Time next_ping_;

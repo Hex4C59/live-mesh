@@ -1,4 +1,4 @@
-# AGENTS.md (`openspec/changes/add-live-lifecycle/specs/`)
+# AGENTS.md (`openspec/changes/archive/2026-12-19-add-live-lifecycle/specs/`)
 
 本目录按能力组织 M1.3 的规格增量。
 

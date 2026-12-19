@@ -76,7 +76,7 @@ func TestDeadlinesAC04AC11(t *testing.T) {
 			if s.claim(fresh, "alpha") != "" || fresh.id == sid {
 				t.Fatal("could not reconnect after timeout")
 			}
-			s.release(fresh)
+			s.release(fresh, "CLOSED", time.Now())
 			want, duration := "AUTH_TIMEOUT", 5*time.Second
 			if auth {
 				want, duration = "HEARTBEAT_TIMEOUT", 29*time.Second
@@ -124,7 +124,7 @@ func TestRedactionAC16(t *testing.T) {
 	defer s.lobby.Close()
 	x := &session{number: 1}
 	s.claim(x, "alpha")
-	defer s.release(x)
+	defer s.release(x, "CLOSED", time.Now())
 	for _, id := range []string{"ref-alpha", "ref-bravo", "ref-" + x.id, strings.Repeat("x", 81), "req-123"} {
 		s.event(x, 0, id, "PONG")
 	}
@@ -180,7 +180,7 @@ func TestRoomWriteFailureAC11AC13(t *testing.T) {
 		t.Fatal("rejoin failed")
 	}
 	snapshot(t, a, as)
-	s.release(old)
+	s.release(old, "CLOSED", time.Now())
 	checkPong(t, b, bs)
 	checkPong(t, a, as)
 	if roomRequest(t, b, leave(bs)).GetLeft().GetRevision() != 5 {

@@ -7,47 +7,128 @@ import (
 	"github.com/Hex4C59/live-mesh/server/internal/room"
 )
 
-type Mock string
+type Mock struct {
+	Mode    string
+	Address string
+}
 
 const (
-	Normal     Mock = "normal"
-	HoldReady  Mock = "hold-ready"
-	HoldRevoke Mock = "hold-revoke"
+	Normal     = "normal"
+	HoldReady  = "hold-ready"
+	HoldRevoke = "hold-revoke"
+	DenyWatch  = "deny-watch"
+	DenyRevoke = "deny-revoke"
 )
 
-func (m Mock) Valid() bool { return m == Normal || m == HoldReady || m == HoldRevoke }
-func (m Mock) Run(ctx context.Context, jobs <-chan room.MediaJob, events chan<- room.MediaEvent) {
-	// Withholding a result never ties up a worker or delays a later job.
-	cancelled := make(map[string]bool)
-	emit := func(e room.MediaEvent) bool {
-		select {
-		case events <- e:
-			return true
-		case <-ctx.Done():
-			return false
-		}
+func (m Mock) Valid() bool {
+	switch m.Mode {
+	case Normal, HoldReady, HoldRevoke, DenyWatch, DenyRevoke:
+		return m.Address == "path" || m.Address == "query"
 	}
+	return false
+}
+
+type simulatedWatch struct {
+	live       string
+	generation uint64
+}
+
+// Only the current generation is valid. No access string needs to survive delivery.
+type simulation struct {
+	Mock
+	live      map[string]string
+	watches   map[string]simulatedWatch
+	cancelled map[string]bool
+}
+
+func newSimulation(m Mock) *simulation {
+	return &simulation{
+		Mock:      m,
+		live:      make(map[string]string),
+		watches:   make(map[string]simulatedWatch),
+		cancelled: make(map[string]bool),
+	}
+}
+
+func (s *simulation) access(kind string) string {
+	if s.Address == "query" {
+		return "mock://two.invalid/access?kind=" + kind + "&ticket=" + rand.Text()
+	}
+	return "mock://one.invalid/" + kind + "/" + rand.Text()
+}
+
+func (s *simulation) process(j room.MediaJob) []room.MediaEvent {
+	event := room.MediaEvent{Job: j}
+	switch j.Action {
+	case room.RevokeLive, room.RevokeWatch:
+		if s.Mode == DenyRevoke {
+			event.Result = room.RevokeDenied
+			break
+		}
+		if j.Action == room.RevokeLive {
+			s.cancelled[j.LiveID] = true
+			delete(s.live, j.LiveID)
+			for id, w := range s.watches {
+				if w.live == j.LiveID {
+					delete(s.watches, id)
+				}
+			}
+		} else {
+			s.cancelled[j.WatchID] = true
+			delete(s.watches, j.WatchID)
+		}
+		if s.Mode == HoldRevoke {
+			return nil
+		}
+		event.Result = room.Revoked
+	case room.Publish:
+		if s.cancelled[j.LiveID] || s.live[j.LiveID] != "" {
+			return nil
+		}
+		ref := rand.Text()
+		s.live[j.LiveID] = ref
+		event.Result, event.Reference, event.Access = room.Granted, ref, s.access("publish")
+		if s.Mode != HoldReady {
+			return []room.MediaEvent{event, {Job: j, Result: room.Ready, Reference: ref}}
+		}
+	case room.RequestWatch, room.RenewWatch:
+		if s.cancelled[j.WatchID] || s.cancelled[j.LiveID] {
+			return nil
+		}
+		old, ok := s.watches[j.WatchID]
+		if (j.Action == room.RequestWatch && (ok || j.Generation != 1)) ||
+			(j.Action == room.RenewWatch && (!ok || old.live != j.LiveID || old.generation+1 != j.Generation)) {
+			return nil
+		}
+		event.Reference = j.Reference
+		if s.Mode == DenyWatch || j.Reference == "" || s.live[j.LiveID] != j.Reference {
+			event.Result = room.WatchDenied
+			break
+		}
+		s.watches[j.WatchID] = simulatedWatch{j.LiveID, j.Generation}
+		event.Result, event.Access = room.Granted, s.access("watch")
+	default:
+		return nil
+	}
+	return []room.MediaEvent{event}
+}
+
+func (m Mock) Run(ctx context.Context, jobs <-chan room.MediaJob, events chan<- room.MediaEvent) {
+	sim := newSimulation(m)
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case job := <-jobs:
-			if job.Revoke {
-				cancelled[job.PublishID] = true
-				if m != HoldRevoke && !emit(room.MediaEvent{Job: job, Result: room.Revoked}) {
+		case j, ok := <-jobs:
+			if !ok {
+				return
+			}
+			for _, e := range sim.process(j) {
+				select {
+				case <-ctx.Done():
 					return
+				case events <- e:
 				}
-				continue
-			}
-			if cancelled[job.PublishID] {
-				continue
-			}
-			ref := rand.Text()
-			if !emit(room.MediaEvent{Job: job, Result: room.Granted, Reference: ref, Access: "mock-access-" + rand.Text()}) {
-				return
-			}
-			if m != HoldReady && !emit(room.MediaEvent{Job: job, Result: room.Ready, Reference: ref}) {
-				return
 			}
 		}
 	}

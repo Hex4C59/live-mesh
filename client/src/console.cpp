@@ -35,6 +35,8 @@ std::optional<Command> Parse(const std::string& line) {
     if (!(input >> verb)) return {};
     if (verb == "quit" && !(input >> tail)) return Command{Action::Quit};
     if (verb == "start" && !(input >> tail)) return Command{Action::Start};
+    if (verb == "watch-status" && (input >> number) && !(input >> tail))
+        return Command{Action::WatchQuery, 0, {}, number};
     if ((verb == "stop" || verb == "op") && (input >> number) && !(input >> tail))
         return Command{verb == "stop" ? Action::Stop : Action::Query, 0, {}, number};
     if ((verb == "join" || verb == "leave") && input >> number) {
@@ -47,7 +49,7 @@ std::optional<Command> Parse(const std::string& line) {
     }
     Print(
         "COMMANDS  join <room> [nickname] | leave <room> | start | stop <live_id> | op <operation_id> | "
-        "quit");
+        "watch-status <watch_id> | quit");
     return {};
 }
 }  // namespace
@@ -151,6 +153,13 @@ void Console::Present(const Event& e) {
             break;
         case Kind::Access:
             out << "MOCK_ACCESS_GRANTED";
+            break;
+        case Kind::WatchUpdate:
+            out << "WATCH " << e.watch.id << " " << e.watch.live << " " << e.watch.state
+                << " generation=" << e.watch.generation;
+            if (!e.watch.reason.empty()) out << " " << e.watch.reason;
+            if (!e.request.empty()) out << " revoke=" << e.watch.revoke;
+            if (!e.watch.revoke_reason.empty()) out << " " << e.watch.revoke_reason;
             break;
         case Kind::Operation:
             out << "OP " << e.receipt.kind << " " << e.receipt.live << " " << e.receipt.operation << " "

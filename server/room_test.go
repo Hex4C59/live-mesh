@@ -49,7 +49,7 @@ func startConsole(t *testing.T, ctx context.Context, url, token string) *console
 			cmd.Process.Kill()
 			cmd.Wait()
 		}
-		if strings.Contains(p.stderr.String(), token) || strings.Contains(p.stderr.String(), "mock-access-") {
+		if strings.Contains(p.stderr.String(), token) || containsAccess(p.stderr.String()) {
 			t.Error("credential leaked on stderr")
 		}
 	})
@@ -82,7 +82,7 @@ func (p *console) expect(t *testing.T, prefix string, want ...string) string {
 			if !ok {
 				t.Fatalf("exited waiting for %s", prefix)
 			}
-			if strings.Contains(line, testToken) || strings.Contains(line, secondToken) || strings.Contains(line, "mock-secret") || strings.Contains(line, "mock-access-") {
+			if strings.Contains(line, testToken) || strings.Contains(line, secondToken) || strings.Contains(line, "mock-secret") || containsAccess(line) {
 				t.Fatal("credential leaked")
 			}
 			if strings.HasPrefix(line, "PONG ") && !strings.HasPrefix(prefix, "PONG") {

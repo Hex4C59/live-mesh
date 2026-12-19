@@ -37,7 +37,7 @@ func TestListenAC15(t *testing.T) {
 }
 
 func testGateway(a, b string, log *slog.Logger) (*Server, error) {
-	return New(a, b, log, adapters.HoldReady)
+	return New(a, b, log, adapters.Mock{Mode: adapters.HoldReady, Address: "path"})
 }
 func serve(t *testing.T) (*Server, string) {
 	t.Helper()
@@ -262,7 +262,7 @@ func TestReconnectAC12(t *testing.T) {
 			if rep.SessionId == "" || rep.SessionId == id {
 				t.Fatal("old session not replaced")
 			}
-			s.release(old)
+			s.release(old, "CLOSED", time.Now())
 			checkPong(t, d, rep.SessionId)
 			checkActive(t, s, 1)
 			break

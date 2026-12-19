@@ -62,14 +62,14 @@ func TestRetiredPeerAC13(t *testing.T) {
 	defer a.Close()
 	old, next := &Peer{User: "B"}, &Peer{User: "B"}
 	a.Apply(old, Command{RoomID: ID, Action: Join, Nickname: "before"}, nil)
-	a.Detach(old)
+	a.Detach(old, Departure{})
 	a.Apply(next, Command{RoomID: ID, Action: Join, Nickname: "after"}, nil)
 	for _, action := range []Action{Join, Leave} {
 		if a.Apply(old, Command{RoomID: ID, Action: action}, nil).Code != "INVALID_SESSION" {
 			t.Fatal("stale command")
 		}
 	}
-	r := a.Detach(old).Roster
+	r := a.Detach(old, Departure{}).Roster
 	if r.Revision != 3 || len(r.Members) != 1 || r.Members[0].Nickname != "after" {
 		t.Fatal("late detach")
 	}
@@ -90,7 +90,7 @@ func TestBusyAC18(t *testing.T) {
 			}
 		}
 		stale := &Peer{User: "B"}
-		go func() { removed = a.Detach(stale) }()
+		go func() { removed = a.Detach(stale, Departure{}) }()
 		synctest.Wait()
 		if len(a.commands) != 1 || len(a.cleanup) != 1 {
 			t.Fatal("cleanup not reserved")

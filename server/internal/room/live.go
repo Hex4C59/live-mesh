@@ -24,16 +24,20 @@ type operation struct {
 	reason   string
 }
 
+// A timeout is observable without making the provider result final.
+func (o *operation) observed() pb.OperationState {
+	if o.status == pb.OperationState_PROCESSING && !time.Now().Before(o.deadline) {
+		return pb.OperationState_PENDING
+	}
+	return o.status
+}
+
 func (o *operation) response() Result {
 	kind := pb.OperationKind_START
-	if o.job.Revoke {
+	if o.job.Action == RevokeLive {
 		kind = pb.OperationKind_STOP
 	}
-	status := o.status
-	// Expiry is observable when queried. A pending operation can still complete.
-	if status == pb.OperationState_PROCESSING && !time.Now().Before(o.deadline) {
-		status = pb.OperationState_PENDING
-	}
+	status := o.observed()
 	return Result{Code: "OPERATION", Operation: &pb.OperationStatus{
 		LiveId: o.job.LiveID, OperationId: o.job.OperationID, Kind: kind, Status: status, Reason: o.reason,
 	}}
@@ -85,7 +89,7 @@ func (b *broadcasts) start(applicant uint64) *operation {
 	current := &broadcast{applicant: applicant, stopID: "S" + seq}
 	b.history[id] = current
 	publishID := "P" + seq
-	current.start = b.issue(MediaJob{OperationID: publishID, PublishID: publishID})
+	current.start = b.issue(MediaJob{Action: Publish, OperationID: publishID, PublishID: publishID})
 	return current.start
 }
 
@@ -106,7 +110,7 @@ func (b *broadcasts) stop(id string) (*operation, string) {
 	b.transition(id, pb.LivePhase_ENDED)
 	target.reference = ""
 	target.stop = b.issue(MediaJob{
-		OperationID: target.stopID, PublishID: target.start.job.OperationID, Revoke: true,
+		OperationID: target.stopID, PublishID: target.start.job.OperationID, Action: RevokeLive,
 	})
 	return target.stop, ""
 }
@@ -132,6 +136,13 @@ func (s *state) control(c command) Result {
 		if code != "" {
 			return Result{Code: code}
 		}
+		for _, w := range s.activeWatchByUser {
+			if w.job.LiveID == c.Target {
+				s.invalidate(w.user)
+				s.endWatch(w, pb.WatchState_WATCH_EXPIRED, "", false)
+				w.revoke = op
+			}
+		}
 	case Query:
 		op = s.live.operations[c.Target]
 		if op == nil {
@@ -148,7 +159,10 @@ func (s *state) control(c command) Result {
 }
 
 func (s *state) announce() {
-	for _, m := range s.members {
+	for user, m := range s.members {
+		if s.live.current.Phase == pb.LivePhase_ENDED {
+			s.invalidate(user)
+		}
 		if m.peer.Notify != nil {
 			m.peer.Notify(Update{Live: s.live.current})
 		}

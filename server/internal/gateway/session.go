@@ -52,21 +52,30 @@ func (s *Server) claim(x *session, credential string) string {
 		case u.Live != nil:
 			msg.RequestId = "live-event-" + strconv.FormatUint(u.Live.Revision, 10)
 			msg.Payload = &pb.Envelope_LiveSnapshot{LiveSnapshot: u.Live}
+		case u.Watch != nil:
+			status := u.Watch.Status
+			msg.RequestId = "watch-event-" + status.WatchId + "-" + strconv.FormatUint(status.Revision, 10)
+			msg.Payload = &pb.Envelope_WatchChanged{WatchChanged: u.Watch}
 		case u.Access != nil:
 			msg.RequestId = "publish-event-" + u.Access.OperationId
 			msg.Payload = &pb.Envelope_PublishAccess{PublishAccess: u.Access}
 		default:
 			return
 		}
-		x.out.enqueue(msg, nil)
+		x.out.enqueue(msg, nil, u.Invalid)
 	}}
 	s.active[user] = x
 	return ""
 }
 
-func (s *Server) release(x *session) (r room.Result) {
+func (s *Server) release(x *session, reason string, at time.Time) (r room.Result) {
 	if x.peer != nil {
-		r = s.lobby.Detach(x.peer)
+		var exit room.Departure
+		switch reason {
+		case "HEARTBEAT_TIMEOUT", "DISCONNECTED", "SLOW_CONSUMER", "WRITE_FAILED":
+			exit.LostAt = at
+		}
+		r = s.lobby.Detach(x.peer, exit)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -122,7 +131,7 @@ func (s *Server) dispatch(x *session, req *pb.Envelope, now time.Time) dispositi
 		if res.Payload == nil {
 			res.Payload = &pb.Envelope_Error{Error: &pb.Error{Code: code}}
 		}
-		x.out.enqueue(res, sent)
+		x.out.enqueue(res, sent, nil)
 		return disposition{code: code, keep: keep, sent: sent}
 	}
 	switch {
@@ -152,6 +161,9 @@ func (s *Server) dispatch(x *session, req *pb.Envelope, now time.Time) dispositi
 }
 
 func roomFields(id uint64, r room.Result) []any {
+	if w := r.Watch; w != nil {
+		return []any{"room_id", id, "live_id", w.LiveId, "watch_id", w.WatchId, "status", w.State.String(), "generation", w.Generation, "revoke", w.Revoke.String()}
+	}
 	if op := r.Operation; op != nil {
 		return []any{"room_id", id, "live_id", op.LiveId, "operation_id", op.OperationId, "kind", op.Kind.String(), "status", op.Status.String()}
 	}
@@ -172,17 +184,22 @@ func (s *Server) roomCommand(x *session, req *pb.Envelope, sent chan struct{}) d
 		cmd.Action = room.Start
 	case *pb.Envelope_StopLive:
 		cmd.Action, cmd.Target = room.Stop, v.StopLive.LiveId
+	case *pb.Envelope_WatchQuery:
+		cmd.Action, cmd.Target = room.QueryWatch, v.WatchQuery.WatchId
 	case *pb.Envelope_GetOperation:
 		cmd.Action, cmd.Target = room.Query, v.GetOperation.OperationId
 	default:
 		return disposition{code: "UNEXPECTED_PAYLOAD"}
 	}
-	if req.RoomId == 0 || (cmd.Action == room.Stop || cmd.Action == room.Query) && cmd.Target == "" {
+	if req.RoomId == 0 || (cmd.Action == room.Stop || cmd.Action == room.Query || cmd.Action == room.QueryWatch) && cmd.Target == "" {
 		return disposition{code: "INVALID_ENVELOPE"}
 	}
 	result := s.lobby.Apply(x.peer, cmd, func(r room.Result) {
 		res := &pb.Envelope{Version: 1, RequestId: req.RequestId}
-		if r.Operation != nil {
+		if r.Watch != nil {
+			res.SessionId, res.RoomId = x.id, req.RoomId
+			res.Payload = &pb.Envelope_WatchStatus{WatchStatus: r.Watch}
+		} else if r.Operation != nil {
 			res.SessionId, res.RoomId = x.id, req.RoomId
 			res.Payload = &pb.Envelope_OperationStatus{OperationStatus: r.Operation}
 		} else if r.Roster == nil {
@@ -197,7 +214,7 @@ func (s *Server) roomCommand(x *session, req *pb.Envelope, sent chan struct{}) d
 				res.Payload = &pb.Envelope_Left{Left: &pb.Left{Revision: r.Roster.Revision}}
 			}
 		}
-		x.out.enqueue(res, sent)
+		x.out.enqueue(res, sent, nil)
 	})
 	return disposition{code: result.Code, keep: result.Code != "INVALID_SESSION", sent: sent, fields: roomFields(req.RoomId, result)}
 }
@@ -210,14 +227,18 @@ func (s *Server) run(parent context.Context, c socket) (reason string) {
 	s.event(x, 1, "", "OPEN")
 	last := ""
 	defer func() {
+		at := time.Now()
 		if parent.Err() != nil {
 			reason = "STOPPING"
 		} else if ctx.Err() != nil {
 			reason = context.Cause(ctx).Error()
+			if lost, ok := context.Cause(ctx).(transportLoss); ok {
+				at = lost.at
+			}
 		}
 		stop(nil)
 		<-x.out.done
-		r := s.release(x)
+		r := s.release(x, reason, at)
 		var detail []any
 		if r.Changed {
 			detail = roomFields(room.ID, r)

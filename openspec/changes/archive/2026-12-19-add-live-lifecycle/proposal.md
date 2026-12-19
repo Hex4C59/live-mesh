@@ -2,11 +2,11 @@
 
 ## Why
 
-[M1.2](../../specs/room-membership/spec.md) 能让两个人看见谁在房间里，但主播在房间里并不代表直播已开始。[M1.3](../../../ROADMAP.md#m1-业务闭环) 要让主播和观众分清准备、开播和关播，并避免上一场仍在处理的请求干扰下一场。
+[M1.2](../../../specs/room-membership/spec.md) 能让两个人看见谁在房间里，但主播在房间里并不代表直播已开始。[M1.3](../../../../ROADMAP.md#m1-业务闭环) 要让主播和观众分清准备、开播和关播，并避免上一场仍在处理的请求干扰下一场。
 
 ## What Changes
 
-**2026-12-19 · 开发者已集中确认范围、24 个场景、关键设计和验证计划。** [本机模拟验证](tasks.md#验证记录)已通过，待开发者验收。本轮只验证业务控制。继续使用本机 Go 后台、房间 `1001`「晚间直播」和 A、B 两个 Windows 控制台。模拟适配器提供发布接入、就绪通知与撤权结果。
+**2026-12-19 · 开发者已集中确认范围、24 个场景、关键设计和验证计划。** [本机模拟验证](tasks.md#验证记录)已通过，开发者已[验收本机模拟范围](tasks.md#开发者验收)。本轮只验证业务控制。继续使用本机 Go 后台、房间 `1001`「晚间直播」和 A、B 两个 Windows 控制台。模拟适配器提供发布接入、就绪通知与撤权结果。
 
 **已确认的两项决定**
 
@@ -37,6 +37,6 @@
 
 ## Impact
 
-沿用[登录与心跳](../../specs/websocket-session/spec.md)、[成员资格](../../specs/room-membership/spec.md)和[离线信令](../../specs/signaling/spec.md)的已验收行为。扩展 [Protobuf v1](../../../shared/protobuf/client/v1/signaling.proto)、[房间协程](../../../server/internal/room/actor.go)、[网关](../../../server/internal/gateway/)、[Windows 会话库](../../../client/libs/session/)及[控制台](../../../client/src/console.cpp)，加入进程内模拟适配器。两端同步更新，不新增部署依赖。
+沿用[登录与心跳](../../../specs/websocket-session/spec.md)、[成员资格](../../../specs/room-membership/spec.md)和[离线信令](../../../specs/signaling/spec.md)的已验收行为。扩展 [Protobuf v1](../../../../shared/protobuf/client/v1/signaling.proto)、[房间协程](../../../../server/internal/room/actor.go)、[网关](../../../../server/internal/gateway/)、[Windows 会话库](../../../../client/libs/session/)及[控制台](../../../../client/src/console.cpp)，加入进程内模拟适配器。两端同步更新，不新增部署依赖。
 
-**已确认范围**包括上述演示、权限与失败条件、操作查询方式、超时约定和验证计划。读完本提案后，请依次审查 [24 个验收场景](specs/live-lifecycle/spec.md)、[关键设计](design.md)和 [22 项实施任务](tasks.md)。按 TDD 实施，技术验证后另行验收。
+**已确认范围**包括上述演示、权限与失败条件、操作查询方式、超时约定和验证计划。归档材料包括 [24 个验收场景](specs/live-lifecycle/spec.md)、[关键设计](design.md)和 [22 项实施任务](tasks.md)。

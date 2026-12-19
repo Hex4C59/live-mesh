@@ -30,7 +30,9 @@ M0 的离线交换仅覆盖 `JoinRoom` / `Joined`、请求关联和错误处理�
 
 **M1.2 已于 2026-12-19 验收**　[双窗口操作](README.md#进入预置房间) · [20 个验收场景](openspec/specs/room-membership/spec.md) · [变更提案](openspec/changes/archive/2026-12-19-add-room-membership/proposal.md) · [关键设计](openspec/changes/archive/2026-12-19-add-room-membership/design.md) · [验证记录](openspec/changes/archive/2026-12-19-add-room-membership/tasks.md#验证记录)
 
-**M1.3 已于 2026-12-19 通过本机模拟验证，待开发者验收**　[双窗口演示](README.md#开播与关播演示) · [24 个验收场景](openspec/changes/add-live-lifecycle/specs/live-lifecycle/spec.md) · [变更提案](openspec/changes/add-live-lifecycle/proposal.md) · [关键设计](openspec/changes/add-live-lifecycle/design.md) · [实施记录](openspec/changes/add-live-lifecycle/tasks.md#验证记录)
+**M1.3 已于 2026-12-19 验收本机模拟开关播**　[双窗口演示](README.md#开播与关播演示) · [24 个验收场景](openspec/specs/live-lifecycle/spec.md) · [变更提案](openspec/changes/archive/2026-12-19-add-live-lifecycle/proposal.md) · [关键设计](openspec/changes/archive/2026-12-19-add-live-lifecycle/design.md) · [实施记录](openspec/changes/archive/2026-12-19-add-live-lifecycle/tasks.md#验证记录)
+
+**M1.4 已于 2026-12-19 验收本机模拟授权与撤权**　[变更提案](openspec/changes/archive/2026-12-19-add-media-authorization/proposal.md) · [21 个新增场景](openspec/specs/media-authorization/spec.md) · [原场次规格调整](openspec/changes/archive/2026-12-19-add-media-authorization/specs/live-lifecycle/spec.md) · [关键设计](openspec/changes/archive/2026-12-19-add-media-authorization/design.md) · [验证记录](openspec/changes/archive/2026-12-19-add-media-authorization/tasks.md#验证记录) · [本机观看演示](README.md#观看授权与撤权)。本步只验模拟授权、断线换发与撤权结果，真实播放和媒体鉴权仍需独立验收。
 
 | 顺序 | 本步交付 | 可观察的验收条件 |
 | --- | --- | --- |

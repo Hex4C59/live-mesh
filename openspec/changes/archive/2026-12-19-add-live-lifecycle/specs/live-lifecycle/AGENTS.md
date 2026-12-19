@@ -1,4 +1,4 @@
-# AGENTS.md (`openspec/changes/add-live-lifecycle/specs/live-lifecycle/`)
+# AGENTS.md (`openspec/changes/archive/2026-12-19-add-live-lifecycle/specs/live-lifecycle/`)
 
 本目录定义一间房内业务场次、成员权限和操作结果之间的关系。
 

@@ -13,7 +13,7 @@
 - [每条连接的写入协程](server/internal/gateway/outbox.go)从容量为 16 的队列中依次发送回复和通知，写入上限 2 秒。队列满或写入失败会取消该连接。回收成员后才释放登录身份。
 - [Windows 控制台](client/src/console.cpp)读取当前可用的输入并显示结构化事件。[会话层](client/libs/session/src/session.cpp)独立关联心跳和房间请求，进退房和场次命令共用一个待答位置，5 秒内没收到确认则断开。名单和场次按各自版本更新。详见 [M1.2 双窗口核对](README.md#双窗口核对)。
 - [四席位转发练习](docs/baseline.md#旧练习的测试记录)已移出构建。旧版会议方案只作端侧场景参考。
-- [M1.3 本机演示](README.md#开播与关播演示)用[房间内的场次记录](server/internal/room/live.go)保存当前公开状态和历史操作。[模拟适配器](server/internal/adapters/mock.go)独立消费任务，以站内事件通知房间。客户端无权提交这些事件。房间不等待模拟结果，32 个任务位置中为关播预留最后一个。
+- [M1.3 本机演示](README.md#开播与关播演示)用[房间内的场次记录](server/internal/room/live.go)保存当前公开状态和历史操作。[模拟适配器](server/internal/adapters/mock.go)独立消费任务，以站内事件通知房间。客户端无权提交这些事件。房间不等待模拟结果，32 个媒体任务位置中为关播预留一位，每个在途或获准的观看另留一位用于个人清理。
 - 暂未实现生产账号、多房间、重启恢复或客户端推拉流，未进行真实媒体联调。
 
 ## 职责边界
@@ -103,7 +103,9 @@ sequenceDiagram
 
 场次任务与响应按房间、场次、操作和发起版本核对，就绪还要匹配发布引用。操作受理满 5 秒仍无最终结果时，按原截止时间返回未决，后续确认仍可完成该操作。准备中关播会取消开播操作。请求去重记录保留到连接释放，场次和操作历史保留到进程退出。持续开播会增加内存占用，本机阶段仅供两人演示。
 
-**后续真实联调目标**　M1.4 扩展观看与授权结果，M1.5 再接麦位能力。下图展示支持授权和状态确认的真实服务，模拟流程只验证控制消息。仅支持地址配置的联调范围见[媒体接入](#媒体接入)。
+**M1.4 本机观看时序**　房间在首次进入直播中时检查在房观众，或在新观众进房时检查当前场次。先给 B 排入直播快照或进房回复，再私发观看申请和结果。重复进房不改变原进房版本。授权过程不增加名单或场次版本。[观看记录](server/internal/room/watch.go)在异常断开后最多保留 10 秒恢复资格，同一身份进同一场后换发。已结束的业务资格与模拟撤权结果分开查询。
+
+**后续真实联调目标**　M1.5 将另行接入麦位能力。下图展示支持授权和状态确认的真实服务，模拟流程只验证控制消息。仅支持地址配置的联调范围见[媒体接入](#媒体接入)。
 
 ```mermaid
 sequenceDiagram
@@ -203,6 +205,7 @@ M1 的内存状态随进程退出而丢失。M2 先持久化房间资料，再�
 | M0 离线进房样例 | `JoinRoom` 与 `Joined` 保持原有非空请求 ID 和非零房间 ID 要求。两端编解码不承担在线会话管理 |
 | M1.1 会话消息 | 建连时尚无会话和房间。成功后由服务端分配会话 ID，业务心跳关联当前连接和会话。无需伪造房间号 |
 | M1.2 起在线房间请求 | 先验证会话归属，再校验房间 ID 与业务权限。会话有效不等于已经进房 |
+| M1.4 观看授权 | 房间在进房或开播时自动发起。客户端用观看编号查询本人的结果，查询回复不携带接入值。换发使用新代次，私有版本独立于名单和场次版本 |
 | 场次操作与公共事件 | 区分房间、场次、请求与操作，分别定义 `live_id`、`operation_id` 和 `event_seq` 的适用范围 |
 
 下面列出目标消息，随各阶段逐项引入。M1.1 的业务 `Ping` / `Pong` 与 WebSocket 传输层控制帧分开处理。恢复凭据留到 M2。
@@ -213,8 +216,9 @@ M1 的内存状态随进程退出而丢失。M2 先持久化房间资料，再�
 | 重连恢复 | `Resume`、`AckEvents` | `Resumed`、`EventBatch`、`RoomSnapshot` | 恢复凭据、最后确认序号、快照基线 |
 | 房间 | `JoinRoom`、`LeaveRoom`、`GetRoom` | `Joined`、`Left`、`RoomSnapshot`、`MemberChanged` | 房间 ID、角色、成员摘要、状态版本 |
 | 开关播 | `StartLive`、`StopLive`、`GetOperation` | `LiveSnapshot`、`OperationStatus`、`PublishAccess` | 场次、操作 ID、状态、失败原因 |
+| M1.4 观看授权 | `GetWatchStatus`（50） | `WatchStatus`（51）、`WatchChanged`（52） | 场次、观看编号、代次、私有版本、授权和撤权状态。仅发给本次进房成员的授权成功推送带接入值 |
 | 麦位协商 | `ApplyMic`、`DecideMic`、`LeaveMic` | `MicRequested`、`MicChanged` | 申请 ID、席位、审批结果、版本 |
-| 推拉流 | `Publish`、`Unpublish`、`Subscribe`、`Unsubscribe` | `MediaGrant`、`StreamChanged`、`MediaRevoked` | 媒体引用、用途、接入协议、地址及可选凭据、有效期。私发给获准连接 |
+| 后续真实媒体接入候选 | `Publish`、`Unpublish`、`Subscribe`、`Unsubscribe` | `MediaGrant`、`StreamChanged`、`MediaRevoked` | 媒体引用、用途、接入协议、地址及可选凭据、有效期。私发给获准连接 |
 | 互动 | `SendChat`、`Like` | `InteractionAck`、`InteractionBatch`、`DegradationChanged` | 事件 ID、文本、聚合计数、批次 ID、降级档位 |
 | 榜单 | `GetHotRooms`、`GetRoomRank` | `RankSnapshot`、`RankDelta` | 榜类型、窗口、Top K、名次、分值、快照时间与版本 |
 | 通用失败 | 任一请求 | `Error` | 请求 ID、错误码、可否重试、建议等待时间 |

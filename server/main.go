@@ -15,11 +15,12 @@ import (
 func main() {
 	address := flag.String("listen", "127.0.0.1:8787", "local IPv4 endpoint")
 	stdin := flag.Bool("stdin-stop", false, "stop when stdin closes or receives input")
-	mode := flag.String("mock-media", string(adapters.Normal), "local simulation: normal, hold-ready, hold-revoke")
+	mode := flag.String("mock-media", adapters.Normal, "local simulation: normal, hold-ready, hold-revoke, deny-watch, deny-revoke")
+	format := flag.String("mock-address", "path", "mock address format: path or query")
 	flag.Parse()
-	media := adapters.Mock(*mode)
+	media := adapters.Mock{Mode: *mode, Address: *format}
 	if !media.Valid() {
-		fmt.Fprintln(os.Stderr, "START_FAILED invalid mock media mode")
+		fmt.Fprintln(os.Stderr, "START_FAILED invalid mock media mode or address format")
 		os.Exit(1)
 	}
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))

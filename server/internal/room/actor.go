@@ -4,6 +4,7 @@ package room
 import (
 	"context"
 	"sort"
+	"time"
 	"unicode"
 
 	pb "github.com/Hex4C59/live-mesh/generated/go/client/v1"
@@ -26,9 +27,11 @@ type Peer struct {
 
 // All payloads are immutable after a room turn. The gateway adds per-peer headers.
 type Update struct {
-	Roster *pb.Roster
-	Live   *pb.LiveSnapshot
-	Access *pb.PublishAccess
+	Invalid <-chan struct{}
+	Roster  *pb.Roster
+	Live    *pb.LiveSnapshot
+	Access  *pb.PublishAccess
+	Watch   *pb.WatchChanged
 }
 
 type Action uint8
@@ -39,6 +42,7 @@ const (
 	Start
 	Stop
 	Query
+	QueryWatch
 )
 
 type Command struct {
@@ -50,6 +54,7 @@ type Command struct {
 }
 
 type Result struct {
+	Watch     *pb.WatchStatus
 	Live      *pb.LiveSnapshot
 	Operation *pb.OperationStatus
 	Code      string
@@ -57,8 +62,12 @@ type Result struct {
 	Roster    *pb.Roster // immutable after creation
 }
 
+// A nonzero loss time marks an unexpected disconnect, not a regular departure.
+type Departure struct{ LostAt time.Time }
+
 type command struct {
-	peer *Peer
+	departure Departure
+	peer      *Peer
 	Command
 	reply func(Result)
 	done  chan Result
@@ -129,50 +138,72 @@ func (a *Actor) Apply(p *Peer, req Command, reply func(Result)) Result {
 	}
 }
 
-func (a *Actor) Detach(p *Peer) Result {
-	c := command{peer: p, done: make(chan Result, 1)}
+func (a *Actor) Detach(p *Peer, exit Departure) Result {
+	c := command{peer: p, departure: exit, done: make(chan Result, 1)}
 	a.cleanup <- c
 	return <-c.done
 }
 
 type member struct {
-	peer   *Peer
-	joined uint64
-	value  *pb.Member
+	delivery chan struct{}
+	peer     *Peer
+	joined   uint64
+	value    *pb.Member
 }
 
 type state struct {
-	live     broadcasts
-	members  map[string]member
-	revision uint64
+	watchByID         map[string]*watch // Includes failed and revoked records for private queries.
+	activeWatchByUser map[string]*watch
+	live              broadcasts
+	members           map[string]member
+	revision          uint64
 }
 
 func (a *Actor) run() {
-	s := state{members: make(map[string]member), live: newBroadcasts(a.jobs)}
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	s := state{
+		watchByID:         make(map[string]*watch),
+		activeWatchByUser: make(map[string]*watch),
+		members:           make(map[string]member),
+		live:              newBroadcasts(a.jobs),
+	}
 	for {
 		var c command
 		var r Result
 		before, previous := s.revision, s.live.current
 		select {
+		case now := <-s.wake(timer):
+			s.expire(now)
+			continue
 		case next, ok := <-a.commands:
 			if !ok {
 				a.remaining = len(s.members)
 				return
 			}
 			c = next
+			s.expire(time.Now())
 			r = s.apply(c)
 		case c = <-a.stops:
+			s.expire(time.Now())
 			r = s.apply(c)
 		case event := <-a.events:
+			s.expire(time.Now())
 			s.consume(event)
 			if previous != s.live.current {
 				s.announce()
+				if s.live.current.Phase == pb.LivePhase_LIVE {
+					for _, m := range s.members {
+						s.applyWatch(m)
+					}
+				}
 			}
 			continue
 		case c = <-a.cleanup:
+			s.expire(time.Now())
 			c.peer.retired = true
 			c.peer.requests = nil
-			r = s.remove(c.peer)
+			r = s.remove(c.peer, c.departure)
 		}
 		r.Changed = before != s.revision
 		if c.reply != nil {
@@ -187,6 +218,9 @@ func (a *Actor) run() {
 		}
 		if previous != s.live.current {
 			s.announce()
+		}
+		if c.Action == Join && r.Changed && r.Code == "JOINED" {
+			s.applyWatch(s.members[c.peer.User])
 		}
 		c.done <- r
 	}
@@ -211,11 +245,18 @@ func (s *state) apply(c command) Result {
 	}
 	switch c.Action {
 	case Leave:
-		return s.remove(p)
-	case Start, Stop, Query:
+		return s.remove(p, Departure{})
+	case Start, Stop, Query, QueryWatch:
 		m, ok := s.members[p.User]
 		if !ok || m.peer != p {
 			return Result{Code: "NOT_IN_ROOM"}
+		}
+		if c.Action == QueryWatch {
+			w := s.watchByID[c.Target]
+			if w == nil || w.user != p.User {
+				return Result{Code: "WATCH_NOT_FOUND"}
+			}
+			return Result{Code: "WATCH_STATUS", Watch: w.status()}
 		}
 		if p.User != owner {
 			return Result{Code: "HOST_REQUIRED"}
@@ -245,14 +286,34 @@ func (s *state) apply(c command) Result {
 		if p.User == owner {
 			role = pb.Role_HOST
 		}
-		s.members[p.User] = member{p, s.revision + 1, &pb.Member{UserId: p.User, Nickname: c.Nickname, Role: role}}
+		s.members[p.User] = member{peer: p, joined: s.revision + 1, value: &pb.Member{UserId: p.User, Nickname: c.Nickname, Role: role}}
 		s.revision++
 	}
 	return Result{Code: "JOINED", Roster: s.snapshot(), Live: s.live.current}
 }
 
-func (s *state) remove(p *Peer) Result {
+// Invalidates access waiting behind slower writes, never an unrelated reply.
+func (s *state) invalidate(user string) {
+	m := s.members[user]
+	if m.delivery != nil {
+		close(m.delivery)
+		m.delivery = nil
+		s.members[user] = m
+	}
+}
+
+func (s *state) delivery(user string) <-chan struct{} {
+	s.invalidate(user)
+	m := s.members[user]
+	m.delivery = make(chan struct{})
+	s.members[user] = m
+	return m.delivery
+}
+
+func (s *state) remove(p *Peer, exit Departure) Result {
 	if s.members[p.User].peer == p {
+		s.leaveWatch(p.User, exit)
+		s.invalidate(p.User)
 		delete(s.members, p.User)
 		s.revision++
 	}

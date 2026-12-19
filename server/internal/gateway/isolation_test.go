@@ -18,11 +18,12 @@ import (
 // A virtual socket blocks only snapshot writes. The test clock cannot advance
 // while either connection can still make progress.
 type virtualSocket struct {
-	input  chan *pb.Envelope
-	output chan *pb.Envelope
-	block  bool
-	done   chan string
-	sid    string
+	input    chan *pb.Envelope
+	output   chan *pb.Envelope
+	block    bool
+	failPong bool
+	done     chan string
+	sid      string
 }
 
 func (v *virtualSocket) Read(ctx context.Context) (websocket.MessageType, []byte, error) {
@@ -38,6 +39,9 @@ func (v *virtualSocket) Write(ctx context.Context, k websocket.MessageType, data
 	e := &pb.Envelope{}
 	if err := proto.Unmarshal(data, e); err != nil {
 		return err
+	}
+	if v.failPong && e.GetPong() != nil {
+		return context.DeadlineExceeded
 	}
 	if v.block && (e.GetRoomSnapshot() != nil || e.GetLiveSnapshot() != nil) {
 		<-ctx.Done()
@@ -140,10 +144,10 @@ func stopLive(sid string) *pb.Envelope {
 }
 
 func TestLiveIdleAC17AC24(t *testing.T) {
-	for _, mode := range []adapters.Mock{adapters.Normal, adapters.HoldReady} {
+	for _, mode := range []string{adapters.Normal, adapters.HoldReady} {
 		t.Run(string(mode), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				s, err := New("alpha", "bravo", slog.New(slog.DiscardHandler), mode)
+				s, err := New("alpha", "bravo", slog.New(slog.DiscardHandler), adapters.Mock{Mode: mode, Address: "path"})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -237,6 +241,133 @@ func TestLiveSlowViewerAC22(t *testing.T) {
 				if s.connections != 0 {
 					t.Fatal("connection leak")
 				}
+			})
+		})
+	}
+}
+
+func TestWatchQueuedAC02AC19AC23(t *testing.T) {
+	for _, stop := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			s, err := New("alpha", "bravo", slog.New(slog.DiscardHandler), adapters.Mock{Mode: adapters.Normal, Address: "path"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			a := virtualLogin(ctx, s, "alpha", false)
+			a.exchange(join(a.sid, "A"))
+			b := virtualLogin(ctx, s, "bravo", false)
+			defer func() { cancel(); <-a.done; <-b.done; s.lobby.Close() }()
+			b.exchange(join(b.sid, "B"))
+			<-a.output
+			// Fill the socket so all four messages stay behind the first write.
+			for len(b.output) < cap(b.output) {
+				b.output <- &pb.Envelope{}
+			}
+			a.exchange(start(a.sid))
+			synctest.Wait()
+			for len(a.output) > 0 {
+				<-a.output
+			}
+			if stop {
+				a.input <- stopLive(a.sid)
+			} else {
+				b.input <- leave(b.sid)
+			}
+			synctest.Wait()
+			for range cap(b.output) {
+				<-b.output
+			}
+			synctest.Wait()
+			var sawRequest, ended bool
+			for len(b.output) > 0 {
+				msg := <-b.output
+				if msg.GetWatchChanged().GetAccess() != "" {
+					t.Fatal("queued access survived invalidation")
+				}
+				if msg.GetWatchChanged().GetStatus().GetState() == pb.WatchState_WATCH_REQUESTING {
+					sawRequest = true
+				}
+				if msg.GetLeft() != nil || msg.GetLiveSnapshot().GetPhase() == pb.LivePhase_ENDED {
+					ended = true
+				}
+				synctest.Wait()
+			}
+			if !sawRequest || !ended {
+				t.Fatal("missing ordered messages")
+			}
+
+		})
+	}
+}
+
+// A timeout ends the session after 15 seconds. Only then does the 10-second
+// recovery window open. A login by itself must not consume or extend it.
+func TestWatchHeartbeatWindowAC09AC10AC11(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		delay        time.Duration
+		writeFailure bool
+	}{
+		{"timely", 9999 * time.Millisecond, false}, {"deadline", 10 * time.Second, false}, {"write-failed", 9999 * time.Millisecond, true},
+	} {
+		delay := tc.delay
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s, err := New("alpha", "bravo", slog.New(slog.DiscardHandler), adapters.Mock{Mode: adapters.Normal, Address: "path"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				ctx, cancel := context.WithCancel(t.Context())
+				a := virtualLogin(ctx, s, "alpha", false)
+				a.exchange(join(a.sid, "A"))
+				a.exchange(start(a.sid))
+				for range 3 {
+					<-a.output
+				}
+				startTime := time.Now()
+				b := virtualLogin(ctx, s, "bravo", false)
+				b.exchange(join(b.sid, "B"))
+				<-a.output
+				<-b.output
+				if (<-b.output).GetWatchChanged().GetStatus().GetState() != pb.WatchState_WATCH_GRANTED {
+					t.Fatal("not granted")
+				}
+				if tc.writeFailure {
+					b.failPong = true
+					b.input <- ping(b.sid)
+					if reason := <-b.done; reason != "WRITE_FAILED" {
+						t.Fatal("missed write failure")
+					}
+				} else {
+					time.Sleep(13 * time.Second)
+					a.exchange(ping(a.sid))
+					if reason := <-b.done; reason != "HEARTBEAT_TIMEOUT" || time.Since(startTime) != 15*time.Second {
+						t.Fatal("incorrect loss time")
+					}
+				}
+				if len((<-a.output).GetRoomSnapshot().GetRoster().GetMembers()) != 1 {
+					t.Fatal("membership survived disconnect")
+				}
+				next := virtualLogin(ctx, s, "bravo", false)
+				if next.sid == b.sid || next.exchange(watchRequest(next.sid, "W1")).GetError().GetCode() != "NOT_IN_ROOM" {
+					t.Fatal("recovered on login")
+				}
+				time.Sleep(delay)
+				next.exchange(join(next.sid, "B"))
+				<-next.output
+				change := (<-next.output).GetWatchChanged()
+				id, generation := "W1", uint64(2)
+				if delay >= 10*time.Second {
+					id, generation = "W2", 1
+				}
+				if change.GetAccess() == "" || change.Status.WatchId != id || change.Status.Generation != generation {
+					t.Fatal("incorrect renewal boundary")
+				}
+				cancel()
+				<-a.done
+				<-next.done
+				s.lobby.Close()
 			})
 		})
 	}

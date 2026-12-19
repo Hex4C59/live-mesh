@@ -88,7 +88,7 @@ func startServer(t *testing.T, ctx context.Context, options ...string) (string, 
 			t.Errorf("server shutdown: %v", err)
 		}
 		result := log.String()
-		if strings.Contains(result, testToken) || strings.Contains(result, secondToken) || strings.Contains(result, "mock-access-") {
+		if strings.Contains(result, testToken) || strings.Contains(result, secondToken) || containsAccess(result) {
 			t.Fatal("credential in logs")
 		}
 		if !strings.Contains(result, "\"result\":\"STOPPED\",\"connections\":0,\"sessions\":0,\"members\":0") {
