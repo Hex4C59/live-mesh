@@ -6,7 +6,7 @@
 
 | 名称 | 类型 | 作用说明 |
 | :--- | :--- | :--- |
-| [`cache_session_test.go`](cache_session_test.go) | 文件 | 两个 Windows 进程核验冷查、控制命令、重启、弹幕隔离和故障停机 |
+| [`cache_session_test.go`](cache_session_test.go) | 文件 | 两个 Windows 进程核验冷查、控制命令、重启、弹幕与点赞隔离和故障停机 |
 | [`cache_command_test.go`](cache_command_test.go) | 文件 | 在独立维护进程核对提交后失效、无变化和失败告警 |
 | [`query_session_test.go`](query_session_test.go) | 文件 | Windows 查询、进退房与启动快照隔离的进程测试 |
 | `profile.go` | 文件 | 本机离线管理命令、提交后缓存失效与脱敏结果输出 |
@@ -22,6 +22,7 @@
 | `room_test.go` | 文件 | sessiontest 驱动两个独立 Windows 客户端，核对成员变更、异常退出、重登及受控对端下的回复关联与超时 |
 | [`live_test.go`](live_test.go) | 文件 | sessiontest 验证双客户端开关播、跨场次隔离、断线重入、脱敏及受控对端下的错误与超时 |
 | [`chat_session_test.go`](chat_session_test.go) | 文件 | 真实 Windows 三端弹幕、离房、麦位和换场演示 |
+| [`likes_session_test.go`](likes_session_test.go) | 文件 | 真实 Windows 三端点赞、麦位切换、重进初值和按场核对贡献 |
 
 ## 模块约束
 

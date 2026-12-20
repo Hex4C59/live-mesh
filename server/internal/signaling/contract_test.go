@@ -20,6 +20,15 @@ func TestSignalingContract(t *testing.T) {
 		t.Errorf("unexpected go_package %q", got)
 	}
 
+	kinds := file.Enums().ByName("InteractionKind")
+	if kinds == nil || kinds.Values().Len() != 3 {
+		t.Fatal("missing interaction kinds")
+	}
+	for n, name := range []protoreflect.Name{"INTERACTION_UNSPECIFIED", "INTERACTION_CHAT", "INTERACTION_LIKE"} {
+		if v := kinds.Values().ByNumber(protoreflect.EnumNumber(n)); v == nil || v.Name() != name {
+			t.Fatal("unexpected interaction kind", n)
+		}
+	}
 	type field struct {
 		name    protoreflect.Name
 		number  protoreflect.FieldNumber
@@ -64,10 +73,13 @@ func TestSignalingContract(t *testing.T) {
 			{"send_chat", 70, protoreflect.MessageKind, "livemesh.client.v1.SendChat"},
 			{"interaction_ack", 71, protoreflect.MessageKind, "livemesh.client.v1.InteractionAck"},
 			{"interaction_batch", 72, protoreflect.MessageKind, "livemesh.client.v1.InteractionBatch"},
+			{"like", 73, protoreflect.MessageKind, "livemesh.client.v1.Like"},
 		},
+		"Like":             {{"live_id", 1, protoreflect.StringKind, ""}, {"joined_revision", 2, protoreflect.Uint64Kind, ""}, {"event_id", 3, protoreflect.BytesKind, ""}},
+		"LikeDelta":        {{"delta", 1, protoreflect.Uint32Kind, ""}, {"total", 2, protoreflect.Uint64Kind, ""}},
 		"SendChat":         {{"live_id", 1, protoreflect.StringKind, ""}, {"joined_revision", 2, protoreflect.Uint64Kind, ""}, {"event_id", 3, protoreflect.BytesKind, ""}, {"text", 4, protoreflect.StringKind, ""}},
-		"InteractionAck":   {{"live_id", 1, protoreflect.StringKind, ""}, {"joined_revision", 2, protoreflect.Uint64Kind, ""}, {"event_id", 3, protoreflect.BytesKind, ""}, {"duplicate", 4, protoreflect.BoolKind, ""}},
-		"InteractionBatch": {{"live_id", 1, protoreflect.StringKind, ""}, {"joined_revision", 2, protoreflect.Uint64Kind, ""}, {"batch_id", 3, protoreflect.Uint64Kind, ""}, {"chats", 4, protoreflect.MessageKind, "livemesh.client.v1.ChatMessage"}},
+		"InteractionAck":   {{"live_id", 1, protoreflect.StringKind, ""}, {"joined_revision", 2, protoreflect.Uint64Kind, ""}, {"event_id", 3, protoreflect.BytesKind, ""}, {"duplicate", 4, protoreflect.BoolKind, ""}, {"kind", 5, protoreflect.EnumKind, "livemesh.client.v1.InteractionKind"}},
+		"InteractionBatch": {{"live_id", 1, protoreflect.StringKind, ""}, {"joined_revision", 2, protoreflect.Uint64Kind, ""}, {"batch_id", 3, protoreflect.Uint64Kind, ""}, {"chats", 4, protoreflect.MessageKind, "livemesh.client.v1.ChatMessage"}, {"likes", 5, protoreflect.MessageKind, "livemesh.client.v1.LikeDelta"}},
 		"ChatMessage":      {{"user_id", 1, protoreflect.StringKind, ""}, {"text", 2, protoreflect.StringKind, ""}},
 		"ApplyMic":         {{"live_id", 1, protoreflect.StringKind, ""}},
 		"DecideMic":        {{"live_id", 1, protoreflect.StringKind, ""}, {"application_id", 2, protoreflect.StringKind, ""}, {"decision", 3, protoreflect.EnumKind, "livemesh.client.v1.MicDecision"}},
@@ -90,7 +102,7 @@ func TestSignalingContract(t *testing.T) {
 		"Ping":         {}, "Pong": {},
 		"Error":           {{"code", 1, protoreflect.StringKind, ""}},
 		"JoinRoom":        {{"nickname", 1, protoreflect.StringKind, ""}},
-		"Joined":          {{"room_title", 1, protoreflect.StringKind, ""}, {"self_user_id", 2, protoreflect.StringKind, ""}, {"roster", 3, protoreflect.MessageKind, "livemesh.client.v1.Roster"}, {"live", 4, protoreflect.MessageKind, "livemesh.client.v1.LiveSnapshot"}, {"mic", 5, protoreflect.MessageKind, "livemesh.client.v1.MicChanged"}},
+		"Joined":          {{"room_title", 1, protoreflect.StringKind, ""}, {"self_user_id", 2, protoreflect.StringKind, ""}, {"roster", 3, protoreflect.MessageKind, "livemesh.client.v1.Roster"}, {"live", 4, protoreflect.MessageKind, "livemesh.client.v1.LiveSnapshot"}, {"mic", 5, protoreflect.MessageKind, "livemesh.client.v1.MicChanged"}, {"like_total", 6, protoreflect.Uint64Kind, ""}},
 		"LeaveRoom":       {},
 		"StartLive":       {},
 		"StopLive":        {{"live_id", 1, protoreflect.StringKind, ""}},
@@ -124,7 +136,11 @@ func TestSignalingContract(t *testing.T) {
 				if (want.kind == protoreflect.MessageKind && got.Message().FullName() != want.payload) || (want.kind == protoreflect.EnumKind && got.Enum().FullName() != want.payload) {
 					t.Errorf("unexpected nested type: %v", got)
 				}
-				if group != nil {
+				if message == "Joined" && want.name == "like_total" {
+					if !got.HasOptionalKeyword() || group == nil || !group.IsSynthetic() {
+						t.Error("zero and absent like_total must differ")
+					}
+				} else if group != nil {
 					t.Errorf("%s.%s unexpectedly in oneof %s", message, want.name, group.Name())
 				}
 			} else if group == nil || group.Name() != "payload" || got.Message().FullName() != want.payload {

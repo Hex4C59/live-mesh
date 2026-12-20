@@ -27,14 +27,14 @@ func send(h *Hub, user string, n byte, s string) string {
 	id := make([]byte, 16)
 	id[0] = n
 	m := h.members[user]
-	return h.Send(user, m.Endpoint, h.room, &pb.SendChat{JoinedRevision: m.Joined, LiveId: h.live, EventId: id, Text: s})
+	return h.SendChat(user, m.Endpoint, h.room, &pb.SendChat{JoinedRevision: m.Joined, LiveId: h.live, EventId: id, Text: s})
 }
 
 func fixture() *Hub {
 	h := New(1001)
 	h.Update("L1", map[string]Member{
-		"B": {Endpoint: &Endpoint{}, Joined: 2, Allowed: true},
-		"C": {Endpoint: &Endpoint{}, Joined: 3, Allowed: true},
+		"B": {Endpoint: &Endpoint{}, Joined: 2, Watching: true},
+		"C": {Endpoint: &Endpoint{}, Joined: 3, Watching: true},
 	})
 	return h
 }

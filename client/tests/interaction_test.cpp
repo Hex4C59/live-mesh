@@ -22,7 +22,7 @@ Command chat(std::string text) {
     c.text = std::move(text);
     return c;
 }
-struct ChatTest : testing::Test {
+struct InteractionTest : testing::Test {
     int seq = 0;
     bool fail = false;
     Session s{base, [this] {
@@ -38,7 +38,7 @@ struct ChatTest : testing::Test {
         hello.mutable_connected()->set_heartbeat_interval_ms(5000);
         receive(hello);
     }
-    void enter(int n = 1, int revision = 2, bool live = true) {
+    void enter(int n = 1, int revision = 2, bool live = true, std::uint64_t total = 0) {
         s.Issue({Action::Join, 1001}, base);
         auto e = frame("room-" + std::to_string(n));
         auto* j = e.mutable_joined();
@@ -49,6 +49,7 @@ struct ChatTest : testing::Test {
         a->set_user_id("A");
         a->set_role(pb::HOST);
         if (live) {
+            j->set_like_total(total);
             auto* l = j->mutable_live();
             l->set_live_id("L1");
             l->set_revision(2);
@@ -58,7 +59,9 @@ struct ChatTest : testing::Test {
             seat->set_seat(1);
             seat->set_revision(1);
         }
-        ASSERT_EQ(receive(e).kind, Kind::Joined);
+        auto result = receive(e);
+        ASSERT_EQ(result.kind, Kind::Joined);
+        EXPECT_EQ(result.view.like_total, total);
     }
     pb::Envelope send(Time now = base) {
         pb::Envelope req;
@@ -69,9 +72,37 @@ struct ChatTest : testing::Test {
         EXPECT_EQ(req.send_chat().event_id().size(), 16u);
         auto e = frame(req.request_id());
         auto* ack = e.mutable_interaction_ack();
+        ack->set_kind(pb::INTERACTION_CHAT);
         ack->set_live_id("L1");
         ack->set_joined_revision(2);
         ack->set_event_id(req.send_chat().event_id());
+        return e;
+    }
+    pb::Envelope like(Time now = base) {
+        pb::Envelope req;
+        EXPECT_TRUE(req.ParseFromString(s.Issue({Action::Like}, now)));
+        EXPECT_EQ(req.version(), 1u);
+        EXPECT_EQ(req.room_id(), 1001u);
+        EXPECT_EQ(req.session_id(), "user");
+        EXPECT_EQ(req.like().joined_revision(), 2u);
+        EXPECT_EQ(req.like().live_id(), "L1");
+        EXPECT_EQ(req.like().event_id().size(), 16u);
+        auto e = frame(req.request_id());
+        auto* ack = e.mutable_interaction_ack();
+        ack->set_kind(pb::INTERACTION_LIKE);
+        ack->set_live_id("L1");
+        ack->set_joined_revision(2);
+        ack->set_event_id(req.like().event_id());
+        return e;
+    }
+    pb::Envelope likes(int n, int delta, int total, int revision = 2) {
+        auto e = frame("likes-" + std::to_string(n));
+        auto* b = e.mutable_interaction_batch();
+        b->set_live_id("L1");
+        b->set_batch_id(n);
+        b->set_joined_revision(revision);
+        b->mutable_likes()->set_delta(delta);
+        b->mutable_likes()->set_total(total);
         return e;
     }
     pb::Envelope batch(int n, int revision = 2) {
@@ -89,34 +120,40 @@ struct ChatTest : testing::Test {
     }
 };
 
-TEST_F(ChatTest, LocalInputAC03AC06) {
+TEST_F(InteractionTest, LocalInputAC03AC06) {
     EXPECT_TRUE(s.Issue(chat("a"), base).empty());
-    EXPECT_EQ(s.ChatError(), "NOT_IN_ROOM");
+    EXPECT_EQ(s.InteractionError(), "NOT_IN_ROOM");
     enter(1, 2, false);
     EXPECT_TRUE(s.Issue(chat("a"), base).empty());
-    EXPECT_EQ(s.ChatError(), "LIVE_NOT_ACTIVE");
+    EXPECT_EQ(s.InteractionError(), "LIVE_NOT_ACTIVE");
     for (auto text : {"a\x80", "\xc0\x80", "\xed\xa0\x80", "\xf4\x90\x80\x80", "x\xf0\x80\x80\x80",
                       "\xe0\x80\x80", "a\tb"}) {
         EXPECT_FALSE(livemesh::signaling::ValidChatText(text));
     }
 }
 
-TEST_F(ChatTest, FailedIdDoesNotSend) {
+TEST_F(InteractionTest, FailedIdDoesNotSend) {
     enter();
     fail = true;
     EXPECT_TRUE(s.Issue(chat("a"), base).empty());
-    EXPECT_EQ(s.ChatError(), "CHAT_ID_FAILED");
+    EXPECT_EQ(s.InteractionError(), "CHAT_ID_FAILED");
     fail = false;
     EXPECT_EQ(send().request_id(), "chat-1");
 }
 
-TEST_F(ChatTest, IndependentAC01AC15AC18) {
+TEST_F(InteractionTest, IndependentAC01AC15AC18) {
     enter();
     const auto now = base + 5s;
     ASSERT_FALSE(s.Poll(now).empty());
+    auto early = like(now);
     auto first = send(now);
     ASSERT_FALSE(s.Issue({Action::GetRoom, 1001}, now).empty());
     ASSERT_FALSE(s.Issue({Action::Stop, 0, {}, "L1"}, now).empty());
+    auto late = like(now);
+    EXPECT_NE(early.interaction_ack().event_id(), late.interaction_ack().event_id());
+    EXPECT_NE(early.request_id(), late.request_id());
+    EXPECT_EQ(receive(late, now).kind, Kind::LikeAccepted);
+    EXPECT_EQ(receive(likes(1, 2, 2), now).likes.delta, 2u);
     auto second = send(now);
     EXPECT_NE(first.interaction_ack().event_id(), second.interaction_ack().event_id());
     second.mutable_interaction_ack()->set_duplicate(true);
@@ -138,23 +175,26 @@ TEST_F(ChatTest, IndependentAC01AC15AC18) {
     EXPECT_EQ(receive(query, now).kind, Kind::Profile);
     EXPECT_EQ(receive(first, now).kind, Kind::ChatAccepted);
     EXPECT_EQ(receive(first, now).kind, Kind::Ignored);
+    early.mutable_interaction_ack()->set_duplicate(true);
+    EXPECT_EQ(receive(early, now).kind, Kind::LikeDuplicate);
+    EXPECT_EQ(receive(early, now).kind, Kind::Ignored);
     EXPECT_FALSE(s.QueryPending());
     EXPECT_TRUE(s.Busy());
 }
 
-TEST_F(ChatTest, TimeoutsAC19AC24) {
+TEST_F(InteractionTest, TimeoutsAC19AC24) {
     enter();
     auto old = send();
     for (int i = 0; i < 3; i++) send();
     EXPECT_TRUE(s.Issue(chat("excess"), base).empty());
-    EXPECT_EQ(s.ChatError(), "CHAT_PENDING_LIMIT");
-    EXPECT_FALSE(s.ExpireChat(base + 4999ms));
+    EXPECT_EQ(s.InteractionError(), "CHAT_PENDING_LIMIT");
+    EXPECT_FALSE(s.ExpireInteraction(base + 4999ms));
     for (int i = 0; i < 4; i++) {
-        const auto event = s.ExpireChat(base + 5s);
+        const auto event = s.ExpireInteraction(base + 5s);
         ASSERT_TRUE(event);
         EXPECT_EQ(event->error, "CHAT_RESULT_UNKNOWN");
     }
-    EXPECT_FALSE(s.ExpireChat(base + 5s));
+    EXPECT_FALSE(s.ExpireInteraction(base + 5s));
     auto next = send(base + 5s);
     EXPECT_EQ(receive(old, base + 5s).kind, Kind::Ignored);
     EXPECT_EQ(receive(next, base + 6s).kind, Kind::ChatAccepted);
@@ -162,7 +202,7 @@ TEST_F(ChatTest, TimeoutsAC19AC24) {
     EXPECT_THROW(s.Poll(base + 15s), std::runtime_error);
 }
 
-TEST_F(ChatTest, ScopeAC11AC12AC13) {
+TEST_F(InteractionTest, ScopeAC11AC12AC13) {
     enter();
     for (auto id : {1, 3}) EXPECT_EQ(receive(batch(id)).kind, Kind::ChatBatch);
     enter(2, 3);
@@ -194,7 +234,7 @@ TEST_F(ChatTest, ScopeAC11AC12AC13) {
     EXPECT_EQ(receive(fresh).kind, Kind::ChatBatch);
 }
 
-TEST_F(ChatTest, CorrelationAC20) {
+TEST_F(InteractionTest, CorrelationAC20) {
     enter();
     auto ack = send();
     auto reject = [&](const pb::Envelope& e, const char* expected) {
@@ -230,5 +270,129 @@ TEST_F(ChatTest, CorrelationAC20) {
     reject(bad, "INVALID_ENVELOPE");
     bad.mutable_error()->set_code("CHAT_BUSY");
     EXPECT_EQ(receive(bad).error, "CHAT_BUSY");
+}
+
+TEST_F(InteractionTest, LikeLocalAC05) {
+    EXPECT_TRUE(s.Issue({Action::Like}, base).empty());
+    EXPECT_EQ(s.InteractionError(), "NOT_IN_ROOM");
+    enter(1, 2, false);
+    EXPECT_TRUE(s.Issue({Action::Like}, base).empty());
+    EXPECT_EQ(s.InteractionError(), "LIVE_NOT_ACTIVE");
+    enter(2);
+    fail = true;
+    EXPECT_TRUE(s.Issue({Action::Like}, base).empty());
+    EXPECT_EQ(s.InteractionError(), "LIKE_ID_FAILED");
+    fail = false;
+    EXPECT_EQ(like().request_id(), "like-1");
+}
+
+TEST_F(InteractionTest, LikeConfirmAC07AC18) {
+    enter();
+    auto ok = like();
+    auto chat_ack = send();
+    auto mismatch = [&](pb::Envelope bad, const char* reason = "CORRELATION_MISMATCH") {
+        try {
+            receive(bad);
+            FAIL() << "expected " << reason;
+        } catch (const std::runtime_error& ex) {
+            EXPECT_STREQ(ex.what(), reason);
+        }
+    };
+    for (int i = 0; i < 7; ++i) {
+        auto bad = ok;
+        auto* ack = bad.mutable_interaction_ack();
+        switch (i) {
+            case 0: bad.set_request_id("like-2"); break;
+            case 1: bad.set_session_id("wrong"); break;
+            case 2: bad.set_room_id(1002); break;
+            case 3: ack->set_event_id(std::string(16, 'x')); break;
+            case 4: ack->set_joined_revision(3); break;
+            case 5: ack->set_live_id("L2"); break;
+            case 6: ack->set_kind(pb::INTERACTION_CHAT); break;
+        }
+        mismatch(bad);
+    }
+    auto bad = chat_ack;
+    bad.mutable_interaction_ack()->set_kind(pb::INTERACTION_LIKE);
+    mismatch(bad);
+    bad = ok;
+    bad.clear_room_id();
+    bad.clear_session_id();
+    bad.mutable_error()->set_code("CHAT_BUSY");
+    mismatch(bad, "INVALID_ENVELOPE");
+    EXPECT_EQ(receive(chat_ack).kind, Kind::ChatAccepted);
+    bad.mutable_error()->set_code("LIKE_BUSY");
+    EXPECT_EQ(receive(bad).error, "LIKE_BUSY");
+    EXPECT_EQ(receive(ok).kind, Kind::Ignored);
+}
+
+TEST_F(InteractionTest, LikeLimitsAC18AC19AC22) {
+    enter();
+    auto old = like();
+    for (int i = 1; i < 10; ++i) like();
+    EXPECT_TRUE(s.Issue({Action::Like}, base).empty());
+    EXPECT_EQ(s.InteractionError(), "LIKE_PENDING_LIMIT");
+    for (int i = 0; i < 4; ++i) send();
+    EXPECT_TRUE(s.Issue(chat("full"), base).empty());
+    EXPECT_EQ(s.InteractionError(), "CHAT_PENDING_LIMIT");
+    EXPECT_EQ(receive(likes(1, 1, 1)).kind, Kind::Likes);
+    EXPECT_FALSE(s.ExpireInteraction(base + 4999ms));
+    int expired = 0, chat_expired = 0;
+    while (auto e = s.ExpireInteraction(base + 5s)) {
+        if (e->error == "LIKE_RESULT_UNKNOWN") ++expired;
+        if (e->error == "CHAT_RESULT_UNKNOWN") ++chat_expired;
+    }
+    EXPECT_EQ(expired, 10);
+    EXPECT_EQ(chat_expired, 4);
+    auto next = like(base + 5s);
+    EXPECT_EQ(next.request_id(), "like-11");
+    EXPECT_EQ(receive(old, base + 5s).kind, Kind::Ignored);
+    EXPECT_EQ(receive(next, base + 6s).kind, Kind::LikeAccepted);
+    auto late = like(base + 7s);
+    EXPECT_EQ(receive(late, base + 12s).error, "LIKE_RESULT_UNKNOWN");
+    EXPECT_FALSE(s.ExpireInteraction(base + 12s));
+    EXPECT_EQ(receive(likes(2, 1, 2), base + 14s).kind, Kind::Likes);
+    EXPECT_THROW(s.Poll(base + 15s), std::runtime_error);
+}
+
+TEST_F(InteractionTest, LikeTotalsAC14AC15AC16AC17) {
+    enter();
+    auto pending = like();
+    enter(2, 3, true, 2);
+    auto first = receive(likes(1, 3, 3));
+    EXPECT_EQ(first.kind, Kind::Likes);
+    EXPECT_EQ(first.likes.delta, 1u);
+    EXPECT_EQ(first.likes.total, 3u);
+    auto next = receive(likes(3, 1, 6));
+    EXPECT_EQ(next.likes.delta, 1u);
+    EXPECT_EQ(next.likes.total, 6u);
+    EXPECT_EQ(receive(likes(3, 1, 6)).kind, Kind::Ignored);
+    EXPECT_EQ(receive(likes(2, 2, 5)).kind, Kind::Ignored);
+    EXPECT_EQ(receive(batch(3)).kind, Kind::ChatBatch);
+    enter(3, 3, true, 9);
+    EXPECT_EQ(receive(likes(4, 3, 9)).kind, Kind::Ignored);
+    s.Issue({Action::Leave, 1001}, base);
+    auto left = frame("room-4");
+    left.mutable_left()->set_revision(4);
+    receive(left);
+    enter(5, 5, true, 10);
+    EXPECT_EQ(receive(pending).kind, Kind::Ignored);
+    EXPECT_EQ(receive(likes(6, 1, 11)).kind, Kind::Ignored);
+    EXPECT_EQ(receive(likes(6, 1, 11, 5)).kind, Kind::Likes);
+    auto l = frame("live-event-3");
+    auto* snap = l.mutable_live_snapshot();
+    snap->set_live_id("L1");
+    snap->set_revision(3);
+    snap->set_phase(pb::ENDED);
+    receive(l);
+    EXPECT_EQ(receive(likes(7, 1, 12, 5)).kind, Kind::Ignored);
+    snap->set_live_id("L2");
+    snap->set_revision(5);
+    snap->set_phase(pb::LIVE);
+    EXPECT_EQ(receive(l).view.like_total, 0u);
+    EXPECT_EQ(receive(likes(8, 1, 13, 5)).kind, Kind::Ignored);
+    auto fresh = likes(1, 1, 1, 5);
+    fresh.mutable_interaction_batch()->set_live_id("L2");
+    EXPECT_EQ(receive(fresh).likes.total, 1u);
 }
 }  // namespace

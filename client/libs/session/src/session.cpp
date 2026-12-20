@@ -116,7 +116,7 @@ void Session::CheckDeadline(Time now) const {
 std::string Session::Issue(const Command& cmd, Time now) {
     CheckDeadline(now);
     if (!Connected() || cmd.action == Action::Quit) return {};
-    if (cmd.action == Action::Chat) return SendChat(cmd.text, now);
+    if (cmd.action == Action::Chat || cmd.action == Action::Like) return SendInteraction(cmd, now);
     if (Busy()) return {};
     if (cmd.action == Action::GetRoom) {
         if (query_ || !cmd.room) return {};
@@ -174,6 +174,7 @@ std::string Session::Issue(const Command& cmd, Time now) {
             msg.mutable_get_operation()->set_operation_id(cmd.target);
             break;
         case Action::Chat:
+        case Action::Like:
         case Action::GetRoom:
         case Action::Quit:
             return {};
@@ -277,8 +278,9 @@ Event Session::Receive(const std::string& bytes, Time now) {
     const auto& msg = std::get<Envelope>(result);
     const auto& request = msg.request_id();
     if (msg.has_interaction_batch()) return DisplayBatch(msg);
-    if (msg.has_interaction_ack() || (msg.has_error() && request.starts_with("chat-")))
-        return ChatReply(msg, now);
+    if (msg.has_interaction_ack() ||
+        (msg.has_error() && (request.starts_with("chat-") || request.starts_with("like-"))))
+        return InteractionReply(msg, now);
     if (msg.has_room_profile() || (msg.has_error() && request.starts_with("profile-"))) {
         if (!query_ || query_->request != request) {
             // Only a previously issued, already retired request can arrive late.
@@ -397,7 +399,7 @@ Event Session::Receive(const std::string& bytes, Time now) {
             if (msg.live_snapshot().revision() <= view_.live.revision) return {Kind::Ignored};
             if (view_.live.id != msg.live_snapshot().live_id() ||
                 msg.live_snapshot().phase() != client::v1::LIVE) {
-                ClearChat();
+                ClearInteractions();
                 watch_.reset();
                 mics_.clear();
                 view_.seat = {};
@@ -411,6 +413,7 @@ Event Session::Receive(const std::string& bytes, Time now) {
             View change{};
             change.room = view_.room;
             change.live = view_.live;
+            change.like_total = view_.like_total;
             return {Kind::Live, {}, std::move(change)};
         }
         const auto& roster = msg.room_snapshot().roster();
@@ -418,6 +421,7 @@ Event Session::Receive(const std::string& bytes, Time now) {
         auto next = MakeView(roster, view_.room, view_.title, view_.self);
         next.live = view_.live;
         next.seat = view_.seat;
+        next.like_total = view_.like_total;
         view_ = std::move(next);
         // A push does not complete any outstanding operation.
         return {Kind::Snapshot, "room-event-" + std::to_string(view_.revision), view_};
@@ -432,7 +436,7 @@ Event Session::Receive(const std::string& bytes, Time now) {
             const auto room = operation_->room;
             operation_.reset();
             watch_.reset();
-            ClearChat();
+            ClearInteractions();
             joined_ = 0;
             mics_.clear();
             view_ = {};
@@ -447,11 +451,12 @@ Event Session::Receive(const std::string& bytes, Time now) {
         auto live = view_.live;
         auto seat = view_.seat;
         const auto old_live = live.id;
+        const auto previous_total = view_.like_total;
         if (j.has_live() && j.live().revision() > live.revision) live = FromSnapshot(j.live());
         if (!view_.room || j.roster().revision() > view_.revision)
             view_ = MakeView(j.roster(), msg.room_id(), j.room_title(), j.self_user_id());
         if (live.id != old_live || live.phase != "LIVE") {
-            ClearChat();
+            ClearInteractions();
             watch_.reset();
             mics_.clear();
             seat = {};
@@ -462,6 +467,11 @@ Event Session::Receive(const std::string& bytes, Time now) {
         if (!seat.user.empty() && !HasViewer(view_, seat.user))
             throw std::runtime_error("CORRELATION_MISMATCH");
         view_.seat = std::move(seat);
+        if (live.phase == "LIVE") {
+            view_.like_total = live.id == old_live ? previous_total : 0;
+            if (j.has_like_total() && j.live().live_id() == live.id)
+                view_.like_total = std::max(view_.like_total, j.like_total());
+        }
         view_.live = std::move(live);
         operation_.reset();
         return {Kind::Joined, request, view_};
@@ -518,7 +528,8 @@ bool Session::ExpireQuery(Time now) {
 
 Time Session::Next() const {
     auto next = std::min(next_ping_, expires_);
-    if (!chats_.empty()) next = std::min(next, chats_.front().expires);
+    for (const auto* stream : {&chats_, &likes_})
+        if (!stream->pending.empty()) next = std::min(next, stream->pending.front().expires);
     if (query_) next = std::min(next, query_->expires);
     return operation_ ? std::min(next, operation_->expires) : next;
 }

@@ -2,6 +2,8 @@
 
 **分布式实时互动直播应用**　目标是用 Go 处理直播间、场次、权限、长连接和高并发互动，用 C/C++ 开发 Windows 主播端与观众端。客户端直接连接外部媒体服务，音视频数据不经过业务后台。
 
+> **M2.3b [直播点赞](#直播点赞)已于 2026-12-20 验收。** 获准观众可输入 `like`。三个窗口显示本批增量和本场总数，后台按人核对贡献。详见[正式规格](openspec/specs/live-likes/spec.md)和[验证与验收记录](openspec/changes/archive/2026-12-20-add-live-likes/tasks.md#验证记录)。
+
 > **M2.3a [实时弹幕](#实时弹幕)已于 2026-12-20 验收。** 三个窗口可在同一场直播中收发中文弹幕。详见[正式规格](openspec/specs/live-chat/spec.md)和[验证与验收记录](openspec/changes/archive/2026-12-20-add-live-chat/tasks.md#验证记录)。
 
 > **M2.2 [房间查询与多级缓存](openspec/specs/room-profile-query/spec.md)已验收。** 登录后输入 `get-room 1001` 即可[查询房间资料](#查询房间资料)。[验证记录](openspec/changes/archive/2026-12-20-add-room-profile-query-cache/tasks.md#验证记录)包含两端演示、查库次数与故障实测。
@@ -44,7 +46,7 @@ live-mesh/
 | 谁能开播，场次如何变化 | [server/internal/room/actor.go](server/internal/room/actor.go) 检查身份与权限，[live.go](server/internal/room/live.go) 管理开关播 |
 | 谁能观看，断线后如何换发 | [watch.go](server/internal/room/watch.go) 管理当前观看资格与历史，[mock.go](server/internal/adapters/mock.go) 模拟接入与撤权 |
 | 上麦如何避免超占 | [mic.go](server/internal/room/mic.go) 管理申请、预占、确认和释放，[mic_test.go](server/internal/room/mic_test.go) 核对并发与超时 |
-| 弹幕如何从发送到显示 | [chat.go](server/internal/interaction/chat.go) 核对资格、限流和去重，[batch.go](server/internal/interaction/batch.go) 分批推送，[chat.cpp](client/libs/session/src/chat.cpp) 区分回执和正文 |
+| 弹幕与点赞如何从发送到显示 | [hub.go](server/internal/interaction/hub.go) 核对资格、限流和计数，[batch.go](server/internal/interaction/batch.go) 分批推送，[interaction.cpp](client/libs/session/src/interaction.cpp) 区分回执、正文与点赞总数 |
 | 连接和心跳怎么处理 | [server/internal/gateway/session.go](server/internal/gateway/session.go) 管理会话并分发请求 |
 | Go 与 C++ 约定了哪些消息 | [shared/protobuf/client/v1/signaling.proto](shared/protobuf/client/v1/signaling.proto) 是双方共用的消息定义 |
 | 消息在 Go 里对应什么类型 | [generated/go/client/v1/signaling.pb.go](generated/go/client/v1/signaling.pb.go) 由工具生成，修改字段时从上面的协议定义入手 |
@@ -88,11 +90,11 @@ Redis 失效时仍可按预算查库。两个存储都不可读时只使用未�
 
 在仓库根目录运行 `go test -tags cachetest -count=1 -v ./server/...`。`TestProcessReadsAC10AC11AC23` 让两个独立读取进程各查 1001 八次，等两者都未命中后再放行。预期两边各产生一次 SQL，数据库侧计数为 2。第三个进程命中共享记录，新增 SQL 为 0。另查 1002 的计数单列。服务日志可按 `pid`、`room_id`、`flight` 核对读取来源、耗时、合并等待、SQL 尝试和并发。启动和维护访问不计入查询。
 
-准备好下文的两个可执行文件后，可单独验证维护命令和双窗口演示。以下命令也覆盖旧缓存跨重启保留、查询中关播、双故障及停机。
+准备好下文的两个可执行文件后，可单独验证维护命令和双窗口演示。以下命令也覆盖旧缓存跨重启保留、查询中关播、双故障下点赞与弹幕及停机。
 
 ```powershell
 go test -tags 'dbtest,cachetest' -count=1 -v -run TestCommandCache ./server
-go test -tags 'sessiontest,cachetest' -count=1 -v -run 'TestConcurrentWindows|TestFailureAndShutdown|TestStartupNever|TestChatStorage' ./server
+go test -tags 'sessiontest,cachetest' -count=1 -v -run 'TestConcurrentWindows|TestFailureAndShutdown|TestStartupNever|TestInteractionStorage' ./server
 ```
 
 ### 初始化房间资料
@@ -385,13 +387,28 @@ $env:LIVEMESH_TOKEN_C = Read-Host '临时测试值 C' -MaskInput
 
 **回执与显示**　`CHAT_ACCEPTED` 仅表明后台已受理。正文来自批次推送，两者到达顺序不限。最多同时等 4 条回执，第 5 条提示 `CHAT_PENDING_LIMIT`。满 5 秒未收到回执提示 `CHAT_RESULT_UNKNOWN`，不自动重发，迟到回执不再提示。互动入口满时返回 `CHAT_BUSY`，这次发言不会稍后生效。
 
-**核对诊断**　自首条受理起满 50 毫秒、满 4 条或正文共 768 字节即发一批。下一条会超出字节上限时先发送已有内容。后台按连接、场次和批次记录 `chat_batch`，不记录正文。每条连接优先写控制消息，独立保留 16 条控制消息、1 条弹幕回执和 2 个待发批次。慢端批次已满时仅丢该端新批，按连接统计 `chat_dropped`。资格失效的批次计入 `chat_expired`，写前取消可见 `chat_skip`。缺批不阻塞后续显示，也不补发历史。弹幕不能替代心跳。
+**核对诊断**　自首条受理起满 50 毫秒、满 4 条或正文共 768 字节即发一批。下一条会超出字节上限时先发送已有内容。后台按连接、场次和批次记录 `chat_batch`，不记录正文。每条连接优先写控制消息，独立保留 16 条控制消息、1 条共享互动回执和两类互动各 2 个待发批次。慢端批次已满时仅丢该端新批，按连接统计 `chat_dropped`。资格失效的批次计入 `chat_expired`，写前取消可见 `chat_skip`。缺批不阻塞后续显示，也不补发历史。弹幕不能替代心跳。
+
+### 直播点赞
+
+使用同一版本构建的后台与 Windows 客户端。直播中的进房结果必须携带点赞初值，互动回执必须标明种类。升级后重启并重新进房，旧版两端不能混用。
+
+1. 按[模拟嘉宾麦位](#模拟嘉宾麦位)配置 A、B、C。三人进入 1001，A 输入 `start`。假设是新进程的 L1，各窗口应在开播信息行看到 `LIKES live=L1 total=0`。B、C 等待各自的 `WATCH ... GRANTED`。不需要申请麦位。
+2. B 连续输入三次 `like`，C 输入两次。每次单独回车，不带数量。发送者分别收到 3 条、2 条 `LIKE_ACCEPTED`。主播 A 尝试自赞会收到 `VIEWER_REQUIRED`，未获本场观看授权的观众收到 `WATCH_REQUIRED`。
+3. 逐个核对 A、B、C 的输出。五笔在同一批时，每个窗口各显示一行 `LIKES live=L1 batch=1 delta=5 total=5`。手动输入可能分多批，每个窗口的 `delta` 相加应为 5，最后的 `total` 也是 5。私有回执不加数，公开消息不列出谁点了赞。
+4. C 输入 `leave 1001`，再输入 `join 1001`。进房信息应含 `LIKES live=L1 total=5`，不显示历史增量。A 输入 `stop L1`。核对后台同场的两条 `like_contribution`，B 为 3、C 为 2，`like_summary` 总数为 5。再开播时新场从 0 开始，批号从 1 开始。
+
+**计数与限流**　每次有效点赞加 1，每人每场任意连续 5 秒最多 10 次，超限返回 `LIKE_RATE_LIMITED`。同一用户同场 60 秒内重放同一事件只得到 `LIKE_DUPLICATE`。后台受理队列满时返回 `LIKE_BUSY`，不扣额度。弹幕单独计数和限流。客户端最多等待 10 笔点赞和 4 条弹幕，点赞等待已满时提示 `LIKE_PENDING_LIMIT`。满 5 秒未收到结果会提示 `LIKE_RESULT_UNKNOWN`，后台可能已计数，客户端不会自动补发。
+
+**合批与恢复**　从首笔起满 100 毫秒、满 10 笔或已知载荷达到 256 字节就发一批。下一笔会超限时先发已有批次。慢端漏收时只丢该端新批，后续批次或再次进房用本场总数校正。例如已看到 3，漏收 2，又收到 1，显示 `delta=1 total=6`。离房不扣减已计贡献。总数与贡献只保留在本进程当前场次内。
+
+**核对后台**　按 `room_id`、`live_id` 和 `user` 统计 `result=LIKE_ACCEPTED`，与关播贡献和总数核对。每个接收端各有 `like_batch` 投递记录，不能把这些投递次数相加当成点赞数。查看 `like_dropped` 和 `like_expired` 可区分慢端丢批与订阅失效。验证范围见[三端进程测试](server/likes_session_test.go)和[受控连接测试](server/internal/gateway/likes_test.go)。
 
 ### 自动验证本机会话
 
 若用脚本启动后台并将标准错误重定向到管道，脚本应持续读取日志。管道写满会阻塞同步日志输出，可能导致客户端等不到回复。
 
-在已配置 MinGW 路径的终端按[PostgreSQL 测试环境](#postgresql-测试环境)设置 `LIVEMESH_TEST_DATABASE_URL`。测试自备临时凭据和随机回环端口，启动真实进程及受控对端，普通 Go 测试和 CTest 不启动对端。两个可执行文件都必须存在。`sessiontest` 共 30 组，含 8 组数据库隔离、房间资料与只读查询测试、7 组会话测试、3 组房间测试、5 组场次测试、2 组观看测试、4 组麦位及身份测试和 1 组三端实时弹幕测试。三客户端场景按两种地址规则分别验证满席、断开换人、观看恢复和立即重开。观看测试分别用 `path` 和 `query` 核对换发、到期、明确拒绝和未决撤权。覆盖双客户端演示、受控对端、异常断开与单侧心跳超时。
+在已配置 MinGW 路径的终端按[PostgreSQL 测试环境](#postgresql-测试环境)设置 `LIVEMESH_TEST_DATABASE_URL`。测试自备临时凭据和随机回环端口，启动真实进程及受控对端，普通 Go 测试和 CTest 不启动对端。两个可执行文件都必须存在。`sessiontest` 共 31 组，含 8 组数据库隔离、房间资料与只读查询测试、7 组会话测试、3 组房间测试、5 组场次测试、2 组观看测试、4 组麦位及身份测试、1 组三端实时弹幕测试和 1 组三端点赞测试。三客户端场景按两种地址规则分别验证满席、断开换人、观看恢复和立即重开。观看测试分别用 `path` 和 `query` 核对换发、到期、明确拒绝和未决撤权。覆盖双客户端演示、受控对端、异常断开与单侧心跳超时。
 
 ```powershell
 go build -o ./out/livemesh.exe ./server

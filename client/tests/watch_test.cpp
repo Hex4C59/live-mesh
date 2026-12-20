@@ -54,6 +54,7 @@ struct WatchTest : testing::Test {
         auto* m = j->mutable_roster()->add_members();
         m->set_user_id("B");
         m->set_role(pb::VIEWER);
+        j->set_like_total(0);
         auto* l = j->mutable_live();
         l->set_live_id("L1");
         l->set_revision(2);

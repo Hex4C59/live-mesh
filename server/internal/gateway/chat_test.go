@@ -54,6 +54,10 @@ func TestChatSessionAC03AC04AC05(t *testing.T) {
 	requireClosed(t, a)
 }
 func TestChatDeliveryAC01AC04AC06AC08AC21AC23AC24AC25(t *testing.T) {
+	exerciseDelivery(t, false)
+}
+
+func exerciseDelivery(t *testing.T, likes bool) {
 	for _, mode := range []string{"resume", "timeout", "stop", "end", "idle"} {
 		t.Run(mode, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -82,7 +86,10 @@ func TestChatDeliveryAC01AC04AC06AC08AC21AC23AC24AC25(t *testing.T) {
 					<-a.output
 				}
 				for _, v := range []*virtualSocket{b, c} {
-					v.exchange(join(v.sid, "viewer"))
+					j := v.exchange(join(v.sid, "viewer")).GetJoined()
+					if j == nil || j.LikeTotal == nil || *j.LikeTotal != 0 {
+						t.Fatal("missing live initial value")
+					}
 					<-a.output
 					<-v.output
 					if (<-v.output).GetWatchChanged().GetAccess() == "" {
@@ -101,51 +108,10 @@ func TestChatDeliveryAC01AC04AC06AC08AC21AC23AC24AC25(t *testing.T) {
 					a.exchange(ping(a.sid))
 					b.exchange(ping(b.sid))
 				}
-				if b.exchange(chatRequest(b.sid, 2, 1, "\n")).GetError().GetCode() != "INVALID_CHAT_TEXT" {
-					t.Fatal("invalid text")
-				}
-				msg := chatRequest(b.sid, 2, 1, "private-test-message")
-				msg.GetSendChat().ProtoReflect().SetUnknown([]byte{0x52, 1, 'A'})
-				ack := b.exchange(msg).GetInteractionAck()
-				if ack == nil || ack.Duplicate || ack.JoinedRevision != 2 || !bytes.Equal(ack.EventId, msg.GetSendChat().EventId) {
-					t.Fatal(ack)
-				}
-				msg.RequestId = "chat-2"
-				if !b.exchange(msg).GetInteractionAck().GetDuplicate() {
-					t.Fatal("replay")
-				}
-				msg.GetSendChat().Text = "changed"
-				if b.exchange(msg).GetError().GetCode() != "CHAT_EVENT_CONFLICT" {
-					t.Fatal("conflict")
-				}
-				for k := 1; k <= 4; k++ {
-					if k > 1 {
-						v, j := b, uint64(2)
-						if k == 4 {
-							v, j = a, 1
-						}
-						if v.exchange(chatRequest(v.sid, j, byte(k), "test")).GetInteractionAck() == nil {
-							t.Fatal("ack")
-						}
-					}
-					time.Sleep(50 * time.Millisecond)
-					synctest.Wait()
-					for _, v := range []*virtualSocket{a, b} {
-						if len(v.output) != 1 {
-							t.Fatalf("healthy client expected batch %d, got %d", k, len(v.output))
-						}
-						e := <-v.output
-						batch := e.GetInteractionBatch()
-						if batch.GetBatchId() != uint64(k) || len(batch.Chats) != 1 || e.SessionId != v.sid || e.RoomId != 1001 || batch.LiveId != "L1" || (k == 1 && (batch.Chats[0].UserId != "B" || batch.Chats[0].Text != "private-test-message" || len(batch.Chats[0].ProtoReflect().GetUnknown()) != 0)) {
-							t.Fatal(e)
-						}
-					}
-					if mode == "idle" {
-						<-c.output
-					}
-				}
-				if b.exchange(chatRequest(b.sid, 2, 5, "test")).GetError().GetCode() != "CHAT_RATE_LIMITED" {
-					t.Fatal("rate")
+				if likes {
+					driveLikes(t, mode, a, b, c)
+				} else {
+					driveChat(t, mode, a, b, c)
 				}
 				if a.exchange(ping(a.sid)).GetPong() == nil || b.exchange(ping(b.sid)).GetPong() == nil {
 					t.Fatal("blocked health")
@@ -159,8 +125,32 @@ func TestChatDeliveryAC01AC04AC06AC08AC21AC23AC24AC25(t *testing.T) {
 					if len(c.output) != 4 || (<-c.output).GetInteractionBatch().GetBatchId() != 1 || (<-c.output).GetPong() == nil || (<-c.output).GetInteractionBatch().GetBatchId() != 2 || (<-c.output).GetInteractionBatch().GetBatchId() != 3 {
 						t.Fatal("priority or drop policy")
 					}
+					if likes {
+						if a.exchange(chatRequest(a.sid, 1, 1, "mixed")).GetInteractionAck() == nil {
+							t.Fatal("chat")
+						}
+						if c.exchange(likeRequest(c.sid, 3, 3)).GetInteractionAck() == nil {
+							t.Fatal("resume")
+						}
+						time.Sleep(100 * time.Millisecond)
+						synctest.Wait()
+						for _, v := range []*virtualSocket{a, b, c} {
+							if (<-v.output).GetInteractionBatch().GetChats() == nil {
+								t.Fatal("chat dropped")
+							}
+							checkLikes(t, v, 5, 1, 13)
+						}
+					}
 				case "timeout", "idle":
 					want, limit := "WRITE_FAILED", writeWait+50*time.Millisecond
+					if likes {
+						limit = writeWait + 100*time.Millisecond
+						if mode == "timeout" {
+							// The writer is stuck on a batch. Its pending private reply cannot reach C.
+							c.input <- likeRequest(c.sid, 3, 3)
+							synctest.Wait()
+						}
+					}
 					if mode == "idle" {
 						want, limit = "HEARTBEAT_TIMEOUT", idle
 					}
@@ -171,6 +161,10 @@ func TestChatDeliveryAC01AC04AC06AC08AC21AC23AC24AC25(t *testing.T) {
 					}
 				case "stop":
 					a.exchange(chatRequest(a.sid, 1, 6, "pending"))
+					if likes {
+						c.input <- likeRequest(c.sid, 3, 3)
+						synctest.Wait()
+					}
 					since := time.Now()
 					cancel()
 					<-c.done
@@ -179,7 +173,7 @@ func TestChatDeliveryAC01AC04AC06AC08AC21AC23AC24AC25(t *testing.T) {
 						t.Fatal("shutdown")
 					}
 				case "end":
-					// C's first chat write is still blocked.
+					// C's first batch is still blocked.
 					req := start(b.sid)
 					req.RequestId = "apply"
 					req.Payload = &pb.Envelope_ApplyMic{ApplyMic: &pb.ApplyMic{LiveId: "L1"}}
@@ -212,6 +206,10 @@ func TestChatDeliveryAC01AC04AC06AC08AC21AC23AC24AC25(t *testing.T) {
 					synctest.Wait()
 					for len(b.output) > 0 {
 						<-b.output
+					}
+					if likes {
+						c.input <- likeRequest(c.sid, 3, 3)
+						synctest.Wait()
 					}
 					if a.exchange(stopLive(a.sid)).GetOperationStatus().GetOperationId() != "S1" {
 						t.Fatal("stop blocked")
@@ -247,6 +245,10 @@ func TestChatDeliveryAC01AC04AC06AC08AC21AC23AC24AC25(t *testing.T) {
 						t.Fatal("privacy")
 					}
 				}
+				if likes {
+					checkLikeTrace(t, trace, mode)
+					return
+				}
 				for _, key := range []string{"CHAT_ACCEPTED", "CHAT_DUPLICATE", "CHAT_EVENT_CONFLICT", "CHAT_RATE_LIMITED", "batch_id=1"} {
 					if !strings.Contains(trace, key) {
 						t.Fatal("missing", key)
@@ -275,14 +277,30 @@ func TestChatDeliveryAC01AC04AC06AC08AC21AC23AC24AC25(t *testing.T) {
 }
 
 func TestChatFragmentAC05(t *testing.T) {
-	for _, mode := range []string{"limit", "large", "version", "missing", "direction", "utf8"} {
+	testInteractionFrames(t, func(id string) *pb.Envelope { return chatRequest(id, 1, 1, "abc") }, "utf8")
+}
+
+func TestLikeFragmentAC06(t *testing.T) {
+	testInteractionFrames(t, func(id string) *pb.Envelope { return likeRequest(id, 1, 1) }, "damaged", "room", "event", "live", "join")
+}
+
+func testInteractionFrames(t *testing.T, makeRequest func(string) *pb.Envelope, extra ...string) {
+	for _, mode := range append([]string{"limit", "large", "version", "missing", "direction"}, extra...) {
 		t.Run(mode, func(t *testing.T) {
 			_, url := serve(t)
 			c := dial(t, url)
 			defer c.CloseNow()
 			id := exchange(t, c, login("alpha")).SessionId
-			r := chatRequest(id, 1, 1, "abc")
+			r := makeRequest(id)
 			switch mode {
+			case "room":
+				r.RoomId = 0
+			case "event":
+				r.GetLike().EventId = make([]byte, 15)
+			case "live":
+				r.GetLike().LiveId = ""
+			case "join":
+				r.GetLike().JoinedRevision = 0
 			case "version":
 				r.Version = 2
 			case "missing":
@@ -293,6 +311,9 @@ func TestChatFragmentAC05(t *testing.T) {
 			data, err := proto.Marshal(r)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if mode == "damaged" {
+				data = data[:len(data)-1]
 			}
 			if mode == "utf8" {
 				data[len(data)-1] = 255
@@ -330,5 +351,54 @@ func TestChatFragmentAC05(t *testing.T) {
 				requireClosed(t, c)
 			}
 		})
+	}
+}
+
+func driveChat(t *testing.T, mode string, a, b, c *virtualSocket) {
+	if b.exchange(chatRequest(b.sid, 2, 1, "\n")).GetError().GetCode() != "INVALID_CHAT_TEXT" {
+		t.Fatal("invalid text")
+	}
+	msg := chatRequest(b.sid, 2, 1, "private-test-message")
+	msg.GetSendChat().ProtoReflect().SetUnknown([]byte{0x52, 1, 'A'})
+	ack := b.exchange(msg).GetInteractionAck()
+	if ack == nil || ack.Duplicate || ack.JoinedRevision != 2 || !bytes.Equal(ack.EventId, msg.GetSendChat().EventId) {
+		t.Fatal(ack)
+	}
+	msg.RequestId = "chat-2"
+	if !b.exchange(msg).GetInteractionAck().GetDuplicate() {
+		t.Fatal("replay")
+	}
+	msg.GetSendChat().Text = "changed"
+	if b.exchange(msg).GetError().GetCode() != "CHAT_EVENT_CONFLICT" {
+		t.Fatal("conflict")
+	}
+	for k := 1; k <= 4; k++ {
+		if k > 1 {
+			v, j := b, uint64(2)
+			if k == 4 {
+				v, j = a, 1
+			}
+			if v.exchange(chatRequest(v.sid, j, byte(k), "test")).GetInteractionAck() == nil {
+				t.Fatal("ack")
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+		synctest.Wait()
+		for _, v := range []*virtualSocket{a, b} {
+			if len(v.output) != 1 {
+				t.Fatalf("healthy client expected batch %d, got %d", k, len(v.output))
+			}
+			e := <-v.output
+			batch := e.GetInteractionBatch()
+			if batch.GetBatchId() != uint64(k) || len(batch.Chats) != 1 || e.SessionId != v.sid || e.RoomId != 1001 || batch.LiveId != "L1" || (k == 1 && (batch.Chats[0].UserId != "B" || batch.Chats[0].Text != "private-test-message" || len(batch.Chats[0].ProtoReflect().GetUnknown()) != 0)) {
+				t.Fatal(e)
+			}
+		}
+		if mode == "idle" {
+			<-c.output
+		}
+	}
+	if b.exchange(chatRequest(b.sid, 2, 5, "test")).GetError().GetCode() != "CHAT_RATE_LIMITED" {
+		t.Fatal("rate")
 	}
 }

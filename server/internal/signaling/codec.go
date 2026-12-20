@@ -43,6 +43,11 @@ func DecodeRequest(data []byte) (*clientv1.Envelope, error) {
 		if request.RoomId != 0 {
 			return nil, ErrInvalidEnvelope
 		}
+	case *clientv1.Envelope_Like:
+		m := request.GetLike()
+		if m.LiveId == "" || m.JoinedRevision == 0 || len(m.EventId) != 16 {
+			return nil, ErrInvalidEnvelope
+		}
 	case *clientv1.Envelope_SendChat:
 		m := request.GetSendChat()
 		if m.LiveId == "" || m.JoinedRevision == 0 || len(m.EventId) != 16 {

@@ -38,6 +38,7 @@ std::optional<Command> Parse(const std::string& line) {
         if (input.get() == ' ') std::getline(input, command.text);
         return command;
     }
+    if (verb == "like" && !(input >> tail)) return Command{Action::Like};
     if (verb == "quit" && !(input >> tail)) return Command{Action::Quit};
     if (verb == "start" && !(input >> tail)) return Command{Action::Start};
     if (verb == "mic-apply" && (input >> number) && !(input >> tail))
@@ -67,7 +68,7 @@ std::optional<Command> Parse(const std::string& line) {
         }
     }
     Print(
-        "COMMANDS  chat <text> | get-room <room> | join <room> [nickname] | leave <room> | start | stop <live_id> | "
+        "COMMANDS  chat <text> | like | get-room <room> | join <room> [nickname] | leave <room> | start | stop <live_id> | "
         "op <operation_id> | watch-status <watch_id> | mic-apply <live> | mic-approve <live> <id> | mic-reject <live> <id> | "
         "mic-leave <live> <id> | mic-status <id> | quit");
     return {};
@@ -149,6 +150,16 @@ std::optional<Command> Console::ReadCommand() {
 void Console::Present(const Event& e) {
     std::ostringstream out;
     switch (e.kind) {
+        case Kind::LikeAccepted:
+            out << "LIKE_ACCEPTED";
+            break;
+        case Kind::LikeDuplicate:
+            out << "LIKE_DUPLICATE";
+            break;
+        case Kind::Likes:
+            out << "LIKES live=" << e.likes.live << " batch=" << e.likes.id
+                << " delta=" << e.likes.delta << " total=" << e.likes.total;
+            break;
         case Kind::ChatAccepted:
             out << "CHAT_ACCEPTED";
             break;
@@ -234,6 +245,8 @@ void Console::Present(const Event& e) {
     }
     if (e.kind == Kind::Joined && v.seat.revision)
         out << " mock_seat=" << (v.seat.user.empty() ? "empty" : v.seat.user);
+    if ((e.kind == Kind::Joined || e.kind == Kind::Live) && v.live.phase == "LIVE")
+        out << " LIKES live=" << v.live.id << " total=" << v.like_total;
     if (!typed_.empty()) Write(L"\r\n");
     Print(out.str());
     if (!typed_.empty()) Write(typed_);

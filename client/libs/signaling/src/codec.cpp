@@ -168,13 +168,20 @@ DecodeResult DecodeSession(const std::string& data) {
         if (!response->room_id() || response->session_id().empty()) return DecodeError::InvalidEnvelope;
         if (response->has_interaction_ack()) {
             const auto& a = response->interaction_ack();
-            if (a.live_id().empty() || !a.joined_revision() || a.event_id().size() != 16)
+            if ((a.kind() != client::v1::INTERACTION_CHAT && a.kind() != client::v1::INTERACTION_LIKE) ||
+                a.live_id().empty() || !a.joined_revision() || a.event_id().size() != 16)
                 return DecodeError::InvalidEnvelope;
         } else {
             const auto& b = response->interaction_batch();
             if (b.live_id().empty() || !b.joined_revision() || !b.batch_id() ||
-                !b.chats_size() || b.chats_size() > 4)
+                (b.has_likes() == (b.chats_size() != 0)) || b.chats_size() > 4)
                 return DecodeError::InvalidEnvelope;
+            if (b.has_likes()) {
+                const auto& likes = b.likes();
+                if (!likes.delta() || likes.delta() > 10 || likes.total() < likes.delta())
+                    return DecodeError::InvalidEnvelope;
+                return result;
+            }
             std::size_t size = 0;
             for (const auto& m : b.chats()) {
                 const auto& user = m.user_id();
@@ -216,7 +223,8 @@ DecodeResult DecodeSession(const std::string& data) {
         }
         if (response->has_joined()) {
             const auto& j = response->joined();
-            if (j.has_mic() != (j.live().phase() == client::v1::LIVE)) return DecodeError::InvalidEnvelope;
+            const bool live = j.live().phase() == client::v1::LIVE;
+            if (j.has_like_total() != live || j.has_mic() != live) return DecodeError::InvalidEnvelope;
             if (j.has_mic() && (!ValidSeat(j.mic()) || j.live().phase() != client::v1::LIVE ||
                                 j.mic().live_id() != j.live().live_id()))
                 return DecodeError::InvalidEnvelope;

@@ -54,9 +54,9 @@ func New(profile room.Profile, query ProfileQuery, tokens Credentials, log *slog
 	if media == nil {
 		return nil, errors.New("missing media adapter")
 	}
-	chat := interaction.New(profile.ID)
+	interactions := interaction.New(profile.ID)
 	return &Server{
-		query: query, profile: profile, lobby: room.New(profile, media, chat),
+		query: query, profile: profile, lobby: room.New(profile, media, interactions),
 		identity: identity, active: make(map[string]*session), log: log,
 	}, nil
 }

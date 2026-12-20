@@ -78,8 +78,12 @@ func (s *Server) claim(x *session, credential string) string {
 		}
 		x.out.enqueue(msg, nil, u.Invalid)
 	}}
-	x.peer.Chat.Deliver = func(b *pb.InteractionBatch, invalid <-chan struct{}) {
-		x.out.push(&pb.Envelope{Version: 1, RequestId: "batch-" + strconv.FormatUint(b.BatchId, 10), SessionId: id, RoomId: s.profile.ID,
+	x.peer.Interactions.Deliver = func(b *pb.InteractionBatch, invalid <-chan struct{}) {
+		prefix := "batch-"
+		if b.Likes != nil {
+			prefix = "likes-"
+		}
+		x.out.push(&pb.Envelope{Version: 1, RequestId: prefix + strconv.FormatUint(b.BatchId, 10), SessionId: id, RoomId: s.profile.ID,
 			Payload: &pb.Envelope_InteractionBatch{InteractionBatch: b}}, invalid)
 	}
 	s.active[user] = x
@@ -168,28 +172,34 @@ func (s *Server) dispatch(ctx context.Context, x *session, req *pb.Envelope, now
 		return reply("ALREADY_CONNECTED", true)
 	case req.SessionId != x.id:
 		return reply("INVALID_SESSION", false)
-	case req.GetSendChat() != nil:
+	case req.GetSendChat() != nil || req.GetLike() != nil:
 		if req.RoomId == 0 {
 			return disposition{code: "INVALID_ENVELOPE"}
 		}
-		m := req.GetSendChat()
-		code := s.lobby.SendChat(x.peer, req.RoomId, m)
+		var code string
+		ack := &pb.InteractionAck{}
+		if m := req.GetLike(); m != nil {
+			code = s.lobby.SendLike(x.peer, req.RoomId, m)
+			ack.Kind, ack.LiveId, ack.JoinedRevision, ack.EventId = pb.InteractionKind_INTERACTION_LIKE, m.LiveId, m.JoinedRevision, m.EventId
+		} else {
+			m := req.GetSendChat()
+			code = s.lobby.SendChat(x.peer, req.RoomId, m)
+			ack.Kind, ack.LiveId, ack.JoinedRevision, ack.EventId = pb.InteractionKind_INTERACTION_CHAT, m.LiveId, m.JoinedRevision, m.EventId
+		}
 		fields := []any{"room_id", req.RoomId}
 		switch code {
-		case "CHAT_ACCEPTED", "CHAT_DUPLICATE":
+		case "CHAT_ACCEPTED", "CHAT_DUPLICATE", "LIKE_ACCEPTED", "LIKE_DUPLICATE":
 			res.SessionId, res.RoomId = x.id, req.RoomId
-			res.Payload = &pb.Envelope_InteractionAck{InteractionAck: &pb.InteractionAck{
-				LiveId: m.LiveId, JoinedRevision: m.JoinedRevision,
-				EventId: m.EventId, Duplicate: code == "CHAT_DUPLICATE",
-			}}
+			ack.Duplicate = code == "CHAT_DUPLICATE" || code == "LIKE_DUPLICATE"
+			res.Payload = &pb.Envelope_InteractionAck{InteractionAck: ack}
 		default:
 			res.Payload = &pb.Envelope_Error{Error: &pb.Error{Code: code}}
 		}
 		// Only an ID already matched against the active broadcast is safe to log.
 		switch code {
 		case "CHAT_ACCEPTED", "CHAT_DUPLICATE", "CHAT_EVENT_CONFLICT", "CHAT_RATE_LIMITED",
-			"CHAT_BUSY", "WATCH_REQUIRED", "INVALID_CHAT_TEXT":
-			fields = append(fields, "live_id", m.LiveId)
+			"CHAT_BUSY", "WATCH_REQUIRED", "INVALID_CHAT_TEXT", "VIEWER_REQUIRED", "LIKE_ACCEPTED", "LIKE_DUPLICATE", "LIKE_BUSY", "LIKE_RATE_LIMITED":
+			fields = append(fields, "live_id", ack.LiveId, "user", x.user, "kind", ack.Kind.String())
 		}
 		x.out.reply(res, sent)
 		return disposition{keep: true, code: code, sent: sent, fields: fields}
@@ -302,7 +312,7 @@ func (s *Server) roomCommand(x *session, req *pb.Envelope, sent chan struct{}) d
 			res.SessionId, res.RoomId = x.id, req.RoomId
 			if cmd.Action == room.Join {
 				res.Payload = &pb.Envelope_Joined{Joined: &pb.Joined{
-					RoomTitle: s.profile.Title, SelfUserId: x.user, Roster: r.Roster, Live: r.Live, Mic: r.Seat,
+					LikeTotal: r.LikeTotal, RoomTitle: s.profile.Title, SelfUserId: x.user, Roster: r.Roster, Live: r.Live, Mic: r.Seat,
 				}}
 			} else {
 				res.Payload = &pb.Envelope_Left{Left: &pb.Left{Revision: r.Roster.Revision}}
@@ -310,6 +320,13 @@ func (s *Server) roomCommand(x *session, req *pb.Envelope, sent chan struct{}) d
 		}
 		x.out.enqueue(res, sent, nil)
 	})
+	if summary := result.LikeSummary; summary != nil {
+		log := s.log.With("room_id", req.RoomId, "live_id", summary.Live)
+		for user, n := range summary.Contributions {
+			log.Info("like_contribution", "user", user, "contribution", n)
+		}
+		log.Info("like_summary", "total", summary.Total)
+	}
 	return disposition{code: result.Code, keep: result.Code != "INVALID_SESSION", sent: sent, fields: roomFields(req.RoomId, result)}
 }
 
@@ -339,7 +356,8 @@ func (s *Server) run(parent context.Context, c socket) (reason string) {
 			detail = roomFields(s.profile.ID, r)
 		}
 		if x.peer != nil {
-			detail = append(detail, "chat_dropped", x.out.dropped.Load(), "chat_expired", x.out.expired.Load()+x.peer.Chat.Expired.Load())
+			detail = append(detail, "chat_dropped", x.out.chat.dropped.Load(), "chat_expired", x.out.chat.expired.Load()+x.peer.Interactions.Expired.Load(),
+				"like_dropped", x.out.likes.dropped.Load(), "like_expired", x.out.likes.expired.Load()+x.peer.Interactions.LikesExpired.Load())
 		}
 		s.event(x, -1, last, reason, detail...)
 	}()
@@ -380,6 +398,12 @@ func (s *Server) run(parent context.Context, c socket) (reason string) {
 			}
 		}
 		response := s.dispatch(ctx, x, req, now)
+		// A successful admission survives a lost reply. Account for it even
+		// when the writer times out before the private receipt reaches its peer.
+		if response.keep {
+			s.event(x, 0, last, response.code, response.fields...)
+			last = ""
+		}
 		if response.sent != nil {
 			select {
 			case <-ctx.Done():
@@ -390,7 +414,5 @@ func (s *Server) run(parent context.Context, c socket) (reason string) {
 		if !response.keep {
 			return response.code
 		}
-		s.event(x, 0, last, response.code, response.fields...)
-		last = ""
 	}
 }

@@ -4,6 +4,8 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/Hex4C59/live-mesh/server/internal/interaction"
+
 	pb "github.com/Hex4C59/live-mesh/generated/go/client/v1"
 )
 
@@ -116,6 +118,7 @@ func (s *state) control(c command) Result {
 		return old.replay(c)
 	}
 	var op *operation
+	var summary *interaction.Summary
 	switch c.Action {
 	case Start:
 		op = s.live.start(s.members[p.User].joined)
@@ -128,7 +131,7 @@ func (s *state) control(c command) Result {
 		if code != "" {
 			return Result{Code: code}
 		}
-		s.publishAudience(nil)
+		summary = s.publishAudience(nil).Ended
 		for _, q := range s.micByUser {
 			if q.live == c.Target {
 				if q == s.seat {
@@ -153,7 +156,9 @@ func (s *state) control(c command) Result {
 		return Result{Code: "UNEXPECTED_PAYLOAD"}
 	}
 	p.remember(c, receipt{op: op})
-	return op.response()
+	r := op.response()
+	r.LikeSummary = summary
+	return r
 }
 
 func (s *state) announce() {

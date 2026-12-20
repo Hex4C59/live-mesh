@@ -6,12 +6,17 @@ import (
 )
 
 type audiencePublisher interface {
-	Update(string, map[string]interaction.Member)
+	Update(string, map[string]interaction.Member) interaction.Snapshot
+	Total() uint64
 }
 
 // SendChat never waits for a turn on the room command queue.
 func (a *Actor) SendChat(p *Peer, room uint64, m *pb.SendChat) string {
-	return a.chat.Send(p.User, &p.Chat, room, m)
+	return a.interactions.SendChat(p.User, &p.Interactions, room, m)
+}
+
+func (a *Actor) SendLike(p *Peer, room uint64, m *pb.Like) string {
+	return a.interactions.SendLike(p.User, &p.Interactions, room, m)
 }
 
 func (s *state) hasWatch(user, live string) bool {
@@ -20,7 +25,7 @@ func (s *state) hasWatch(user, live string) bool {
 }
 
 // Only the actor reads the mutable roster and grants.
-func (s *state) publishAudience(ready <-chan struct{}) {
+func (s *state) publishAudience(ready <-chan struct{}) interaction.Snapshot {
 	var live string
 	if s.live.current.GetPhase() == pb.LivePhase_LIVE {
 		live = s.live.current.LiveId
@@ -28,9 +33,9 @@ func (s *state) publishAudience(ready <-chan struct{}) {
 	members := make(map[string]interaction.Member, len(s.members))
 	for user, m := range s.members {
 		members[user] = interaction.Member{
-			Endpoint: &m.peer.Chat, Joined: m.joined, Ready: ready,
-			Allowed: user == s.profile.Owner || s.hasWatch(user, live),
+			Endpoint: &m.peer.Interactions, Joined: m.joined, Ready: ready,
+			Host: user == s.profile.Owner, Watching: s.hasWatch(user, live),
 		}
 	}
-	s.chat.Update(live, members)
+	return s.interactions.Update(live, members)
 }

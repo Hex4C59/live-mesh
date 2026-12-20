@@ -23,6 +23,26 @@ func joinRequest() *clientv1.Envelope {
 	}
 }
 
+func TestLikeAC06(t *testing.T) {
+	m := &clientv1.Like{LiveId: "L1", JoinedRevision: 1, EventId: make([]byte, 16)}
+	e := &clientv1.Envelope{Version: 1, RequestId: "like-1", RoomId: 1001, SessionId: "b", Payload: &clientv1.Envelope_Like{Like: m}}
+	m.ProtoReflect().SetUnknown([]byte{0x20, 99})
+	got, err := DecodeRequest(marshal(t, e))
+	if err != nil || !proto.Equal(e, got) {
+		t.Fatalf("valid like: %v", err)
+	}
+	for _, edit := range []func(*clientv1.Like){
+		func(l *clientv1.Like) { l.LiveId = "" }, func(l *clientv1.Like) { l.JoinedRevision = 0 },
+		func(l *clientv1.Like) { l.EventId = make([]byte, 15) }, func(l *clientv1.Like) { l.EventId = make([]byte, 17) },
+	} {
+		bad := proto.Clone(e).(*clientv1.Envelope)
+		edit(bad.GetLike())
+		if _, err := DecodeRequest(marshal(t, bad)); err != ErrInvalidEnvelope {
+			t.Errorf("invalid like: %v", err)
+		}
+	}
+}
+
 func TestSendChatAC05(t *testing.T) {
 	m := &clientv1.SendChat{LiveId: "L1", JoinedRevision: 4, EventId: make([]byte, 16), Text: "大家好！"}
 	e := &clientv1.Envelope{Version: 1, RequestId: "chat-1", RoomId: 1001, SessionId: "b", Payload: &clientv1.Envelope_SendChat{SendChat: m}}

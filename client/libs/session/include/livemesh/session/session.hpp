@@ -20,6 +20,7 @@ using Time = Clock::time_point;
 
 enum class Action {
     Chat,
+    Like,
     GetRoom,
     Join,
     Leave,
@@ -70,6 +71,7 @@ struct View {
     std::vector<Member> members;
     Broadcast live{};
     Seat seat{};
+    std::uint64_t like_total = 0;
 };
 
 struct Profile {
@@ -87,7 +89,17 @@ struct ChatBatch {
     std::vector<ChatLine> lines;
 };
 
+struct LikeBatch {
+    std::string live;
+    std::uint64_t id = 0;
+    std::uint32_t delta = 0;
+    std::uint64_t total = 0;
+};
+
 enum class Kind {
+    LikeAccepted,
+    LikeDuplicate,
+    Likes,
     ChatAccepted,
     ChatDuplicate,
     ChatBatch,
@@ -116,14 +128,15 @@ struct Event {
     Mic mic{};
     Profile profile{};
     ChatBatch chat{};
+    LikeBatch likes{};
 };
 
 class Session {
 public:
     using EventIdSource = std::function<std::string()>;
     explicit Session(Time start, EventIdSource event_id = {});
-    std::optional<Event> ExpireChat(Time now);
-    const std::string& ChatError() const { return chat_error_; }
+    std::optional<Event> ExpireInteraction(Time now);
+    const std::string& InteractionError() const { return interaction_error_; }
     static std::string Connect(std::string credential);
     Event Receive(const std::string& bytes, Time now);
     std::string Issue(const Command& cmd, Time now);
@@ -135,18 +148,21 @@ public:
     bool Busy() const { return operation_.has_value(); }
 
 private:
-    struct PendingChat {
+    struct PendingInteraction {
         std::string request, event_id;
         Time expires;
     };
-    std::string SendChat(const std::string& text, Time now);
-    Event ChatReply(const client::v1::Envelope& msg, Time now);
+    struct Stream {
+        std::deque<PendingInteraction> pending;
+        std::uint64_t sequence = 0, last_batch = 0;
+    };
+    std::string SendInteraction(const Command& cmd, Time now);
+    Event InteractionReply(const client::v1::Envelope& msg, Time now);
     Event DisplayBatch(const client::v1::Envelope& msg);
-    void ClearChat();
+    void ClearInteractions();
     EventIdSource event_id_;
-    std::deque<PendingChat> chats_;
-    std::string chat_error_;
-    std::uint64_t chat_sequence_ = 0, last_batch_ = 0;
+    Stream chats_, likes_;
+    std::string interaction_error_;
 
     struct Operation {
         Action action;

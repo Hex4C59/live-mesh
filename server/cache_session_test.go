@@ -104,7 +104,7 @@ func TestConcurrentWindowsAC01AC06AC10AC12AC18AC23(t *testing.T) {
 	}
 }
 
-func TestChatStorageFailureAC26(t *testing.T) {
+func TestInteractionStorageFailureAC24AC26(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 	defer cancel()
 	dsn := serviceDatabase(t)
@@ -125,6 +125,11 @@ func TestChatStorageFailureAC26(t *testing.T) {
 	time.Sleep(2100 * time.Millisecond)
 	b.send(t, "get-room 1001")
 	wait()
+	b.send(t, "like")
+	b.expect(t, "LIKE_ACCEPTED like-1")
+	for _, p := range []*console{a, b} {
+		p.expect(t, "LIKES live=L1 batch=1 delta=1 total=1")
+	}
 	b.send(t, "chat 查房期间")
 	b.expect(t, "CHAT_ACCEPTED")
 	for _, p := range []*console{a, b} {

@@ -204,6 +204,7 @@ TEST_F(BroadcastTest, StopQueryAC15AC20) {
 }
 TEST_F(BroadcastTest, LateJoinAC18AC19) {
     *joined.mutable_joined()->mutable_live() = Snapshot(2, pb::LIVE).live_snapshot();
+    joined.mutable_joined()->set_like_total(0);
     auto* seat = joined.mutable_joined()->mutable_mic();
     seat->set_live_id("L1");
     seat->set_seat(1);

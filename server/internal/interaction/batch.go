@@ -1,20 +1,22 @@
 package interaction
 
 import (
+	"sync"
 	"time"
 
 	pb "github.com/Hex4C59/live-mesh/generated/go/client/v1"
 )
 
-const (
-	batchWait = 50 * time.Millisecond
-	maxCount  = 4
-	maxBytes  = 768
-)
-
-// Run is the sole sequencer. Network writes are owned by each recipient.
+// Each stream owns its deadline and sequence, even when both start at batch 1.
 func (h *Hub) Run() {
 	defer close(h.done)
+	var workers sync.WaitGroup
+	workers.Go(func() { h.aggregate(h.events, h.history, 50*time.Millisecond, 4, 768) })
+	workers.Go(func() { h.aggregate(h.likes, h.likeHistory, 100*time.Millisecond, 10, 256) })
+	workers.Wait()
+}
+
+func (h *Hub) aggregate(input <-chan event, history map[string][]record, batchWait time.Duration, maxCount, maxBytes int) {
 	timer := time.NewTimer(batchWait)
 	timer.Stop()
 	defer timer.Stop()
@@ -38,25 +40,35 @@ func (h *Hub) Run() {
 			return
 		case now := <-timer.C:
 			if len(pending) > 0 && !now.Before(pending[0].at.Add(batchWait)) {
-				flush()
+				// Admission timestamps, not the scheduling order of two ready
+				// channels, partition the stream. Finish any earlier admission
+				// and let queued events delimit the batch before flushing.
+				h.mu.Lock()
+				empty := len(input) == 0
+				h.mu.Unlock()
+				if empty {
+					flush()
+				}
 			}
-		case e := <-h.events:
+		case e := <-input:
 			if live != e.live {
 				flush()
 				live, seq = e.live, 0
 			}
-			if len(pending) > 0 && (e.at.Sub(pending[0].at) >= batchWait || size+len(e.message.Text) > maxBytes) {
+			if len(pending) > 0 && (e.at.Sub(pending[0].at) >= batchWait || size+e.size > maxBytes) {
 				flush()
 			}
 			pending = append(pending, e)
-			size += len(e.message.Text)
+			size += e.size
 			if len(pending) == maxCount || size == maxBytes {
 				flush()
 			}
 		}
-		if len(pending) > 0 {
+		if len(input) > 0 {
+			timer.Stop()
+		} else if len(pending) > 0 {
 			timer.Reset(time.Until(pending[0].at.Add(batchWait)))
-		} else if next := h.expiry(); !next.IsZero() {
+		} else if next := h.expiry(history); !next.IsZero() {
 			timer.Reset(time.Until(next))
 		} else {
 			timer.Stop()
@@ -65,12 +77,12 @@ func (h *Hub) Run() {
 }
 
 // Expire retained text even when the room goes quiet.
-func (h *Hub) expiry() time.Time {
+func (h *Hub) expiry(history map[string][]record) time.Time {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.prune(time.Now())
+	prune(history, time.Now())
 	var next time.Time
-	for _, records := range h.history {
+	for _, records := range history {
 		at := records[0].at.Add(retention)
 		if next.IsZero() || at.Before(next) {
 			next = at
@@ -105,13 +117,25 @@ func broadcast(live string, seq uint64, events []event) {
 				b = &pb.InteractionBatch{LiveId: live, JoinedRevision: m.Joined, BatchId: seq}
 				batches[key] = b
 			}
-			b.Chats = append(b.Chats, e.message)
+			if e.message != nil {
+				b.Chats = append(b.Chats, e.message)
+			} else {
+				if b.Likes == nil {
+					b.Likes = &pb.LikeDelta{}
+				}
+				b.Likes.Delta++
+				b.Likes.Total = e.total
+			}
 		}
 	}
 	for key, b := range batches {
 		select {
 		case <-key.invalid:
-			key.endpoint.Expired.Add(1)
+			if b.Likes != nil {
+				key.endpoint.LikesExpired.Add(1)
+			} else {
+				key.endpoint.Expired.Add(1)
+			}
 		default:
 			key.endpoint.Deliver(b, key.invalid)
 		}
@@ -123,6 +147,9 @@ func (h *Hub) Close() {
 	h.Update("", nil)
 	close(h.stop)
 	<-h.done
+	for len(h.likes) > 0 {
+		<-h.likes
+	}
 	for len(h.events) > 0 {
 		<-h.events
 	}

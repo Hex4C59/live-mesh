@@ -78,9 +78,13 @@ func TestChatUnderPressureAC02AC09AC22(t *testing.T) {
 		f.a.commands <- command{peer: p, Command: Command{Action: Join, RoomID: PresetID}, done: drained}
 	}
 	code := f.a.SendChat(p, PresetID, m)
+	likeCode := f.a.SendLike(p, PresetID, &pb.Like{LiveId: m.LiveId, JoinedRevision: m.JoinedRevision, EventId: m.EventId})
 	busy := act(f.a, p, Join, "other", "")
 	close(release)
 	<-drained
+	if likeCode != "LIKE_ACCEPTED" {
+		t.Fatal(likeCode)
+	}
 	if code != "CHAT_ACCEPTED" || busy.Code != "ROOM_BUSY" {
 		t.Fatal(code, busy)
 	}
@@ -110,7 +114,7 @@ func TestChatAtNotificationAC02AC11(t *testing.T) {
 		defer a.Close()
 		host, viewer := &Peer{User: "A"}, &Peer{User: "C"}
 		seen := make(chan *pb.InteractionBatch, 2)
-		viewer.Chat.Deliver = func(b *pb.InteractionBatch, _ <-chan struct{}) { seen <- b }
+		viewer.Interactions.Deliver = func(b *pb.InteractionBatch, _ <-chan struct{}) { seen <- b }
 		host.Notify = func(u Update) {
 			var text string
 			switch {
@@ -149,7 +153,7 @@ func TestChatWaitsForLiveSnapshotAC11(t *testing.T) {
 		defer a.Close()
 		host := &Peer{User: "A"}
 		delivered := make(chan struct{}, 1)
-		host.Chat.Deliver = func(*pb.InteractionBatch, <-chan struct{}) { delivered <- struct{}{} }
+		host.Interactions.Deliver = func(*pb.InteractionBatch, <-chan struct{}) { delivered <- struct{}{} }
 		notifying, resume := make(chan struct{}), make(chan struct{})
 		host.Notify = func(u Update) {
 			if u.Live.GetPhase() == pb.LivePhase_LIVE {

@@ -9,16 +9,33 @@ using livemesh::signaling::DecodeError;
 TEST(Signaling, PayloadContract) {
     const auto* payload = Envelope::descriptor()->FindOneofByName("payload");
     ASSERT_NE(payload, nullptr);
-    ASSERT_EQ(payload->field_count(), 32);
-    ASSERT_EQ(Envelope::descriptor()->field_count(), 36);
+    ASSERT_EQ(payload->field_count(), 33);
+    ASSERT_EQ(Envelope::descriptor()->field_count(), 37);
     for (int id : {12, 100}) EXPECT_EQ(Envelope::descriptor()->FindFieldByNumber(id), nullptr);
     int chat_tag = 70;
-    for (const auto* name : {"send_chat", "interaction_ack", "interaction_batch"}) {
+    for (const auto* name : {"send_chat", "interaction_ack", "interaction_batch", "like"}) {
         const auto* f = Envelope::descriptor()->FindFieldByName(name);
         ASSERT_NE(f, nullptr);
         EXPECT_EQ(f->number(), chat_tag++);
         EXPECT_EQ(f->containing_oneof(), payload);
     }
+    namespace pb = livemesh::client::v1;
+    auto* like = Envelope::descriptor()->FindFieldByNumber(73)->message_type();
+    ASSERT_EQ(like->name(), "Like");
+    ASSERT_EQ(like->field_count(), 3);
+    EXPECT_EQ(like->field(0)->name(), "live_id");
+    EXPECT_EQ(like->field(1)->name(), "joined_revision");
+    EXPECT_EQ(like->field(2)->name(), "event_id");
+    const auto* total = pb::Joined::descriptor()->FindFieldByNumber(6);
+    ASSERT_NE(total, nullptr);
+    EXPECT_TRUE(total->has_presence());
+    EXPECT_EQ(total->name(), "like_total");
+    const auto* kind = pb::InteractionAck::descriptor()->FindFieldByNumber(5);
+    ASSERT_NE(kind, nullptr);
+    EXPECT_EQ(kind->enum_type()->FindValueByNumber(2)->name(), "INTERACTION_LIKE");
+    auto* likes = pb::InteractionBatch::descriptor()->FindFieldByNumber(5);
+    ASSERT_NE(likes, nullptr);
+    EXPECT_EQ(likes->message_type()->name(), "LikeDelta");
     int mic_tag = 60;
     for (const auto* name : {"apply_mic", "decide_mic", "leave_mic", "mic_query", "mic_status",
                              "mic_requested", "mic_updated", "mic_changed"}) {
@@ -297,6 +314,66 @@ TEST(Signaling, MicAC26) {
     EXPECT_FALSE(valid());
 }
 
+TEST(Signaling, LikesAC06AC07AC16) {
+    using namespace livemesh::signaling;
+    namespace pb = livemesh::client::v1;
+    Envelope e;
+    e.set_version(1);
+    e.set_session_id("test");
+    e.set_room_id(1001);
+    e.set_request_id("like-1");
+    auto valid = [&] { return std::holds_alternative<Envelope>(
+        DecodeSession(e.SerializeAsString() + "\xa0\x06\x01")); };
+    e.mutable_like();
+    EXPECT_FALSE(valid());
+    auto* a = e.mutable_interaction_ack();
+    a->set_live_id("L1");
+    a->set_joined_revision(2);
+    a->set_event_id(std::string(16,'x'));
+    EXPECT_FALSE(valid());
+    a->set_kind(static_cast<pb::InteractionKind>(9));
+    EXPECT_FALSE(valid());
+    a->set_kind(pb::INTERACTION_LIKE);
+    EXPECT_TRUE(valid());
+    auto* b = e.mutable_interaction_batch();
+    b->set_live_id("L1");
+    b->set_joined_revision(2);
+    b->set_batch_id(1);
+    auto* l = b->mutable_likes();
+    l->set_total(10);
+    EXPECT_FALSE(valid());
+    l->set_delta(10);
+    EXPECT_TRUE(valid());
+    l->set_total(9);
+    EXPECT_FALSE(valid());
+    l->set_total(12);
+    l->set_delta(11);
+    EXPECT_FALSE(valid());
+    l->set_delta(2);
+    auto* c = b->add_chats();
+    c->set_text("hello");
+    c->set_user_id("B");
+    EXPECT_FALSE(valid());
+    auto* j = e.mutable_joined();
+    j->set_self_user_id("A");
+    j->set_room_title("room");
+    j->mutable_roster()->set_revision(2);
+    auto* m = j->mutable_roster()->add_members();
+    m->set_user_id("A");
+    m->set_role(pb::HOST);
+    j->set_like_total(0);
+    EXPECT_FALSE(valid());
+    j->mutable_live()->set_live_id("L1");
+    j->mutable_live()->set_phase(pb::LIVE);
+    j->mutable_live()->set_revision(2);
+    j->mutable_mic()->set_live_id("L1");
+    j->mutable_mic()->set_seat(1);
+    j->mutable_mic()->set_revision(1);
+    EXPECT_TRUE(valid());
+    j->clear_like_total();
+    EXPECT_FALSE(valid());
+}
+
 TEST(Signaling, ChatAC05AC06AC20) {
     using namespace livemesh::signaling;
     Envelope e;
@@ -309,6 +386,7 @@ TEST(Signaling, ChatAC05AC06AC20) {
     e.mutable_send_chat();
     EXPECT_FALSE(valid());
     auto* ack = e.mutable_interaction_ack();
+    ack->set_kind(livemesh::client::v1::INTERACTION_CHAT);
     ack->set_live_id("L1");
     ack->set_joined_revision(3);
     ack->set_event_id(std::string(16, 'x'));

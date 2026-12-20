@@ -44,6 +44,7 @@ message Envelope {
     SendChat send_chat = 70;
     InteractionAck interaction_ack = 71;
     InteractionBatch interaction_batch = 72;
+    Like like = 73;
   }
 }
 
@@ -54,19 +55,40 @@ message SendChat {
   string text = 4;
 }
 
+// One authenticated action. Neither identity nor quantity is client-supplied.
+message Like {
+  string live_id = 1;
+  uint64 joined_revision = 2;
+  bytes event_id = 3;
+}
+
+enum InteractionKind {
+  INTERACTION_UNSPECIFIED = 0;
+  INTERACTION_CHAT = 1;
+  INTERACTION_LIKE = 2;
+}
+
 // Sent only to the author. Acceptance does not imply delivery.
 message InteractionAck {
   string live_id = 1;
   uint64 joined_revision = 2;
   bytes event_id = 3;
   bool duplicate = 4;
+  InteractionKind kind = 5;
 }
 
 message InteractionBatch {
   string live_id = 1;
   uint64 joined_revision = 2; // Recipient's original join, not the latest roster.
   uint64 batch_id = 3;
+  // Exactly one of nonempty chats and likes must be present.
   repeated ChatMessage chats = 4;
+  LikeDelta likes = 5;
+}
+
+message LikeDelta {
+  uint32 delta = 1; // Visible since this membership began.
+  uint64 total = 2; // Entire live through the last event of this batch.
 }
 
 message ChatMessage {
@@ -84,6 +106,7 @@ message Joined {
   Roster roster = 3;
   LiveSnapshot live = 4;  // Absent before the first broadcast.
   MicChanged mic = 5;  // Present while live.
+  optional uint64 like_total = 6;  // Present while live, including zero.
 }
 
 message LeaveRoom {}

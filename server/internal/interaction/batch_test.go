@@ -91,11 +91,142 @@ func TestFlushAC10(t *testing.T) {
 	})
 }
 
+// If the consumer was delayed, the enqueue times still decide the batch boundary.
+func TestLikeDelayedFlushAC12AC13(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := fixture()
+		var b batches
+		h.members["B"].Deliver = b.collect
+		for k := range 5 {
+			like(h, "B", byte(k))
+		}
+		time.Sleep(99 * time.Millisecond)
+		for k := 5; k < 10; k++ {
+			like(h, "B", byte(k))
+		}
+		time.Sleep(200 * time.Millisecond)
+		go h.Run()
+		defer h.Close()
+		b.checkLikes(t, 1, 10, 10)
+	})
+}
+
+func (b *batches) checkLikes(t *testing.T, id int, delta uint32, total uint64) {
+	t.Helper()
+	synctest.Wait()
+	b.Lock()
+	defer b.Unlock()
+	if len(b.data) != id {
+		t.Fatalf("wanted %d batches, got %d", id, len(b.data))
+	}
+	if id == 0 {
+		return
+	}
+	m := b.data[id-1]
+	if m.BatchId != uint64(id) || len(m.Chats) != 0 || m.GetLikes().GetDelta() != delta || m.GetLikes().GetTotal() != total {
+		t.Fatal(m)
+	}
+}
+
+func TestLikeFlushAC01AC12AC13(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := fixture()
+		var b batches
+		h.members["B"].Deliver = b.collect
+		go h.Run()
+		defer h.Close()
+		like(h, "B", 1)
+		time.Sleep(99 * time.Millisecond)
+		like(h, "C", 1)
+		b.checkLikes(t, 0, 0, 0)
+		time.Sleep(time.Millisecond)
+		b.checkLikes(t, 1, 2, 2)
+		for k := byte(2); k <= 6; k++ {
+			like(h, "B", k)
+			like(h, "C", k)
+		}
+		b.checkLikes(t, 2, 10, 12)
+		like(h, "B", 7)
+		time.Sleep(100 * time.Millisecond)
+		like(h, "C", 7)
+		b.checkLikes(t, 3, 1, 13)
+		time.Sleep(100 * time.Millisecond)
+		b.checkLikes(t, 4, 1, 14)
+	})
+	for _, extra := range []int{0, 1} {
+		synctest.Test(t, func(t *testing.T) {
+			h := New(1001)
+			var b batches
+			h.Update("L12345", map[string]Member{
+				"B": {Endpoint: &Endpoint{Deliver: b.collect}, Joined: 1, Watching: true},
+				"C": {Endpoint: &Endpoint{}, Joined: 128, Watching: true},
+			})
+			// Queue before starting the consumer to expose accidental reads of a later total.
+			for k := range 10 {
+				user := "B"
+				if k >= 5-extra {
+					user = "C"
+				}
+				if like(h, user, byte(k)) != "LIKE_ACCEPTED" {
+					t.Fatal(k)
+				}
+			}
+			go h.Run()
+			defer h.Close()
+			n := 9 - extra
+			b.checkLikes(t, 1, uint32(n), uint64(n))
+			time.Sleep(100 * time.Millisecond)
+			b.checkLikes(t, 2, uint32(10-n), 10)
+		})
+	}
+}
+
+func TestLikeAudienceAC11AC14AC15AC17(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := New(1001)
+		var b, c batches
+		bob := Member{Endpoint: &Endpoint{Deliver: b.collect}, Joined: 2, Watching: true}
+		carol := Member{Endpoint: &Endpoint{Deliver: c.collect}, Joined: 3}
+		h.Update("L1", map[string]Member{"B": bob})
+		go h.Run()
+		defer h.Close()
+		like(h, "B", 1)
+		like(h, "B", 2)
+		if got := h.Update("L1", map[string]Member{"B": bob, "C": carol}); got.Total != 2 {
+			t.Fatal(got)
+		}
+		like(h, "B", 3)
+		send(h, "B", 1, "chat")
+		time.Sleep(50 * time.Millisecond)
+		synctest.Wait()
+		b.check(t, 1, "chat")
+		c.check(t, 1, "chat")
+		h.Update("L1", map[string]Member{"C": carol})
+		time.Sleep(50 * time.Millisecond)
+		synctest.Wait()
+		if len(c.data) != 2 || c.data[1].BatchId != 1 || c.data[1].GetLikes().GetDelta() != 1 || c.data[1].GetLikes().GetTotal() != 3 || len(b.data) != 1 {
+			t.Fatal("membership cut", c.data, b.data)
+		}
+		h.Update("L1", map[string]Member{"B": bob, "C": carol})
+		like(h, "B", 4)
+		h.Update("", nil)
+		h.Update("L2", map[string]Member{"B": bob, "C": carol})
+		if like(h, "B", 1) != "LIKE_ACCEPTED" {
+			t.Fatal("stale dedupe")
+		}
+		time.Sleep(100 * time.Millisecond)
+		synctest.Wait()
+		if len(c.data) != 3 || c.data[2].LiveId != "L2" || c.data[2].BatchId != 1 || c.data[2].GetLikes().GetTotal() != 1 {
+			t.Fatal(c.data)
+		}
+	})
+}
+
 func TestAudienceAC11AC12AC13(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := New(1001)
 		var b, c batches
-		one := Member{Endpoint: &Endpoint{Deliver: b.collect}, Joined: 2, Allowed: true}
+		one := Member{Endpoint: &Endpoint{Deliver: b.collect}, Joined: 2, Watching: true}
 		two := Member{Endpoint: &Endpoint{Deliver: c.collect}, Joined: 3}
 		go h.Run()
 		defer h.Close()

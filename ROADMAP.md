@@ -105,14 +105,14 @@ M0 的离线交换仅覆盖 `JoinRoom` / `Joined`、请求关联和错误处理�
 
 ### M2.3 弹幕与点赞
 
-**M2.3a 已验收。** 详见[弹幕场景](openspec/specs/live-chat/spec.md)、[慢连接边界](openspec/specs/room-membership/spec.md)、[关键设计](openspec/changes/archive/2026-12-20-add-live-chat/design.md)和[验证记录](openspec/changes/archive/2026-12-20-add-live-chat/tasks.md#验证记录)。弹幕只依赖本机身份、成员、场次与观看资格，发送和推送无需查库。[每条连接](server/internal/gateway/outbox.go)分开存放控制消息、弹幕回执和弹幕批次，优先写控制消息。发送回执只说明后台已受理，正文显示由批次推送决定。
+**M2.3a 与 M2.3b 均已验收。** 点赞见[正式规格](openspec/specs/live-likes/spec.md)与[三端验证记录](openspec/changes/archive/2026-12-20-add-live-likes/tasks.md#验证记录)。弹幕详见[验收场景](openspec/specs/live-chat/spec.md)、[慢连接边界](openspec/specs/room-membership/spec.md)、[关键设计](openspec/changes/archive/2026-12-20-add-live-chat/design.md)和[验证记录](openspec/changes/archive/2026-12-20-add-live-chat/tasks.md#验证记录)。弹幕只依赖本机身份、成员、场次与观看资格，发送和推送无需查库。[每条连接](server/internal/gateway/outbox.go)分开存放控制消息、共享互动回执、弹幕批次和点赞批次，优先写控制消息。发送回执只说明后台已受理，正文显示由批次推送决定。
 
 | 提案 | 交付 | 可独立验收的结果 |
 | --- | --- | --- |
 | M2.3a 弹幕 | 校验身份、房间、场次和文本，按事件编号去重并限流。分批广播，保留批内顺序 | B 发中文弹幕，A、B、C 正常连接各显示一次。重复请求不重发。未进房、旧场次、非法文本或超限均有明确结果。离房者收不到后续消息 |
-| M2.3b 点赞 | 复用互动通道，单独限制点赞频率。按场次和用户保留有效增量，按时间、条数或字节上限合批 | 固定时钟下 B 点 3 次、C 点 2 次，额外重放 B 的一个事件。正常情况下合计增加 5，能核对各自贡献。关播后迟到的点赞不会加到下一场 |
+| [M2.3b 点赞](openspec/changes/archive/2026-12-20-add-live-likes/proposal.md)（[已验收](openspec/changes/archive/2026-12-20-add-live-likes/tasks.md#开发者验收)） | 复用互动通道，单独限制点赞频率。按时间、条数或字节上限合批，公开本批增量和本场总数，后台按用户核对贡献 | 固定时钟下 B 点 3 次、C 点 2 次，额外重放 B 的一个事件。正常情况下合计增加 5，能核对各自贡献。关播后迟到的点赞不会加到下一场 |
 
-[弹幕](README.md#实时弹幕)允许在房主播和已获本场观看授权的在房观众发言。点赞的参与资格和限流阈值留待 M2.3b 确认。高频互动不逐条占用房间命令队列，离房和换场仍要及时取消旧资格。
+[弹幕](README.md#实时弹幕)允许在房主播和已获本场观看授权的在房观众发言。[点赞场景](openspec/specs/live-likes/spec.md)仅允许已获本场观看授权的在房观众使用 `like`，每次加 1，每人每场任意 5 秒内最多 10 次。高频互动不逐条占用房间命令队列，离房和换场仍要及时取消旧资格。
 
 ### M2.4 互动榜与热度榜
 

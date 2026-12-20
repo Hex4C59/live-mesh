@@ -14,11 +14,11 @@ import (
 // Peer is created once per authenticated connection. Its address, not the
 // display name or user ID alone, identifies the session that owns a seat.
 type Peer struct {
-	Chat     interaction.Endpoint
-	User     string
-	Notify   func(Update) // nonblocking enqueue, called on the actor
-	requests map[string]receipt
-	retired  bool // actor only
+	Interactions interaction.Endpoint
+	User         string
+	Notify       func(Update) // nonblocking enqueue, called on the actor
+	requests     map[string]receipt
+	retired      bool // actor only
 }
 
 // All payloads are immutable after a room turn. The gateway adds per-peer headers.
@@ -59,14 +59,16 @@ type Command struct {
 }
 
 type Result struct {
-	Seat      *pb.MicChanged
-	Mic       *pb.MicStatus
-	Watch     *pb.WatchStatus
-	Live      *pb.LiveSnapshot
-	Operation *pb.OperationStatus
-	Code      string
-	Changed   bool
-	Roster    *pb.Roster // immutable after creation
+	LikeTotal   *uint64
+	LikeSummary *interaction.Summary
+	Seat        *pb.MicChanged
+	Mic         *pb.MicStatus
+	Watch       *pb.WatchStatus
+	Live        *pb.LiveSnapshot
+	Operation   *pb.OperationStatus
+	Code        string
+	Changed     bool
+	Roster      *pb.Roster // immutable after creation
 }
 
 // A nonzero loss time marks an unexpected disconnect, not a regular departure.
@@ -110,33 +112,33 @@ type command struct {
 }
 
 type Actor struct {
-	chat        *interaction.Hub
-	profile     Profile
-	supportsRTC func() bool
-	commands    chan command
-	stops       chan command
-	jobs        chan MediaJob
-	events      chan MediaEvent
-	cleanup     chan command
-	stopped     chan struct{}
-	remaining   int
+	interactions *interaction.Hub
+	profile      Profile
+	supportsRTC  func() bool
+	commands     chan command
+	stops        chan command
+	jobs         chan MediaJob
+	events       chan MediaEvent
+	cleanup      chan command
+	stopped      chan struct{}
+	remaining    int
 }
 
-func newActor(profile Profile, chat *interaction.Hub) *Actor {
+func newActor(profile Profile, interactions *interaction.Hub) *Actor {
 	return &Actor{
-		chat:     chat,
-		profile:  profile,
-		commands: make(chan command, 32),
-		stops:    make(chan command, 2),
-		cleanup:  make(chan command, 2),
-		jobs:     make(chan MediaJob, 32),
-		events:   make(chan MediaEvent),
-		stopped:  make(chan struct{}),
+		interactions: interactions,
+		profile:      profile,
+		commands:     make(chan command, 32),
+		stops:        make(chan command, 2),
+		cleanup:      make(chan command, 2),
+		jobs:         make(chan MediaJob, 32),
+		events:       make(chan MediaEvent),
+		stopped:      make(chan struct{}),
 	}
 }
 
-func New(profile Profile, media Media, chat *interaction.Hub) *Actor {
-	a := newActor(profile, chat)
+func New(profile Profile, media Media, interactions *interaction.Hub) *Actor {
+	a := newActor(profile, interactions)
 	a.supportsRTC = media.SupportsRTC
 	go func() {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -194,7 +196,7 @@ type member struct {
 }
 
 type state struct {
-	chat              audiencePublisher
+	interactions      audiencePublisher
 	profile           Profile
 	seatRevision      uint64
 	seat              *micApplication
@@ -209,12 +211,12 @@ type state struct {
 }
 
 func (a *Actor) run() {
-	go a.chat.Run()
-	defer a.chat.Close()
+	go a.interactions.Run()
+	defer a.interactions.Close()
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	s := state{
-		chat:              a.chat,
+		interactions:      a.interactions,
 		profile:           a.profile,
 		micByID:           make(map[string]*micApplication),
 		micByUser:         make(map[string]*micApplication),
@@ -268,14 +270,27 @@ func (a *Actor) run() {
 			r = s.remove(c.peer, c.departure)
 		}
 		r.Changed = before != s.revision
+		joined := c.Action == Join && r.Changed && r.Code == "JOINED"
+		var ready chan struct{}
+		if c.Action == Join && r.Code == "JOINED" {
+			// Snapshot and subscription share a cut. Delay only the new member's
+			// batches until the join reply has entered its control queue.
+			var total uint64
+			if joined {
+				ready = make(chan struct{})
+				total = s.publishAudience(ready).Total
+			} else {
+				total = s.interactions.Total()
+			}
+			if r.Live.GetPhase() == pb.LivePhase_LIVE {
+				r.LikeTotal = &total
+			}
+		}
 		if c.reply != nil {
 			c.reply(r)
 		}
-		joined := c.Action == Join && r.Changed && r.Code == "JOINED"
-		// Queue the joiner's reply before enabling delivery, then make the
-		// new audience visible before anyone can react to the roster.
-		if joined {
-			s.publishAudience(nil)
+		if ready != nil {
+			close(ready)
 		}
 		if r.Changed {
 			for _, m := range s.members {

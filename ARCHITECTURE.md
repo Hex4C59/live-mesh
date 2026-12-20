@@ -11,7 +11,7 @@
 - [业务信令 v1](shared/protobuf/client/v1/signaling.proto) 在同一个信封内按载荷区分 `Connect`、`Connected`、`Ping`、`Pong` 和 `Error`，建连时无需房间号。登录后用 `JoinRoom` / `Joined` 和 `LeaveRoom` / `Left` 进退房。后台用 `RoomSnapshot` 推送完整名单。原有[离线互通测试](README.md#单独运行离线互通测试)仍独立执行。
 - [房间资料](server/internal/roomstore/store.go)用独立 PostgreSQL 保存 1001 的标题、主播和资料版本。停服维护时按版本改名，后台在监听前一次读取，关闭数据库连接后传给网关与房间。运行期进房与权限校验不查库。登录后的 [独立查询](server/internal/roomquery/reader.go)可在缓存未命中时限额查库。资料版本与成员、场次、麦位版本分别维护。见[管理命令](README.md#初始化房间资料)。
 - [预置房间](server/internal/room/actor.go)由一个 Go 协程串行处理。A 为主播，B 和可选的 C 为观众，成员按已认证用户标识及本次会话绑定。仅实际增减成员时递增版本，给本人排入回复后再向其他成员投递快照。普通命令队列容量为 32，关播与连接清理各有容量为 2 的独立队列。本机小房间中，完整名单便于核对同一版本，人数扩展时须重评传输成本。
-- [每条连接的写入协程](server/internal/gateway/outbox.go)优先发送控制消息，弹幕回执与批次各有独立队列。控制队列满或写入失败（含 2 秒超时）只断开该连接。弹幕批次队列满时只丢新批。回收成员后才释放登录身份。
+- [每条连接的写入协程](server/internal/gateway/outbox.go)优先发送控制消息，1 个互动私有回复位置、2 个弹幕批和 2 个点赞批轮流取用。控制队列满或写入失败（含 2 秒超时）只断开该连接。某类批次队列满时只丢该连接该类的新批。回收成员后才释放登录身份。
 - [Windows 控制台](client/src/console.cpp)读取当前可用的输入并显示结构化事件。[会话层](client/libs/session/src/session.cpp)独立关联心跳和房间请求，进退房、场次、观看和麦位命令共用一个待答位置，5 秒内没收到确认则断开。独立的 `get-room` 查询有自己的 5 秒等待时间，超时后仍可继续操作。名单、场次和麦位按各自版本更新。详见 [M1.2 双窗口核对](README.md#双窗口核对)。
 - [四席位转发练习](docs/baseline.md#旧练习的测试记录)已移出构建。旧版会议方案只作端侧场景参考。
 - [M1.3 本机演示](README.md#开播与关播演示)用[房间内的场次记录](server/internal/room/live.go)保存当前公开状态和历史操作。[模拟适配器](server/internal/adapters/mock.go)独立消费任务，以站内事件通知房间。客户端无权提交这些事件。房间不等待模拟结果，32 个媒体任务位置中为关播预留一位，每个在途或获准的观看和连麦授权另留一位用于个人清理。
@@ -149,7 +149,9 @@ sequenceDiagram
 
 ## 热点房间
 
-**M2.3a 本机弹幕**　房间只在成员、场次和观看资格变化时发布[资格快照](server/internal/room/chat.go)。[互动入口](server/internal/interaction/chat.go)核对当前连接及首次进房版本，独立限流和去重。受理顺序由同一个短临界区决定。每人每场任意 5 秒最多 3 条，按用户和场次保留 60 秒已受理事件。[合批](server/internal/interaction/batch.go)在首条满 50 毫秒、满 4 条或正文达 768 字节时刷新。每个连接独立保留 16 条控制消息、1 条私有弹幕回复和 2 个弹幕批次，控制优先。互动积压时只丢该接收者的新批次。直播期间全体在房成员可收看，主播在房即可发言，观众须已取得本次进房的本场观看授权。
+**M2.3b 本机点赞**　仅持有本场、本次进房观看授权的在房观众可点赞。主播和未获准成员可看总数。房间发布资格时同步取得进房初值，互动处理器在同一把锁内决定是否首次受理、更新本场总数及按人的贡献。每人每场任意 5 秒最多 10 次，60 秒内按事件号去重，弹幕另算。每批从首笔起满 100 毫秒、满 10 笔或达到 256 字节有效载荷即发出。晚进房只收到本次进房以来的增量，累计数取该批末尾的本场总数。进房和新批次都能校正漏批造成的差额。关播时取出总数与个人贡献，在房间协程外写入后台日志。新场从 0 开始，重启不恢复。
+
+**M2.3a 本机弹幕**　房间只在成员、场次和观看资格变化时发布[资格快照](server/internal/room/interaction.go)。[互动入口](server/internal/interaction/hub.go)核对当前连接及首次进房版本，独立限流和去重。受理顺序由同一个短临界区决定。每人每场任意 5 秒最多 3 条，按用户和场次保留 60 秒已受理事件。[合批](server/internal/interaction/batch.go)在首条满 50 毫秒、满 4 条或正文达 768 字节时刷新。每个连接独立保留 16 条控制消息、1 条共享互动私有回复和两种互动各 2 个批次，控制优先。互动积压时只丢该接收者的新批次。直播期间全体在房成员可收看，主播在房即可发言，观众须已取得本次进房的本场观看授权。
 
 **控制命令串行，网络写入和批量广播并行。** 每个活跃房间仅一个 Goroutine 写业务状态，通过有界邮箱接收消息，无需给房间字段加锁。Actor 将外部 I/O 交给有并发上限的执行器，完成通知带操作 ID、场次和版本回到邮箱。过期结果不得覆盖新状态。关播预留处理容量，房间空闲且无未决操作后回收。
 
@@ -234,7 +236,8 @@ M2.1 仅房间资料持久化，M1 在线状态仍随进程退出而丢失。下
 | M1.5 麦位协商 | `ApplyMic`、`DecideMic`、`LeaveMic`、`GetMicStatus`（60–63） | `MicStatus`、`MicRequested`、`MicUpdated`、`MicChanged`（64–67） | 申请号、场次、席位、结果和版本。`Joined.mic`（5）携带直播中公开麦位。请求按会话与请求号去重 |
 | 后续真实媒体接入候选 | `Publish`、`Unpublish`、`Subscribe`、`Unsubscribe` | `MediaGrant`、`StreamChanged`、`MediaRevoked` | 媒体引用、用途、接入协议、地址及可选凭据、有效期。私发给获准连接 |
 | M2.3a 弹幕 | `SendChat`（70） | `InteractionAck`（71）、`InteractionBatch`（72） | 本次进房版本、场次、事件号、重复标识、批次号与公开文字 |
-| 后续互动 | `Like` | `InteractionAck`、`InteractionBatch`、`DegradationChanged` | 点赞增量与降级档位 |
+| M2.3b 直播点赞 | `Like`（73） | `InteractionAck`（71）、`InteractionBatch`（72）、`Joined.like_total`（6） | 回执标明互动种类，按类型分批，点赞推送带本批增量与本场总数 |
+| 后续互动降级 | — | `DegradationChanged` | 降级档位与恢复 |
 | 榜单 | `GetHotRooms`、`GetRoomRank` | `RankSnapshot`、`RankDelta` | 榜类型、窗口、Top K、名次、分值、快照时间与版本 |
 | 通用失败 | 任一请求 | `Error` | 请求 ID、错误码、可否重试、建议等待时间 |
 

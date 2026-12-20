@@ -25,23 +25,25 @@ type delivery struct {
 	sent    chan struct{} // nil for unsolicited snapshots
 }
 
+type batchQueue struct {
+	queue            chan delivery
+	dropped, expired atomic.Uint64
+}
 type outbox struct {
 	control     chan delivery
 	receipt     chan delivery
-	batches     chan delivery
+	chat, likes batchQueue
 	wake        chan struct{}
 	cancel      context.CancelCauseFunc
 	done        chan struct{}
-	preferBatch bool // writer only
-	dropped     atomic.Uint64
-	expired     atomic.Uint64
+	turn        int // writer only
 	log         *slog.Logger
 }
 
 func newOutbox(cancel context.CancelCauseFunc, log *slog.Logger) *outbox {
 	return &outbox{
 		control: make(chan delivery, 16), receipt: make(chan delivery, 1),
-		batches: make(chan delivery, 2), wake: make(chan struct{}, 1),
+		chat: batchQueue{queue: make(chan delivery, 2)}, likes: batchQueue{queue: make(chan delivery, 2)}, wake: make(chan struct{}, 1),
 		cancel: cancel, done: make(chan struct{}), log: log,
 	}
 }
@@ -70,18 +72,26 @@ func (o *outbox) reply(message *pb.Envelope, sent chan struct{}) {
 	o.signal()
 }
 
+func (o *outbox) stream(b *pb.InteractionBatch) (*batchQueue, string) {
+	if b.GetLikes() != nil {
+		return &o.likes, "like"
+	}
+	return &o.chat, "chat"
+}
+
 func (o *outbox) push(message *pb.Envelope, invalid <-chan struct{}) {
+	q, _ := o.stream(message.GetInteractionBatch())
 	select {
 	case <-invalid:
-		o.expired.Add(1)
+		q.expired.Add(1)
 		return
 	default:
 	}
 	select {
-	case o.batches <- delivery{message: message, invalid: invalid}:
+	case q.queue <- delivery{message: message, invalid: invalid}:
 		o.signal()
 	default:
-		o.dropped.Add(1)
+		q.dropped.Add(1)
 	}
 }
 
@@ -93,27 +103,17 @@ func (o *outbox) next() (delivery, bool) {
 		return d, true
 	default:
 	}
-	if o.preferBatch {
+	channels := [...]chan delivery{o.receipt, o.chat.queue, o.likes.queue}
+	for n := range channels {
+		i := (o.turn + n) % len(channels)
 		select {
-		case d := <-o.batches:
-			o.preferBatch = false
+		case d := <-channels[i]:
+			o.turn = (i + 1) % len(channels)
 			return d, true
 		default:
 		}
 	}
-	select {
-	case d := <-o.receipt:
-		o.preferBatch = true
-		return d, true
-	default:
-	}
-	select {
-	case d := <-o.batches:
-		o.preferBatch = false
-		return d, true
-	default:
-		return delivery{}, false
-	}
+	return delivery{}, false
 }
 
 func (o *outbox) writeLoop(ctx context.Context, c socket) {
@@ -137,8 +137,9 @@ func (o *outbox) writeLoop(ctx context.Context, c socket) {
 		select {
 		case <-d.invalid:
 			if batch != nil {
-				o.log.Info("chat_skip", "live_id", batch.LiveId, "batch_id", batch.BatchId,
-					"reason", "subscription_ended", "chat_expired", o.expired.Add(1))
+				q, kind := o.stream(batch)
+				o.log.Info(kind+"_skip", "live_id", batch.LiveId, "batch_id", batch.BatchId,
+					"reason", "subscription_ended", kind+"_expired", q.expired.Add(1))
 			}
 			continue
 		default:
@@ -154,7 +155,12 @@ func (o *outbox) writeLoop(ctx context.Context, c socket) {
 			close(d.sent)
 		}
 		if batch != nil {
-			o.log.Info("chat_batch", "live_id", batch.LiveId, "batch_id", batch.BatchId, "messages", len(batch.Chats), "chat_dropped", o.dropped.Load())
+			q, kind := o.stream(batch)
+			n := len(batch.Chats)
+			if batch.Likes != nil {
+				n = int(batch.Likes.Delta)
+			}
+			o.log.Info(kind+"_batch", "live_id", batch.LiveId, "batch_id", batch.BatchId, "messages", n, kind+"_dropped", q.dropped.Load())
 		}
 	}
 }

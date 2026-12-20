@@ -14,4 +14,4 @@ Go 后台的内部实现。
 | [`testdb/`](testdb/AGENTS.md) | 目录 | 仅供集成测试使用的 PostgreSQL 与 Redis 隔离环境，详见其内部 AGENTS.md |
 | `room/` | 目录 | 预置房间、成员、角色、场次、观看授权与麦位的串行管理，详见其内部 AGENTS.md |
 | [`adapters/`](adapters/AGENTS.md) | 目录 | 进程内模拟发布、观看、麦位、换发、就绪和撤权，详见其内部 AGENTS.md |
-| [`interaction/`](interaction/AGENTS.md) | 目录 | 实时弹幕，详见其内部 AGENTS.md |
+| [`interaction/`](interaction/AGENTS.md) | 目录 | 实时弹幕、点赞计数与分批推送，详见其内部 AGENTS.md |

@@ -62,6 +62,7 @@ struct MicTest : testing::Test {
             m->set_user_id(user);
             m->set_role(*user == 'A' ? pb::HOST : pb::VIEWER);
         }
+        j->set_like_total(0);
         auto* l = j->mutable_live();
         l->set_live_id("L1");
         l->set_phase(pb::LIVE);
