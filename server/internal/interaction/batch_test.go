@@ -155,7 +155,7 @@ func TestLikeFlushAC01AC12AC13(t *testing.T) {
 	})
 	for _, extra := range []int{0, 1} {
 		synctest.Test(t, func(t *testing.T) {
-			h := New(1001)
+			h := New(1001, nil)
 			var b batches
 			h.Update("L12345", map[string]Member{
 				"B": {Endpoint: &Endpoint{Deliver: b.collect}, Joined: 1, Watching: true},
@@ -183,7 +183,7 @@ func TestLikeFlushAC01AC12AC13(t *testing.T) {
 
 func TestLikeAudienceAC11AC14AC15AC17(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		h := New(1001)
+		h := New(1001, nil)
 		var b, c batches
 		bob := Member{Endpoint: &Endpoint{Deliver: b.collect}, Joined: 2, Watching: true}
 		carol := Member{Endpoint: &Endpoint{Deliver: c.collect}, Joined: 3}
@@ -224,7 +224,7 @@ func TestLikeAudienceAC11AC14AC15AC17(t *testing.T) {
 
 func TestAudienceAC11AC12AC13(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		h := New(1001)
+		h := New(1001, nil)
 		var b, c batches
 		one := Member{Endpoint: &Endpoint{Deliver: b.collect}, Joined: 2, Watching: true}
 		two := Member{Endpoint: &Endpoint{Deliver: c.collect}, Joined: 3}

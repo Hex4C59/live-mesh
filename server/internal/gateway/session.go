@@ -12,6 +12,7 @@ import (
 	"time"
 
 	pb "github.com/Hex4C59/live-mesh/generated/go/client/v1"
+	"github.com/Hex4C59/live-mesh/server/internal/interaction"
 	"github.com/Hex4C59/live-mesh/server/internal/room"
 	"github.com/Hex4C59/live-mesh/server/internal/signaling"
 	"github.com/coder/websocket"
@@ -27,6 +28,7 @@ const (
 // Each connection owns its state. Only the registry and counters are shared.
 type session struct {
 	querying atomic.Bool
+	rank     atomic.Pointer[interaction.Access]
 	reads    sync.WaitGroup
 	out      *outbox
 	peer     *room.Peer
@@ -203,6 +205,26 @@ func (s *Server) dispatch(ctx context.Context, x *session, req *pb.Envelope, now
 		}
 		x.out.reply(res, sent)
 		return disposition{keep: true, code: code, sent: sent, fields: fields}
+	case req.GetGetRoomRank() != nil:
+		m := req.GetGetRoomRank()
+		access, code := s.lobby.Rank(x.peer, req.RoomId, m)
+		if code != "" {
+			return reply(code, true)
+		}
+		if m.Limit < 1 || m.Limit > 50 {
+			return reply("INVALID_RANK_LIMIT", true)
+		}
+		if prev := x.rank.Load(); prev != nil {
+			select {
+			case <-prev.Invalid:
+			default:
+				return reply("ROOM_BUSY", true)
+			}
+		}
+		x.rank.Store(&access)
+		x.reads.Add(1)
+		go s.readRank(ctx, x, req, &access)
+		return disposition{keep: true, code: "RANK_STARTED"}
 	case req.GetGetRoom() != nil:
 		if req.RoomId == 0 {
 			return disposition{code: "INVALID_ENVELOPE"}

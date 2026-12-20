@@ -156,6 +156,34 @@ DecodeResult Parse(const std::string& data) {
     if (response.request_id().empty()) return DecodeError::InvalidEnvelope;
     return response;
 }
+bool ValidRank(const client::v1::RankSnapshot& s) {
+    if (s.live_id().empty() || !s.joined_revision() || !s.limit() || s.limit() > 50 ||
+        s.as_of_ms() <= 0 || s.entries_size() > static_cast<int>(s.limit()) ||
+        s.entries().empty() != (s.version() == 0))
+        return false;
+    auto valid = [](const client::v1::RankEntry& row) {
+        return (row.user_id() == "B" || row.user_id() == "C") && row.score() &&
+               row.score() < (1ULL << 53) && row.position() && row.position() <= 2;
+    };
+    auto precedes = [](const auto& a, const auto& b) {
+        return a.user_id() != b.user_id() &&
+               (a.score() > b.score() || (a.score() == b.score() && a.user_id() < b.user_id()));
+    };
+    for (int i = 0; i < s.entries_size(); ++i) {
+        const auto& row = s.entries(i);
+        if (!valid(row) || row.position() != static_cast<unsigned>(i + 1) ||
+            (i && !precedes(s.entries(i - 1), row)))
+            return false;
+    }
+    if (!s.has_self()) return true;
+    const auto& self = s.self();
+    if (!valid(self)) return false;
+    if (self.position() > s.limit())
+        return s.entries_size() == static_cast<int>(s.limit()) && precedes(s.entries(s.entries_size() - 1), self);
+    if (self.position() > static_cast<unsigned>(s.entries_size())) return false;
+    const auto& listed = s.entries(static_cast<int>(self.position() - 1));
+    return listed.user_id() == self.user_id() && listed.score() == self.score();
+}
 }  // namespace
 
 bool ValidChatText(const std::string& text) { return ValidLine(text, 300); }
@@ -164,6 +192,11 @@ DecodeResult DecodeSession(const std::string& data) {
     auto result = Parse(data);
     const auto* response = std::get_if<Envelope>(&result);
     if (!response) return result;
+    if (response->has_rank_snapshot()) {
+        if (!response->room_id() || response->session_id().empty() || !ValidRank(response->rank_snapshot()))
+            return DecodeError::InvalidEnvelope;
+        return result;
+    }
     if (response->has_interaction_ack() || response->has_interaction_batch()) {
         if (!response->room_id() || response->session_id().empty()) return DecodeError::InvalidEnvelope;
         if (response->has_interaction_ack()) {

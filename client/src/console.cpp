@@ -38,6 +38,14 @@ std::optional<Command> Parse(const std::string& line) {
         if (input.get() == ' ') std::getline(input, command.text);
         return command;
     }
+    if (verb == "rank") {
+        Command cmd{Action::Rank};
+        if (!(input >> number)) return cmd;
+        auto* end = number.data() + number.size();
+        auto [ptr, err] = std::from_chars(number.data(), end, cmd.limit);
+        if (err == std::errc{} && ptr == end && cmd.limit && cmd.limit <= 50 && !(input >> tail))
+            return cmd;
+    }
     if (verb == "like" && !(input >> tail)) return Command{Action::Like};
     if (verb == "quit" && !(input >> tail)) return Command{Action::Quit};
     if (verb == "start" && !(input >> tail)) return Command{Action::Start};
@@ -68,7 +76,7 @@ std::optional<Command> Parse(const std::string& line) {
         }
     }
     Print(
-        "COMMANDS  chat <text> | like | get-room <room> | join <room> [nickname] | leave <room> | start | stop <live_id> | "
+        "COMMANDS  chat <text> | like | rank [K] | get-room <room> | join <room> [nickname] | leave <room> | start | stop <live_id> | "
         "op <operation_id> | watch-status <watch_id> | mic-apply <live> | mic-approve <live> <id> | mic-reject <live> <id> | "
         "mic-leave <live> <id> | mic-status <id> | quit");
     return {};
@@ -150,6 +158,17 @@ std::optional<Command> Console::ReadCommand() {
 void Console::Present(const Event& e) {
     std::ostringstream out;
     switch (e.kind) {
+        case Kind::Rank: {
+            const auto& r = e.rank;
+            out << "RANK live=" << r.live << " version=" << r.version << " as_of_ms=" << r.as_of_ms
+                << " lag_ms=" << r.lag_ms << " count=" << r.entries.size();
+            for (const auto& row : r.entries)
+                out << "\n" << row.position << " " << row.user << " " << row.score;
+            out << "\nSELF ";
+            if (r.self) out << r.self->position << " " << r.self->user << " " << r.self->score;
+            else out << "UNRANKED";
+            break;
+        }
         case Kind::LikeAccepted:
             out << "LIKE_ACCEPTED";
             break;
@@ -229,7 +248,7 @@ void Console::Present(const Event& e) {
         case Kind::Ignored:
             return;
     }
-    if (!e.request.empty()) out << " " << e.request;
+    if (e.kind != Kind::Rank && !e.request.empty()) out << " " << e.request;
     if (e.kind == Kind::Profile)
         out << " room=" << e.profile.room << " title=" << std::quoted(e.profile.title)
             << " owner=" << e.profile.owner << " profile_version=" << e.profile.version;

@@ -9,7 +9,7 @@
 | [`invalidation.go`](invalidation.go) | 文件 | 提交后提高版本下限、发布变更及订阅清除本机旧值 |
 | [`invalidation_test.go`](invalidation_test.go) | 文件 | 验证订阅、撤销旧缓存、大版本、迟到回填和陈旧时限 |
 | [`process_test.go`](process_test.go) | 文件 | 独立读取进程的冷查屏障和数据库侧计数对照 |
-| [`redis.go`](redis.go) | 文件 | Redis 配置、带版本的读写与限时共享缓存 |
+| [`redis.go`](redis.go) | 文件 | 使用公共配置创建查房连接，按版本读写限时共享缓存 |
 | [`redis_test.go`](redis_test.go) | 文件 | 在真实 Redis 和 PostgreSQL 验证逐级读取、有效期及统计 |
 | [`budget.go`](budget.go) | 文件 | 同时回源上限与滚动一秒的启动次数 |
 | [`local.go`](local.go) | 文件 | 有界 LRU、资料版本下限及到期检查 |

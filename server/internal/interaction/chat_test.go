@@ -31,7 +31,7 @@ func send(h *Hub, user string, n byte, s string) string {
 }
 
 func fixture() *Hub {
-	h := New(1001)
+	h := New(1001, nil)
 	h.Update("L1", map[string]Member{
 		"B": {Endpoint: &Endpoint{}, Joined: 2, Watching: true},
 		"C": {Endpoint: &Endpoint{}, Joined: 3, Watching: true},

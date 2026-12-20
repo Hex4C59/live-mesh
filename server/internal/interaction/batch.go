@@ -145,6 +145,7 @@ func broadcast(live string, seq uint64, events []event) {
 // The actor stops admission before shutting the worker down.
 func (h *Hub) Close() {
 	h.Update("", nil)
+	h.ranks.Close()
 	close(h.stop)
 	<-h.done
 	for len(h.likes) > 0 {

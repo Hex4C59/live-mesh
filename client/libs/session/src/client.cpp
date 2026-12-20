@@ -145,6 +145,7 @@ void Run(const std::string& endpoint, std::string token, std::optional<unsigned>
     BeginRead(socket.get(), *events);
     while (!stop.load()) {
         while (const auto expired = state.ExpireInteraction(Clock::now())) ui.Present(*expired);
+        if (state.ExpireRank(Clock::now())) ui.Present({Kind::Rejected, {}, {}, "RANK_QUERY_TIMEOUT"});
         if (state.ExpireQuery(Clock::now())) ui.Present({Kind::Rejected, {}, {}, "PROFILE_QUERY_TIMEOUT"});
         auto ping = state.Poll(Clock::now());
         if (!ping.empty()) Send(socket.get(), *events, std::move(ping));
@@ -154,6 +155,8 @@ void Run(const std::string& endpoint, std::string token, std::optional<unsigned>
                 const auto data = state.Issue(*cmd, Clock::now());
                 if (!data.empty()) {
                     Send(socket.get(), *events, data);
+                } else if (cmd->action == Action::Rank) {
+                    ui.Present({Kind::Rejected, {}, {}, state.RankError()});
                 } else if (cmd->action == Action::Chat || cmd->action == Action::Like) {
                     ui.Present({Kind::Rejected, {}, {}, state.InteractionError()});
                 } else if (cmd->action == Action::GetRoom && state.QueryPending()) {

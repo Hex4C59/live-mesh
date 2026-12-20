@@ -18,6 +18,7 @@
 | [`room-profile-query/`](room-profile-query/AGENTS.md) | 目录 | 已验收的登录后房间资料查询与多级缓存规格，详见其内部 AGENTS.md |
 | [`live-chat/`](live-chat/AGENTS.md) | 目录 | 已验收的实时弹幕、分批推送和慢连接隔离规格，详见其内部 AGENTS.md |
 | [`live-likes/`](live-likes/AGENTS.md) | 目录 | 已验收的直播点赞、合批和累计数校正规格，详见其内部 AGENTS.md |
+| [`live-interaction-rank/`](live-interaction-rank/AGENTS.md) | 目录 | 已验收的本场互动计分、排名查询与故障核对规格，详见其内部 AGENTS.md |
 
 ## 模块约束
 

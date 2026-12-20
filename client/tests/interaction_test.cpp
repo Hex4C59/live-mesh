@@ -395,4 +395,150 @@ TEST_F(InteractionTest, LikeTotalsAC14AC15AC16AC17) {
     fresh.mutable_interaction_batch()->set_live_id("L2");
     EXPECT_EQ(receive(fresh).likes.total, 1u);
 }
+pb::Envelope rankReply(int n, int revision = 2) {
+    auto e = frame("rank-" + std::to_string(n));
+    auto* r = e.mutable_rank_snapshot();
+    r->set_joined_revision(revision);
+    r->set_live_id("L1");
+    r->set_limit(10);
+    r->set_as_of_ms(1000);
+    r->set_lag_ms(20);
+    return e;
+}
+
+TEST_F(InteractionTest, RankInputAC06AC08) {
+    Command cmd{Action::Rank};
+    EXPECT_TRUE(s.Issue(cmd, base).empty());
+    EXPECT_EQ(s.RankError(), "NOT_IN_ROOM");
+    enter(1, 2, false);
+    EXPECT_TRUE(s.Issue(cmd, base).empty());
+    EXPECT_EQ(s.RankError(), "LIVE_NOT_ACTIVE");
+    auto live = frame("live-event-2");
+    auto* l = live.mutable_live_snapshot();
+    l->set_live_id("L1");
+    l->set_phase(pb::LIVE);
+    l->set_revision(2);
+    receive(live);
+    EXPECT_EQ(cmd.limit, 10u);
+    int n = 0;
+    for (auto k : {0u, 51u, 10u, 1u, 50u}) {
+        cmd.limit = k;
+        auto data = s.Issue(cmd, base);
+        if (k == 0 || k > 50) {
+            EXPECT_TRUE(data.empty());
+            EXPECT_FALSE(s.RankPending());
+            continue;
+        }
+        pb::Envelope req;
+        ASSERT_TRUE(req.ParseFromString(data));
+        EXPECT_EQ(req.request_id(), "rank-" + std::to_string(++n));
+        EXPECT_EQ(req.session_id(), "user");
+        EXPECT_EQ(req.room_id(), 1001u);
+        EXPECT_EQ(req.get_room_rank().joined_revision(), 2u);
+        EXPECT_EQ(req.get_room_rank().live_id(), "L1");
+        EXPECT_EQ(req.get_room_rank().limit(), k);
+        auto e = rankReply(n);
+        e.mutable_rank_snapshot()->set_limit(k);
+        const auto event = receive(e);
+        ASSERT_EQ(event.kind, Kind::Rank);
+        EXPECT_TRUE(event.rank.entries.empty());
+        EXPECT_FALSE(event.rank.self);
+        EXPECT_EQ(event.rank.lag_ms, 20u);
+    }
+}
+
+TEST_F(InteractionTest, RankCorrelationAC17AC18) {
+    enter();
+    ASSERT_FALSE(s.Issue({Action::Rank}, base).empty());
+    for (int i = 0; i < 9; ++i) {
+        auto e = rankReply(1);
+        auto* r = e.mutable_rank_snapshot();
+        switch (i) {
+            case 0: e.set_session_id("other"); break;
+            case 1: e.set_request_id("rank-2"); break;
+            case 2: e.set_room_id(1002); break;
+            case 3: r->set_joined_revision(3); break;
+            case 4: r->set_live_id("L2"); break;
+            case 5: r->set_limit(1); break;
+            case 6: e.set_request_id("rank-01"); break;
+            case 7: {
+                r->set_version(1);
+                auto* row = r->add_entries();
+                row->set_user_id("B");
+                row->set_score(1);
+                row->set_position(1);
+                *r->mutable_self() = *row;
+                break;
+            }
+            case 8: e.clear_session_id(); e.clear_room_id(); e.mutable_error()->set_code("UNKNOWN"); break;
+        }
+        try {
+            receive(e);
+            FAIL() << i;
+        } catch (const std::runtime_error& err) {
+            EXPECT_STREQ(err.what(), i < 7 ? "CORRELATION_MISMATCH" : "INVALID_ENVELOPE") << i;
+        }
+    }
+}
+
+TEST_F(InteractionTest, RankConcurrentTimeoutAC14AC15) {
+    enter();
+    EXPECT_FALSE(s.Issue({Action::Rank}, base).empty());
+    EXPECT_TRUE(s.Issue({Action::Rank}, base).empty());
+    EXPECT_EQ(s.RankError(), "RANK_QUERY_PENDING");
+    EXPECT_FALSE(s.Issue({Action::GetRoom, 1001}, base + 1s).empty());
+    EXPECT_EQ(receive(send(base + 1s), base + 1s).kind, Kind::ChatAccepted);
+    EXPECT_EQ(receive(like(base + 1s), base + 1s).kind, Kind::LikeAccepted);
+    EXPECT_FALSE(s.ExpireRank(base + 4999ms));
+    pb::Envelope ping;
+    ASSERT_TRUE(ping.ParseFromString(s.Poll(base + 5s)));
+    EXPECT_TRUE(ping.has_ping());
+    EXPECT_EQ(s.Next(), base + 5s);
+    EXPECT_TRUE(s.ExpireRank(base + 5s));
+    EXPECT_FALSE(s.ExpireRank(base + 5s));
+    EXPECT_TRUE(s.Poll(base + 5s).empty());
+    ASSERT_TRUE(s.QueryPending());
+    EXPECT_FALSE(s.Issue({Action::Rank}, base + 5s).empty());
+    EXPECT_EQ(receive(rankReply(1), base + 5s).kind, Kind::Ignored);
+    auto err = frame("rank-1");
+    err.clear_session_id();
+    err.clear_room_id();
+    err.mutable_error()->set_code("RANK_UNAVAILABLE");
+    EXPECT_EQ(receive(err, base + 5s).kind, Kind::Ignored);
+    EXPECT_TRUE(s.RankPending());
+    err.set_request_id("rank-2");
+    EXPECT_EQ(receive(err, base + 5s).error, "RANK_UNAVAILABLE");
+    EXPECT_FALSE(s.Issue({Action::Rank}, base + 5s).empty());
+    EXPECT_EQ(receive(rankReply(3), base + 10s).error, "RANK_QUERY_TIMEOUT");
+    EXPECT_FALSE(s.ExpireRank(base + 10s));
+}
+
+TEST_F(InteractionTest, RankInvalidationAC16) {
+    enter();
+    s.Issue({Action::Leave, 1001}, base);
+    ASSERT_FALSE(s.Issue({Action::Rank}, base).empty());
+    auto left = frame("room-2");
+    left.mutable_left()->set_revision(3);
+    receive(left);
+    EXPECT_FALSE(s.RankPending());
+    enter(3, 4);
+    ASSERT_FALSE(s.Issue({Action::Rank}, base).empty());
+    EXPECT_EQ(receive(rankReply(1)).kind, Kind::Ignored);
+    auto l = frame("live-event-3");
+    auto* snap = l.mutable_live_snapshot();
+    snap->set_live_id("L1");
+    snap->set_revision(3);
+    snap->set_phase(pb::ENDED);
+    receive(l);
+    EXPECT_FALSE(s.RankPending());
+    snap->set_live_id("L2");
+    snap->set_phase(pb::LIVE);
+    snap->set_revision(5);
+    receive(l);
+    ASSERT_FALSE(s.Issue({Action::Rank}, base).empty());
+    EXPECT_EQ(receive(rankReply(2, 4)).kind, Kind::Ignored);
+    auto fresh = rankReply(3, 4);
+    fresh.mutable_rank_snapshot()->set_live_id("L2");
+    EXPECT_EQ(receive(fresh).kind, Kind::Rank);
+}
 }  // namespace

@@ -488,6 +488,8 @@ type Envelope struct {
 	//	*Envelope_InteractionAck
 	//	*Envelope_InteractionBatch
 	//	*Envelope_Like
+	//	*Envelope_GetRoomRank
+	//	*Envelope_RankSnapshot
 	Payload       isEnvelope_Payload `protobuf_oneof:"payload"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -855,6 +857,24 @@ func (x *Envelope) GetLike() *Like {
 	return nil
 }
 
+func (x *Envelope) GetGetRoomRank() *GetRoomRank {
+	if x != nil {
+		if x, ok := x.Payload.(*Envelope_GetRoomRank); ok {
+			return x.GetRoomRank
+		}
+	}
+	return nil
+}
+
+func (x *Envelope) GetRankSnapshot() *RankSnapshot {
+	if x != nil {
+		if x, ok := x.Payload.(*Envelope_RankSnapshot); ok {
+			return x.RankSnapshot
+		}
+	}
+	return nil
+}
+
 type isEnvelope_Payload interface {
 	isEnvelope_Payload()
 }
@@ -991,6 +1011,14 @@ type Envelope_Like struct {
 	Like *Like `protobuf:"bytes,73,opt,name=like,proto3,oneof"`
 }
 
+type Envelope_GetRoomRank struct {
+	GetRoomRank *GetRoomRank `protobuf:"bytes,80,opt,name=get_room_rank,json=getRoomRank,proto3,oneof"`
+}
+
+type Envelope_RankSnapshot struct {
+	RankSnapshot *RankSnapshot `protobuf:"bytes,81,opt,name=rank_snapshot,json=rankSnapshot,proto3,oneof"`
+}
+
 func (*Envelope_JoinRoom) isEnvelope_Payload() {}
 
 func (*Envelope_Joined) isEnvelope_Payload() {}
@@ -1057,6 +1085,230 @@ func (*Envelope_InteractionBatch) isEnvelope_Payload() {}
 
 func (*Envelope_Like) isEnvelope_Payload() {}
 
+func (*Envelope_GetRoomRank) isEnvelope_Payload() {}
+
+func (*Envelope_RankSnapshot) isEnvelope_Payload() {}
+
+type GetRoomRank struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	LiveId         string                 `protobuf:"bytes,1,opt,name=live_id,json=liveId,proto3" json:"live_id,omitempty"`
+	JoinedRevision uint64                 `protobuf:"varint,2,opt,name=joined_revision,json=joinedRevision,proto3" json:"joined_revision,omitempty"`
+	Limit          uint32                 `protobuf:"varint,3,opt,name=limit,proto3" json:"limit,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *GetRoomRank) Reset() {
+	*x = GetRoomRank{}
+	mi := &file_client_v1_signaling_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetRoomRank) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetRoomRank) ProtoMessage() {}
+
+func (x *GetRoomRank) ProtoReflect() protoreflect.Message {
+	mi := &file_client_v1_signaling_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetRoomRank.ProtoReflect.Descriptor instead.
+func (*GetRoomRank) Descriptor() ([]byte, []int) {
+	return file_client_v1_signaling_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *GetRoomRank) GetLiveId() string {
+	if x != nil {
+		return x.LiveId
+	}
+	return ""
+}
+
+func (x *GetRoomRank) GetJoinedRevision() uint64 {
+	if x != nil {
+		return x.JoinedRevision
+	}
+	return 0
+}
+
+func (x *GetRoomRank) GetLimit() uint32 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
+type RankEntry struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	UserId        string                 `protobuf:"bytes,1,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
+	Score         uint64                 `protobuf:"varint,2,opt,name=score,proto3" json:"score,omitempty"`
+	Position      uint64                 `protobuf:"varint,3,opt,name=position,proto3" json:"position,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RankEntry) Reset() {
+	*x = RankEntry{}
+	mi := &file_client_v1_signaling_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RankEntry) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RankEntry) ProtoMessage() {}
+
+func (x *RankEntry) ProtoReflect() protoreflect.Message {
+	mi := &file_client_v1_signaling_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RankEntry.ProtoReflect.Descriptor instead.
+func (*RankEntry) Descriptor() ([]byte, []int) {
+	return file_client_v1_signaling_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *RankEntry) GetUserId() string {
+	if x != nil {
+		return x.UserId
+	}
+	return ""
+}
+
+func (x *RankEntry) GetScore() uint64 {
+	if x != nil {
+		return x.Score
+	}
+	return 0
+}
+
+func (x *RankEntry) GetPosition() uint64 {
+	if x != nil {
+		return x.Position
+	}
+	return 0
+}
+
+type RankSnapshot struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	LiveId         string                 `protobuf:"bytes,1,opt,name=live_id,json=liveId,proto3" json:"live_id,omitempty"`
+	JoinedRevision uint64                 `protobuf:"varint,2,opt,name=joined_revision,json=joinedRevision,proto3" json:"joined_revision,omitempty"`
+	Limit          uint32                 `protobuf:"varint,3,opt,name=limit,proto3" json:"limit,omitempty"`
+	Entries        []*RankEntry           `protobuf:"bytes,4,rep,name=entries,proto3" json:"entries,omitempty"`
+	Self           *RankEntry             `protobuf:"bytes,5,opt,name=self,proto3" json:"self,omitempty"`
+	AsOfMs         int64                  `protobuf:"varint,6,opt,name=as_of_ms,json=asOfMs,proto3" json:"as_of_ms,omitempty"`
+	LagMs          uint64                 `protobuf:"varint,7,opt,name=lag_ms,json=lagMs,proto3" json:"lag_ms,omitempty"`
+	Version        uint64                 `protobuf:"varint,8,opt,name=version,proto3" json:"version,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *RankSnapshot) Reset() {
+	*x = RankSnapshot{}
+	mi := &file_client_v1_signaling_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RankSnapshot) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RankSnapshot) ProtoMessage() {}
+
+func (x *RankSnapshot) ProtoReflect() protoreflect.Message {
+	mi := &file_client_v1_signaling_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RankSnapshot.ProtoReflect.Descriptor instead.
+func (*RankSnapshot) Descriptor() ([]byte, []int) {
+	return file_client_v1_signaling_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *RankSnapshot) GetLiveId() string {
+	if x != nil {
+		return x.LiveId
+	}
+	return ""
+}
+
+func (x *RankSnapshot) GetJoinedRevision() uint64 {
+	if x != nil {
+		return x.JoinedRevision
+	}
+	return 0
+}
+
+func (x *RankSnapshot) GetLimit() uint32 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
+func (x *RankSnapshot) GetEntries() []*RankEntry {
+	if x != nil {
+		return x.Entries
+	}
+	return nil
+}
+
+func (x *RankSnapshot) GetSelf() *RankEntry {
+	if x != nil {
+		return x.Self
+	}
+	return nil
+}
+
+func (x *RankSnapshot) GetAsOfMs() int64 {
+	if x != nil {
+		return x.AsOfMs
+	}
+	return 0
+}
+
+func (x *RankSnapshot) GetLagMs() uint64 {
+	if x != nil {
+		return x.LagMs
+	}
+	return 0
+}
+
+func (x *RankSnapshot) GetVersion() uint64 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
 type SendChat struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	LiveId         string                 `protobuf:"bytes,1,opt,name=live_id,json=liveId,proto3" json:"live_id,omitempty"`
@@ -1069,7 +1321,7 @@ type SendChat struct {
 
 func (x *SendChat) Reset() {
 	*x = SendChat{}
-	mi := &file_client_v1_signaling_proto_msgTypes[1]
+	mi := &file_client_v1_signaling_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1081,7 +1333,7 @@ func (x *SendChat) String() string {
 func (*SendChat) ProtoMessage() {}
 
 func (x *SendChat) ProtoReflect() protoreflect.Message {
-	mi := &file_client_v1_signaling_proto_msgTypes[1]
+	mi := &file_client_v1_signaling_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1094,7 +1346,7 @@ func (x *SendChat) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SendChat.ProtoReflect.Descriptor instead.
 func (*SendChat) Descriptor() ([]byte, []int) {
-	return file_client_v1_signaling_proto_rawDescGZIP(), []int{1}
+	return file_client_v1_signaling_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *SendChat) GetLiveId() string {
@@ -1137,7 +1389,7 @@ type Like struct {
 
 func (x *Like) Reset() {
 	*x = Like{}
-	mi := &file_client_v1_signaling_proto_msgTypes[2]
+	mi := &file_client_v1_signaling_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1149,7 +1401,7 @@ func (x *Like) String() string {
 func (*Like) ProtoMessage() {}
 
 func (x *Like) ProtoReflect() protoreflect.Message {
-	mi := &file_client_v1_signaling_proto_msgTypes[2]
+	mi := &file_client_v1_signaling_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1162,7 +1414,7 @@ func (x *Like) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Like.ProtoReflect.Descriptor instead.
 func (*Like) Descriptor() ([]byte, []int) {
-	return file_client_v1_signaling_proto_rawDescGZIP(), []int{2}
+	return file_client_v1_signaling_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *Like) GetLiveId() string {
@@ -1200,7 +1452,7 @@ type InteractionAck struct {
 
 func (x *InteractionAck) Reset() {
 	*x = InteractionAck{}
-	mi := &file_client_v1_signaling_proto_msgTypes[3]
+	mi := &file_client_v1_signaling_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1212,7 +1464,7 @@ func (x *InteractionAck) String() string {
 func (*InteractionAck) ProtoMessage() {}
 
 func (x *InteractionAck) ProtoReflect() protoreflect.Message {
-	mi := &file_client_v1_signaling_proto_msgTypes[3]
+	mi := &file_client_v1_signaling_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1225,7 +1477,7 @@ func (x *InteractionAck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InteractionAck.ProtoReflect.Descriptor instead.
 func (*InteractionAck) Descriptor() ([]byte, []int) {
-	return file_client_v1_signaling_proto_rawDescGZIP(), []int{3}
+	return file_client_v1_signaling_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *InteractionAck) GetLiveId() string {
@@ -1277,7 +1529,7 @@ type InteractionBatch struct {
 
 func (x *InteractionBatch) Reset() {
 	*x = InteractionBatch{}
-	mi := &file_client_v1_signaling_proto_msgTypes[4]
+	mi := &file_client_v1_signaling_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1289,7 +1541,7 @@ func (x *InteractionBatch) String() string {
 func (*InteractionBatch) ProtoMessage() {}
 
 func (x *InteractionBatch) ProtoReflect() protoreflect.Message {
-	mi := &file_client_v1_signaling_proto_msgTypes[4]
+	mi := &file_client_v1_signaling_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1302,7 +1554,7 @@ func (x *InteractionBatch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InteractionBatch.ProtoReflect.Descriptor instead.
 func (*InteractionBatch) Descriptor() ([]byte, []int) {
-	return file_client_v1_signaling_proto_rawDescGZIP(), []int{4}
+	return file_client_v1_signaling_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *InteractionBatch) GetLiveId() string {
@@ -1350,7 +1602,7 @@ type LikeDelta struct {
 
 func (x *LikeDelta) Reset() {
 	*x = LikeDelta{}
-	mi := &file_client_v1_signaling_proto_msgTypes[5]
+	mi := &file_client_v1_signaling_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1362,7 +1614,7 @@ func (x *LikeDelta) String() string {
 func (*LikeDelta) ProtoMessage() {}
 
 func (x *LikeDelta) ProtoReflect() protoreflect.Message {
-	mi := &file_client_v1_signaling_proto_msgTypes[5]
+	mi := &file_client_v1_signaling_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1375,7 +1627,7 @@ func (x *LikeDelta) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LikeDelta.ProtoReflect.Descriptor instead.
 func (*LikeDelta) Descriptor() ([]byte, []int) {
-	return file_client_v1_signaling_proto_rawDescGZIP(), []int{5}
+	return file_client_v1_signaling_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *LikeDelta) GetDelta() uint32 {
@@ -1402,7 +1654,7 @@ type ChatMessage struct {
 
 func (x *ChatMessage) Reset() {
 	*x = ChatMessage{}
-	mi := &file_client_v1_signaling_proto_msgTypes[6]
+	mi := &file_client_v1_signaling_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1414,7 +1666,7 @@ func (x *ChatMessage) String() string {
 func (*ChatMessage) ProtoMessage() {}
 
 func (x *ChatMessage) ProtoReflect() protoreflect.Message {
-	mi := &file_client_v1_signaling_proto_msgTypes[6]
+	mi := &file_client_v1_signaling_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1427,7 +1679,7 @@ func (x *ChatMessage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChatMessage.ProtoReflect.Descriptor instead.
 func (*ChatMessage) Descriptor() ([]byte, []int) {
-	return file_client_v1_signaling_proto_rawDescGZIP(), []int{6}
+	return file_client_v1_signaling_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *ChatMessage) GetUserId() string {
@@ -1453,7 +1705,7 @@ type JoinRoom struct {
 
 func (x *JoinRoom) Reset() {
 	*x = JoinRoom{}
-	mi := &file_client_v1_signaling_proto_msgTypes[7]
+	mi := &file_client_v1_signaling_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1465,7 +1717,7 @@ func (x *JoinRoom) String() string {
 func (*JoinRoom) ProtoMessage() {}
 
 func (x *JoinRoom) ProtoReflect() protoreflect.Message {
-	mi := &file_client_v1_signaling_proto_msgTypes[7]
+	mi := &file_client_v1_signaling_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1478,7 +1730,7 @@ func (x *JoinRoom) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JoinRoom.ProtoReflect.Descriptor instead.
 func (*JoinRoom) Descriptor() ([]byte, []int) {
-	return file_client_v1_signaling_proto_rawDescGZIP(), []int{7}
+	return file_client_v1_signaling_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *JoinRoom) GetNickname() string {
@@ -1502,7 +1754,7 @@ type Joined struct {
 
 func (x *Joined) Reset() {
 	*x = Joined{}
-	mi := &file_client_v1_signaling_proto_msgTypes[8]
+	mi := &file_client_v1_signaling_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1514,7 +1766,7 @@ func (x *Joined) String() string {
 func (*Joined) ProtoMessage() {}
 
 func (x *Joined) ProtoReflect() protoreflect.Message {
-	mi := &file_client_v1_signaling_proto_msgTypes[8]
+	mi := &file_client_v1_signaling_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1527,7 +1779,7 @@ func (x *Joined) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Joined.ProtoReflect.Descriptor instead.
 func (*Joined) Descriptor() ([]byte, []int) {
-	return file_client_v1_signaling_proto_rawDescGZIP(), []int{8}
+	return file_client_v1_signaling_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *Joined) GetRoomTitle() string {
@@ -1580,7 +1832,7 @@ type LeaveRoom struct {
 
 func (x *LeaveRoom) Reset() {
 	*x = LeaveRoom{}
-	mi := &file_client_v1_signaling_proto_msgTypes[9]
+	mi := &file_client_v1_signaling_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1592,7 +1844,7 @@ func (x *LeaveRoom) String() string {
 func (*LeaveRoom) ProtoMessage() {}
 
 func (x *LeaveRoom) ProtoReflect() protoreflect.Message {
-	mi := &file_client_v1_signaling_proto_msgTypes[9]
+	mi := &file_client_v1_signaling_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1605,7 +1857,7 @@ func (x *LeaveRoom) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LeaveRoom.ProtoReflect.Descriptor instead.
 func (*LeaveRoom) Descriptor() ([]byte, []int) {
-	return file_client_v1_signaling_proto_rawDescGZIP(), []int{9}
+	return file_client_v1_signaling_proto_rawDescGZIP(), []int{12}
 }
 
 type Left struct {
@@ -1617,7 +1869,7 @@ type Left struct {
 
 func (x *Left) Reset() {
 	*x = Left{}
-	mi := &file_client_v1_signaling_proto_msgTypes[10]
+	mi := &file_client_v1_signaling_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1629,7 +1881,7 @@ func (x *Left) String() string {
 func (*Left) ProtoMessage() {}
 
 func (x *Left) ProtoReflect() protoreflect.Message {
-	mi := &file_client_v1_signaling_proto_msgTypes[10]
+	mi := &file_client_v1_signaling_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1642,7 +1894,7 @@ func (x *Left) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Left.ProtoReflect.Descriptor instead.
 func (*Left) Descriptor() ([]byte, []int) {
-	return file_client_v1_signaling_proto_rawDescGZIP(), []int{10}
+	return file_client_v1_signaling_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *Left) GetRevision() uint64 {
@@ -1661,7 +1913,7 @@ type RoomSnapshot struct {
 
 func (x *RoomSnapshot) Reset() {
 	*x = RoomSnapshot{}
-	mi := &file_client_v1_signaling_proto_msgTypes[11]
+	mi := &file_client_v1_signaling_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1673,7 +1925,7 @@ func (x *RoomSnapshot) String() string {
 func (*RoomSnapshot) ProtoMessage() {}
 
 func (x *RoomSnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_client_v1_signaling_proto_msgTypes[11]
+	mi := &file_client_v1_signaling_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1686,7 +1938,7 @@ func (x *RoomSnapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RoomSnapshot.ProtoReflect.Descriptor instead.
 func (*RoomSnapshot) Descriptor() ([]byte, []int) {
-	return file_client_v1_signaling_proto_rawDescGZIP(), []int{11}
+	return file_client_v1_signaling_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *RoomSnapshot) GetRoster() *Roster {
@@ -1704,7 +1956,7 @@ type GetRoom struct {
 
 func (x *GetRoom) Reset() {
 	*x = GetRoom{}
-	mi := &file_client_v1_signaling_proto_msgTypes[12]
+	mi := &file_client_v1_signaling_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1716,7 +1968,7 @@ func (x *GetRoom) String() string {
 func (*GetRoom) ProtoMessage() {}
 
 func (x *GetRoom) ProtoReflect() protoreflect.Message {
-	mi := &file_client_v1_signaling_proto_msgTypes[12]
+	mi := &file_client_v1_signaling_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1729,7 +1981,7 @@ func (x *GetRoom) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetRoom.ProtoReflect.Descriptor instead.
 func (*GetRoom) Descriptor() ([]byte, []int) {
-	return file_client_v1_signaling_proto_rawDescGZIP(), []int{12}
+	return file_client_v1_signaling_proto_rawDescGZIP(), []int{15}
 }
 
 // Public metadata. This version never orders membership or live updates.
@@ -1744,7 +1996,7 @@ type RoomProfile struct {
 
 func (x *RoomProfile) Reset() {
 	*x = RoomProfile{}
-	mi := &file_client_v1_signaling_proto_msgTypes[13]
+	mi := &file_client_v1_signaling_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1756,7 +2008,7 @@ func (x *RoomProfile) String() string {
 func (*RoomProfile) ProtoMessage() {}
 
 func (x *RoomProfile) ProtoReflect() protoreflect.Message {
-	mi := &file_client_v1_signaling_proto_msgTypes[13]
+	mi := &file_client_v1_signaling_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1769,7 +2021,7 @@ func (x *RoomProfile) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RoomProfile.ProtoReflect.Descriptor instead.
 func (*RoomProfile) Descriptor() ([]byte, []int) {
-	return file_client_v1_signaling_proto_rawDescGZIP(), []int{13}
+	return file_client_v1_signaling_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *RoomProfile) GetRoomTitle() string {
@@ -1803,7 +2055,7 @@ type Roster struct {
 
 func (x *Roster) Reset() {
 	*x = Roster{}
-	mi := &file_client_v1_signaling_proto_msgTypes[14]
+	mi := &file_client_v1_signaling_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1815,7 +2067,7 @@ func (x *Roster) String() string {
 func (*Roster) ProtoMessage() {}
 
 func (x *Roster) ProtoReflect() protoreflect.Message {
-	mi := &file_client_v1_signaling_proto_msgTypes[14]
+	mi := &file_client_v1_signaling_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1828,7 +2080,7 @@ func (x *Roster) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Roster.ProtoReflect.Descriptor instead.
 func (*Roster) Descriptor() ([]byte, []int) {
-	return file_client_v1_signaling_proto_rawDescGZIP(), []int{14}
+	return file_client_v1_signaling_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *Roster) GetRevision() uint64 {
@@ -1856,7 +2108,7 @@ type Member struct {
 
 func (x *Member) Reset() {
 	*x = Member{}
-	mi := &file_client_v1_signaling_proto_msgTypes[15]
+	mi := &file_client_v1_signaling_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1868,7 +2120,7 @@ func (x *Member) String() string {
 func (*Member) ProtoMessage() {}
 
 func (x *Member) ProtoReflect() protoreflect.Message {
-	mi := &file_client_v1_signaling_proto_msgTypes[15]
+	mi := &file_client_v1_signaling_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1881,7 +2133,7 @@ func (x *Member) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Member.ProtoReflect.Descriptor instead.
 func (*Member) Descriptor() ([]byte, []int) {
-	return file_client_v1_signaling_proto_rawDescGZIP(), []int{15}
+	return file_client_v1_signaling_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *Member) GetUserId() string {
@@ -1913,7 +2165,7 @@ type StartLive struct {
 
 func (x *StartLive) Reset() {
 	*x = StartLive{}
-	mi := &file_client_v1_signaling_proto_msgTypes[16]
+	mi := &file_client_v1_signaling_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1925,7 +2177,7 @@ func (x *StartLive) String() string {
 func (*StartLive) ProtoMessage() {}
 
 func (x *StartLive) ProtoReflect() protoreflect.Message {
-	mi := &file_client_v1_signaling_proto_msgTypes[16]
+	mi := &file_client_v1_signaling_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1938,7 +2190,7 @@ func (x *StartLive) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartLive.ProtoReflect.Descriptor instead.
 func (*StartLive) Descriptor() ([]byte, []int) {
-	return file_client_v1_signaling_proto_rawDescGZIP(), []int{16}
+	return file_client_v1_signaling_proto_rawDescGZIP(), []int{19}
 }
 
 type StopLive struct {
@@ -1950,7 +2202,7 @@ type StopLive struct {
 
 func (x *StopLive) Reset() {
 	*x = StopLive{}
-	mi := &file_client_v1_signaling_proto_msgTypes[17]
+	mi := &file_client_v1_signaling_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1962,7 +2214,7 @@ func (x *StopLive) String() string {
 func (*StopLive) ProtoMessage() {}
 
 func (x *StopLive) ProtoReflect() protoreflect.Message {
-	mi := &file_client_v1_signaling_proto_msgTypes[17]
+	mi := &file_client_v1_signaling_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1975,7 +2227,7 @@ func (x *StopLive) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StopLive.ProtoReflect.Descriptor instead.
 func (*StopLive) Descriptor() ([]byte, []int) {
-	return file_client_v1_signaling_proto_rawDescGZIP(), []int{17}
+	return file_client_v1_signaling_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *StopLive) GetLiveId() string {
@@ -1994,7 +2246,7 @@ type GetOperation struct {
 
 func (x *GetOperation) Reset() {
 	*x = GetOperation{}
-	mi := &file_client_v1_signaling_proto_msgTypes[18]
+	mi := &file_client_v1_signaling_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2006,7 +2258,7 @@ func (x *GetOperation) String() string {
 func (*GetOperation) ProtoMessage() {}
 
 func (x *GetOperation) ProtoReflect() protoreflect.Message {
-	mi := &file_client_v1_signaling_proto_msgTypes[18]
+	mi := &file_client_v1_signaling_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2019,7 +2271,7 @@ func (x *GetOperation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetOperation.ProtoReflect.Descriptor instead.
 func (*GetOperation) Descriptor() ([]byte, []int) {
-	return file_client_v1_signaling_proto_rawDescGZIP(), []int{18}
+	return file_client_v1_signaling_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *GetOperation) GetOperationId() string {
@@ -2042,7 +2294,7 @@ type OperationStatus struct {
 
 func (x *OperationStatus) Reset() {
 	*x = OperationStatus{}
-	mi := &file_client_v1_signaling_proto_msgTypes[19]
+	mi := &file_client_v1_signaling_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2054,7 +2306,7 @@ func (x *OperationStatus) String() string {
 func (*OperationStatus) ProtoMessage() {}
 
 func (x *OperationStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_client_v1_signaling_proto_msgTypes[19]
+	mi := &file_client_v1_signaling_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2067,7 +2319,7 @@ func (x *OperationStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OperationStatus.ProtoReflect.Descriptor instead.
 func (*OperationStatus) Descriptor() ([]byte, []int) {
-	return file_client_v1_signaling_proto_rawDescGZIP(), []int{19}
+	return file_client_v1_signaling_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *OperationStatus) GetLiveId() string {
@@ -2117,7 +2369,7 @@ type LiveSnapshot struct {
 
 func (x *LiveSnapshot) Reset() {
 	*x = LiveSnapshot{}
-	mi := &file_client_v1_signaling_proto_msgTypes[20]
+	mi := &file_client_v1_signaling_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2129,7 +2381,7 @@ func (x *LiveSnapshot) String() string {
 func (*LiveSnapshot) ProtoMessage() {}
 
 func (x *LiveSnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_client_v1_signaling_proto_msgTypes[20]
+	mi := &file_client_v1_signaling_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2142,7 +2394,7 @@ func (x *LiveSnapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LiveSnapshot.ProtoReflect.Descriptor instead.
 func (*LiveSnapshot) Descriptor() ([]byte, []int) {
-	return file_client_v1_signaling_proto_rawDescGZIP(), []int{20}
+	return file_client_v1_signaling_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *LiveSnapshot) GetLiveId() string {
@@ -2178,7 +2430,7 @@ type PublishAccess struct {
 
 func (x *PublishAccess) Reset() {
 	*x = PublishAccess{}
-	mi := &file_client_v1_signaling_proto_msgTypes[21]
+	mi := &file_client_v1_signaling_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2190,7 +2442,7 @@ func (x *PublishAccess) String() string {
 func (*PublishAccess) ProtoMessage() {}
 
 func (x *PublishAccess) ProtoReflect() protoreflect.Message {
-	mi := &file_client_v1_signaling_proto_msgTypes[21]
+	mi := &file_client_v1_signaling_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2203,7 +2455,7 @@ func (x *PublishAccess) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PublishAccess.ProtoReflect.Descriptor instead.
 func (*PublishAccess) Descriptor() ([]byte, []int) {
-	return file_client_v1_signaling_proto_rawDescGZIP(), []int{21}
+	return file_client_v1_signaling_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *PublishAccess) GetLiveId() string {
@@ -2236,7 +2488,7 @@ type GetWatchStatus struct {
 
 func (x *GetWatchStatus) Reset() {
 	*x = GetWatchStatus{}
-	mi := &file_client_v1_signaling_proto_msgTypes[22]
+	mi := &file_client_v1_signaling_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2248,7 +2500,7 @@ func (x *GetWatchStatus) String() string {
 func (*GetWatchStatus) ProtoMessage() {}
 
 func (x *GetWatchStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_client_v1_signaling_proto_msgTypes[22]
+	mi := &file_client_v1_signaling_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2261,7 +2513,7 @@ func (x *GetWatchStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetWatchStatus.ProtoReflect.Descriptor instead.
 func (*GetWatchStatus) Descriptor() ([]byte, []int) {
-	return file_client_v1_signaling_proto_rawDescGZIP(), []int{22}
+	return file_client_v1_signaling_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *GetWatchStatus) GetWatchId() string {
@@ -2288,7 +2540,7 @@ type WatchStatus struct {
 
 func (x *WatchStatus) Reset() {
 	*x = WatchStatus{}
-	mi := &file_client_v1_signaling_proto_msgTypes[23]
+	mi := &file_client_v1_signaling_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2300,7 +2552,7 @@ func (x *WatchStatus) String() string {
 func (*WatchStatus) ProtoMessage() {}
 
 func (x *WatchStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_client_v1_signaling_proto_msgTypes[23]
+	mi := &file_client_v1_signaling_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2313,7 +2565,7 @@ func (x *WatchStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchStatus.ProtoReflect.Descriptor instead.
 func (*WatchStatus) Descriptor() ([]byte, []int) {
-	return file_client_v1_signaling_proto_rawDescGZIP(), []int{23}
+	return file_client_v1_signaling_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *WatchStatus) GetWatchId() string {
@@ -2384,7 +2636,7 @@ type WatchChanged struct {
 
 func (x *WatchChanged) Reset() {
 	*x = WatchChanged{}
-	mi := &file_client_v1_signaling_proto_msgTypes[24]
+	mi := &file_client_v1_signaling_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2396,7 +2648,7 @@ func (x *WatchChanged) String() string {
 func (*WatchChanged) ProtoMessage() {}
 
 func (x *WatchChanged) ProtoReflect() protoreflect.Message {
-	mi := &file_client_v1_signaling_proto_msgTypes[24]
+	mi := &file_client_v1_signaling_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2409,7 +2661,7 @@ func (x *WatchChanged) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchChanged.ProtoReflect.Descriptor instead.
 func (*WatchChanged) Descriptor() ([]byte, []int) {
-	return file_client_v1_signaling_proto_rawDescGZIP(), []int{24}
+	return file_client_v1_signaling_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *WatchChanged) GetJoinedRevision() uint64 {
@@ -2442,7 +2694,7 @@ type ApplyMic struct {
 
 func (x *ApplyMic) Reset() {
 	*x = ApplyMic{}
-	mi := &file_client_v1_signaling_proto_msgTypes[25]
+	mi := &file_client_v1_signaling_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2454,7 +2706,7 @@ func (x *ApplyMic) String() string {
 func (*ApplyMic) ProtoMessage() {}
 
 func (x *ApplyMic) ProtoReflect() protoreflect.Message {
-	mi := &file_client_v1_signaling_proto_msgTypes[25]
+	mi := &file_client_v1_signaling_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2467,7 +2719,7 @@ func (x *ApplyMic) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApplyMic.ProtoReflect.Descriptor instead.
 func (*ApplyMic) Descriptor() ([]byte, []int) {
-	return file_client_v1_signaling_proto_rawDescGZIP(), []int{25}
+	return file_client_v1_signaling_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *ApplyMic) GetLiveId() string {
@@ -2488,7 +2740,7 @@ type DecideMic struct {
 
 func (x *DecideMic) Reset() {
 	*x = DecideMic{}
-	mi := &file_client_v1_signaling_proto_msgTypes[26]
+	mi := &file_client_v1_signaling_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2500,7 +2752,7 @@ func (x *DecideMic) String() string {
 func (*DecideMic) ProtoMessage() {}
 
 func (x *DecideMic) ProtoReflect() protoreflect.Message {
-	mi := &file_client_v1_signaling_proto_msgTypes[26]
+	mi := &file_client_v1_signaling_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2513,7 +2765,7 @@ func (x *DecideMic) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DecideMic.ProtoReflect.Descriptor instead.
 func (*DecideMic) Descriptor() ([]byte, []int) {
-	return file_client_v1_signaling_proto_rawDescGZIP(), []int{26}
+	return file_client_v1_signaling_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *DecideMic) GetLiveId() string {
@@ -2547,7 +2799,7 @@ type LeaveMic struct {
 
 func (x *LeaveMic) Reset() {
 	*x = LeaveMic{}
-	mi := &file_client_v1_signaling_proto_msgTypes[27]
+	mi := &file_client_v1_signaling_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2559,7 +2811,7 @@ func (x *LeaveMic) String() string {
 func (*LeaveMic) ProtoMessage() {}
 
 func (x *LeaveMic) ProtoReflect() protoreflect.Message {
-	mi := &file_client_v1_signaling_proto_msgTypes[27]
+	mi := &file_client_v1_signaling_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2572,7 +2824,7 @@ func (x *LeaveMic) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LeaveMic.ProtoReflect.Descriptor instead.
 func (*LeaveMic) Descriptor() ([]byte, []int) {
-	return file_client_v1_signaling_proto_rawDescGZIP(), []int{27}
+	return file_client_v1_signaling_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *LeaveMic) GetLiveId() string {
@@ -2598,7 +2850,7 @@ type GetMicStatus struct {
 
 func (x *GetMicStatus) Reset() {
 	*x = GetMicStatus{}
-	mi := &file_client_v1_signaling_proto_msgTypes[28]
+	mi := &file_client_v1_signaling_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2610,7 +2862,7 @@ func (x *GetMicStatus) String() string {
 func (*GetMicStatus) ProtoMessage() {}
 
 func (x *GetMicStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_client_v1_signaling_proto_msgTypes[28]
+	mi := &file_client_v1_signaling_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2623,7 +2875,7 @@ func (x *GetMicStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetMicStatus.ProtoReflect.Descriptor instead.
 func (*GetMicStatus) Descriptor() ([]byte, []int) {
-	return file_client_v1_signaling_proto_rawDescGZIP(), []int{28}
+	return file_client_v1_signaling_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *GetMicStatus) GetApplicationId() string {
@@ -2649,7 +2901,7 @@ type MicStatus struct {
 
 func (x *MicStatus) Reset() {
 	*x = MicStatus{}
-	mi := &file_client_v1_signaling_proto_msgTypes[29]
+	mi := &file_client_v1_signaling_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2661,7 +2913,7 @@ func (x *MicStatus) String() string {
 func (*MicStatus) ProtoMessage() {}
 
 func (x *MicStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_client_v1_signaling_proto_msgTypes[29]
+	mi := &file_client_v1_signaling_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2674,7 +2926,7 @@ func (x *MicStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MicStatus.ProtoReflect.Descriptor instead.
 func (*MicStatus) Descriptor() ([]byte, []int) {
-	return file_client_v1_signaling_proto_rawDescGZIP(), []int{29}
+	return file_client_v1_signaling_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *MicStatus) GetApplicationId() string {
@@ -2743,7 +2995,7 @@ type MicRequested struct {
 
 func (x *MicRequested) Reset() {
 	*x = MicRequested{}
-	mi := &file_client_v1_signaling_proto_msgTypes[30]
+	mi := &file_client_v1_signaling_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2755,7 +3007,7 @@ func (x *MicRequested) String() string {
 func (*MicRequested) ProtoMessage() {}
 
 func (x *MicRequested) ProtoReflect() protoreflect.Message {
-	mi := &file_client_v1_signaling_proto_msgTypes[30]
+	mi := &file_client_v1_signaling_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2768,7 +3020,7 @@ func (x *MicRequested) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MicRequested.ProtoReflect.Descriptor instead.
 func (*MicRequested) Descriptor() ([]byte, []int) {
-	return file_client_v1_signaling_proto_rawDescGZIP(), []int{30}
+	return file_client_v1_signaling_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *MicRequested) GetJoinedRevision() uint64 {
@@ -2797,7 +3049,7 @@ type MicUpdated struct {
 
 func (x *MicUpdated) Reset() {
 	*x = MicUpdated{}
-	mi := &file_client_v1_signaling_proto_msgTypes[31]
+	mi := &file_client_v1_signaling_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2809,7 +3061,7 @@ func (x *MicUpdated) String() string {
 func (*MicUpdated) ProtoMessage() {}
 
 func (x *MicUpdated) ProtoReflect() protoreflect.Message {
-	mi := &file_client_v1_signaling_proto_msgTypes[31]
+	mi := &file_client_v1_signaling_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2822,7 +3074,7 @@ func (x *MicUpdated) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MicUpdated.ProtoReflect.Descriptor instead.
 func (*MicUpdated) Descriptor() ([]byte, []int) {
-	return file_client_v1_signaling_proto_rawDescGZIP(), []int{31}
+	return file_client_v1_signaling_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *MicUpdated) GetJoinedRevision() uint64 {
@@ -2859,7 +3111,7 @@ type MicChanged struct {
 
 func (x *MicChanged) Reset() {
 	*x = MicChanged{}
-	mi := &file_client_v1_signaling_proto_msgTypes[32]
+	mi := &file_client_v1_signaling_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2871,7 +3123,7 @@ func (x *MicChanged) String() string {
 func (*MicChanged) ProtoMessage() {}
 
 func (x *MicChanged) ProtoReflect() protoreflect.Message {
-	mi := &file_client_v1_signaling_proto_msgTypes[32]
+	mi := &file_client_v1_signaling_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2884,7 +3136,7 @@ func (x *MicChanged) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MicChanged.ProtoReflect.Descriptor instead.
 func (*MicChanged) Descriptor() ([]byte, []int) {
-	return file_client_v1_signaling_proto_rawDescGZIP(), []int{32}
+	return file_client_v1_signaling_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *MicChanged) GetLiveId() string {
@@ -2924,7 +3176,7 @@ type Connect struct {
 
 func (x *Connect) Reset() {
 	*x = Connect{}
-	mi := &file_client_v1_signaling_proto_msgTypes[33]
+	mi := &file_client_v1_signaling_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2936,7 +3188,7 @@ func (x *Connect) String() string {
 func (*Connect) ProtoMessage() {}
 
 func (x *Connect) ProtoReflect() protoreflect.Message {
-	mi := &file_client_v1_signaling_proto_msgTypes[33]
+	mi := &file_client_v1_signaling_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2949,7 +3201,7 @@ func (x *Connect) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Connect.ProtoReflect.Descriptor instead.
 func (*Connect) Descriptor() ([]byte, []int) {
-	return file_client_v1_signaling_proto_rawDescGZIP(), []int{33}
+	return file_client_v1_signaling_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *Connect) GetCredential() string {
@@ -2968,7 +3220,7 @@ type Connected struct {
 
 func (x *Connected) Reset() {
 	*x = Connected{}
-	mi := &file_client_v1_signaling_proto_msgTypes[34]
+	mi := &file_client_v1_signaling_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2980,7 +3232,7 @@ func (x *Connected) String() string {
 func (*Connected) ProtoMessage() {}
 
 func (x *Connected) ProtoReflect() protoreflect.Message {
-	mi := &file_client_v1_signaling_proto_msgTypes[34]
+	mi := &file_client_v1_signaling_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2993,7 +3245,7 @@ func (x *Connected) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Connected.ProtoReflect.Descriptor instead.
 func (*Connected) Descriptor() ([]byte, []int) {
-	return file_client_v1_signaling_proto_rawDescGZIP(), []int{34}
+	return file_client_v1_signaling_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *Connected) GetHeartbeatIntervalMs() uint32 {
@@ -3011,7 +3263,7 @@ type Ping struct {
 
 func (x *Ping) Reset() {
 	*x = Ping{}
-	mi := &file_client_v1_signaling_proto_msgTypes[35]
+	mi := &file_client_v1_signaling_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3023,7 +3275,7 @@ func (x *Ping) String() string {
 func (*Ping) ProtoMessage() {}
 
 func (x *Ping) ProtoReflect() protoreflect.Message {
-	mi := &file_client_v1_signaling_proto_msgTypes[35]
+	mi := &file_client_v1_signaling_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3036,7 +3288,7 @@ func (x *Ping) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Ping.ProtoReflect.Descriptor instead.
 func (*Ping) Descriptor() ([]byte, []int) {
-	return file_client_v1_signaling_proto_rawDescGZIP(), []int{35}
+	return file_client_v1_signaling_proto_rawDescGZIP(), []int{38}
 }
 
 type Pong struct {
@@ -3047,7 +3299,7 @@ type Pong struct {
 
 func (x *Pong) Reset() {
 	*x = Pong{}
-	mi := &file_client_v1_signaling_proto_msgTypes[36]
+	mi := &file_client_v1_signaling_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3059,7 +3311,7 @@ func (x *Pong) String() string {
 func (*Pong) ProtoMessage() {}
 
 func (x *Pong) ProtoReflect() protoreflect.Message {
-	mi := &file_client_v1_signaling_proto_msgTypes[36]
+	mi := &file_client_v1_signaling_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3072,7 +3324,7 @@ func (x *Pong) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Pong.ProtoReflect.Descriptor instead.
 func (*Pong) Descriptor() ([]byte, []int) {
-	return file_client_v1_signaling_proto_rawDescGZIP(), []int{36}
+	return file_client_v1_signaling_proto_rawDescGZIP(), []int{39}
 }
 
 type Error struct {
@@ -3084,7 +3336,7 @@ type Error struct {
 
 func (x *Error) Reset() {
 	*x = Error{}
-	mi := &file_client_v1_signaling_proto_msgTypes[37]
+	mi := &file_client_v1_signaling_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3096,7 +3348,7 @@ func (x *Error) String() string {
 func (*Error) ProtoMessage() {}
 
 func (x *Error) ProtoReflect() protoreflect.Message {
-	mi := &file_client_v1_signaling_proto_msgTypes[37]
+	mi := &file_client_v1_signaling_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3109,7 +3361,7 @@ func (x *Error) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Error.ProtoReflect.Descriptor instead.
 func (*Error) Descriptor() ([]byte, []int) {
-	return file_client_v1_signaling_proto_rawDescGZIP(), []int{37}
+	return file_client_v1_signaling_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *Error) GetCode() string {
@@ -3123,7 +3375,7 @@ var File_client_v1_signaling_proto protoreflect.FileDescriptor
 
 const file_client_v1_signaling_proto_rawDesc = "" +
 	"\n" +
-	"\x19client/v1/signaling.proto\x12\x12livemesh.client.v1\"\xdb\x11\n" +
+	"\x19client/v1/signaling.proto\x12\x12livemesh.client.v1\"\xeb\x12\n" +
 	"\bEnvelope\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\rR\aversion\x12\x1d\n" +
 	"\n" +
@@ -3171,8 +3423,27 @@ const file_client_v1_signaling_proto_rawDesc = "" +
 	"\tsend_chat\x18F \x01(\v2\x1c.livemesh.client.v1.SendChatH\x00R\bsendChat\x12M\n" +
 	"\x0finteraction_ack\x18G \x01(\v2\".livemesh.client.v1.InteractionAckH\x00R\x0einteractionAck\x12S\n" +
 	"\x11interaction_batch\x18H \x01(\v2$.livemesh.client.v1.InteractionBatchH\x00R\x10interactionBatch\x12.\n" +
-	"\x04like\x18I \x01(\v2\x18.livemesh.client.v1.LikeH\x00R\x04likeB\t\n" +
-	"\apayload\"{\n" +
+	"\x04like\x18I \x01(\v2\x18.livemesh.client.v1.LikeH\x00R\x04like\x12E\n" +
+	"\rget_room_rank\x18P \x01(\v2\x1f.livemesh.client.v1.GetRoomRankH\x00R\vgetRoomRank\x12G\n" +
+	"\rrank_snapshot\x18Q \x01(\v2 .livemesh.client.v1.RankSnapshotH\x00R\frankSnapshotB\t\n" +
+	"\apayload\"e\n" +
+	"\vGetRoomRank\x12\x17\n" +
+	"\alive_id\x18\x01 \x01(\tR\x06liveId\x12'\n" +
+	"\x0fjoined_revision\x18\x02 \x01(\x04R\x0ejoinedRevision\x12\x14\n" +
+	"\x05limit\x18\x03 \x01(\rR\x05limit\"V\n" +
+	"\tRankEntry\x12\x17\n" +
+	"\auser_id\x18\x01 \x01(\tR\x06userId\x12\x14\n" +
+	"\x05score\x18\x02 \x01(\x04R\x05score\x12\x1a\n" +
+	"\bposition\x18\x03 \x01(\x04R\bposition\"\x9d\x02\n" +
+	"\fRankSnapshot\x12\x17\n" +
+	"\alive_id\x18\x01 \x01(\tR\x06liveId\x12'\n" +
+	"\x0fjoined_revision\x18\x02 \x01(\x04R\x0ejoinedRevision\x12\x14\n" +
+	"\x05limit\x18\x03 \x01(\rR\x05limit\x127\n" +
+	"\aentries\x18\x04 \x03(\v2\x1d.livemesh.client.v1.RankEntryR\aentries\x121\n" +
+	"\x04self\x18\x05 \x01(\v2\x1d.livemesh.client.v1.RankEntryR\x04self\x12\x18\n" +
+	"\bas_of_ms\x18\x06 \x01(\x03R\x06asOfMs\x12\x15\n" +
+	"\x06lag_ms\x18\a \x01(\x04R\x05lagMs\x12\x18\n" +
+	"\aversion\x18\b \x01(\x04R\aversion\"{\n" +
 	"\bSendChat\x12\x17\n" +
 	"\alive_id\x18\x01 \x01(\tR\x06liveId\x12'\n" +
 	"\x0fjoined_revision\x18\x02 \x01(\x04R\x0ejoinedRevision\x12\x19\n" +
@@ -3374,7 +3645,7 @@ func file_client_v1_signaling_proto_rawDescGZIP() []byte {
 }
 
 var file_client_v1_signaling_proto_enumTypes = make([]protoimpl.EnumInfo, 8)
-var file_client_v1_signaling_proto_msgTypes = make([]protoimpl.MessageInfo, 38)
+var file_client_v1_signaling_proto_msgTypes = make([]protoimpl.MessageInfo, 41)
 var file_client_v1_signaling_proto_goTypes = []any{
 	(InteractionKind)(0),     // 0: livemesh.client.v1.InteractionKind
 	(Role)(0),                // 1: livemesh.client.v1.Role
@@ -3385,103 +3656,110 @@ var file_client_v1_signaling_proto_goTypes = []any{
 	(MicDecision)(0),         // 6: livemesh.client.v1.MicDecision
 	(MicState)(0),            // 7: livemesh.client.v1.MicState
 	(*Envelope)(nil),         // 8: livemesh.client.v1.Envelope
-	(*SendChat)(nil),         // 9: livemesh.client.v1.SendChat
-	(*Like)(nil),             // 10: livemesh.client.v1.Like
-	(*InteractionAck)(nil),   // 11: livemesh.client.v1.InteractionAck
-	(*InteractionBatch)(nil), // 12: livemesh.client.v1.InteractionBatch
-	(*LikeDelta)(nil),        // 13: livemesh.client.v1.LikeDelta
-	(*ChatMessage)(nil),      // 14: livemesh.client.v1.ChatMessage
-	(*JoinRoom)(nil),         // 15: livemesh.client.v1.JoinRoom
-	(*Joined)(nil),           // 16: livemesh.client.v1.Joined
-	(*LeaveRoom)(nil),        // 17: livemesh.client.v1.LeaveRoom
-	(*Left)(nil),             // 18: livemesh.client.v1.Left
-	(*RoomSnapshot)(nil),     // 19: livemesh.client.v1.RoomSnapshot
-	(*GetRoom)(nil),          // 20: livemesh.client.v1.GetRoom
-	(*RoomProfile)(nil),      // 21: livemesh.client.v1.RoomProfile
-	(*Roster)(nil),           // 22: livemesh.client.v1.Roster
-	(*Member)(nil),           // 23: livemesh.client.v1.Member
-	(*StartLive)(nil),        // 24: livemesh.client.v1.StartLive
-	(*StopLive)(nil),         // 25: livemesh.client.v1.StopLive
-	(*GetOperation)(nil),     // 26: livemesh.client.v1.GetOperation
-	(*OperationStatus)(nil),  // 27: livemesh.client.v1.OperationStatus
-	(*LiveSnapshot)(nil),     // 28: livemesh.client.v1.LiveSnapshot
-	(*PublishAccess)(nil),    // 29: livemesh.client.v1.PublishAccess
-	(*GetWatchStatus)(nil),   // 30: livemesh.client.v1.GetWatchStatus
-	(*WatchStatus)(nil),      // 31: livemesh.client.v1.WatchStatus
-	(*WatchChanged)(nil),     // 32: livemesh.client.v1.WatchChanged
-	(*ApplyMic)(nil),         // 33: livemesh.client.v1.ApplyMic
-	(*DecideMic)(nil),        // 34: livemesh.client.v1.DecideMic
-	(*LeaveMic)(nil),         // 35: livemesh.client.v1.LeaveMic
-	(*GetMicStatus)(nil),     // 36: livemesh.client.v1.GetMicStatus
-	(*MicStatus)(nil),        // 37: livemesh.client.v1.MicStatus
-	(*MicRequested)(nil),     // 38: livemesh.client.v1.MicRequested
-	(*MicUpdated)(nil),       // 39: livemesh.client.v1.MicUpdated
-	(*MicChanged)(nil),       // 40: livemesh.client.v1.MicChanged
-	(*Connect)(nil),          // 41: livemesh.client.v1.Connect
-	(*Connected)(nil),        // 42: livemesh.client.v1.Connected
-	(*Ping)(nil),             // 43: livemesh.client.v1.Ping
-	(*Pong)(nil),             // 44: livemesh.client.v1.Pong
-	(*Error)(nil),            // 45: livemesh.client.v1.Error
+	(*GetRoomRank)(nil),      // 9: livemesh.client.v1.GetRoomRank
+	(*RankEntry)(nil),        // 10: livemesh.client.v1.RankEntry
+	(*RankSnapshot)(nil),     // 11: livemesh.client.v1.RankSnapshot
+	(*SendChat)(nil),         // 12: livemesh.client.v1.SendChat
+	(*Like)(nil),             // 13: livemesh.client.v1.Like
+	(*InteractionAck)(nil),   // 14: livemesh.client.v1.InteractionAck
+	(*InteractionBatch)(nil), // 15: livemesh.client.v1.InteractionBatch
+	(*LikeDelta)(nil),        // 16: livemesh.client.v1.LikeDelta
+	(*ChatMessage)(nil),      // 17: livemesh.client.v1.ChatMessage
+	(*JoinRoom)(nil),         // 18: livemesh.client.v1.JoinRoom
+	(*Joined)(nil),           // 19: livemesh.client.v1.Joined
+	(*LeaveRoom)(nil),        // 20: livemesh.client.v1.LeaveRoom
+	(*Left)(nil),             // 21: livemesh.client.v1.Left
+	(*RoomSnapshot)(nil),     // 22: livemesh.client.v1.RoomSnapshot
+	(*GetRoom)(nil),          // 23: livemesh.client.v1.GetRoom
+	(*RoomProfile)(nil),      // 24: livemesh.client.v1.RoomProfile
+	(*Roster)(nil),           // 25: livemesh.client.v1.Roster
+	(*Member)(nil),           // 26: livemesh.client.v1.Member
+	(*StartLive)(nil),        // 27: livemesh.client.v1.StartLive
+	(*StopLive)(nil),         // 28: livemesh.client.v1.StopLive
+	(*GetOperation)(nil),     // 29: livemesh.client.v1.GetOperation
+	(*OperationStatus)(nil),  // 30: livemesh.client.v1.OperationStatus
+	(*LiveSnapshot)(nil),     // 31: livemesh.client.v1.LiveSnapshot
+	(*PublishAccess)(nil),    // 32: livemesh.client.v1.PublishAccess
+	(*GetWatchStatus)(nil),   // 33: livemesh.client.v1.GetWatchStatus
+	(*WatchStatus)(nil),      // 34: livemesh.client.v1.WatchStatus
+	(*WatchChanged)(nil),     // 35: livemesh.client.v1.WatchChanged
+	(*ApplyMic)(nil),         // 36: livemesh.client.v1.ApplyMic
+	(*DecideMic)(nil),        // 37: livemesh.client.v1.DecideMic
+	(*LeaveMic)(nil),         // 38: livemesh.client.v1.LeaveMic
+	(*GetMicStatus)(nil),     // 39: livemesh.client.v1.GetMicStatus
+	(*MicStatus)(nil),        // 40: livemesh.client.v1.MicStatus
+	(*MicRequested)(nil),     // 41: livemesh.client.v1.MicRequested
+	(*MicUpdated)(nil),       // 42: livemesh.client.v1.MicUpdated
+	(*MicChanged)(nil),       // 43: livemesh.client.v1.MicChanged
+	(*Connect)(nil),          // 44: livemesh.client.v1.Connect
+	(*Connected)(nil),        // 45: livemesh.client.v1.Connected
+	(*Ping)(nil),             // 46: livemesh.client.v1.Ping
+	(*Pong)(nil),             // 47: livemesh.client.v1.Pong
+	(*Error)(nil),            // 48: livemesh.client.v1.Error
 }
 var file_client_v1_signaling_proto_depIdxs = []int32{
-	15, // 0: livemesh.client.v1.Envelope.join_room:type_name -> livemesh.client.v1.JoinRoom
-	16, // 1: livemesh.client.v1.Envelope.joined:type_name -> livemesh.client.v1.Joined
-	41, // 2: livemesh.client.v1.Envelope.connect:type_name -> livemesh.client.v1.Connect
-	42, // 3: livemesh.client.v1.Envelope.connected:type_name -> livemesh.client.v1.Connected
-	43, // 4: livemesh.client.v1.Envelope.ping:type_name -> livemesh.client.v1.Ping
-	44, // 5: livemesh.client.v1.Envelope.pong:type_name -> livemesh.client.v1.Pong
-	45, // 6: livemesh.client.v1.Envelope.error:type_name -> livemesh.client.v1.Error
-	17, // 7: livemesh.client.v1.Envelope.leave_room:type_name -> livemesh.client.v1.LeaveRoom
-	18, // 8: livemesh.client.v1.Envelope.left:type_name -> livemesh.client.v1.Left
-	19, // 9: livemesh.client.v1.Envelope.room_snapshot:type_name -> livemesh.client.v1.RoomSnapshot
-	20, // 10: livemesh.client.v1.Envelope.get_room:type_name -> livemesh.client.v1.GetRoom
-	21, // 11: livemesh.client.v1.Envelope.room_profile:type_name -> livemesh.client.v1.RoomProfile
-	24, // 12: livemesh.client.v1.Envelope.start_live:type_name -> livemesh.client.v1.StartLive
-	25, // 13: livemesh.client.v1.Envelope.stop_live:type_name -> livemesh.client.v1.StopLive
-	26, // 14: livemesh.client.v1.Envelope.get_operation:type_name -> livemesh.client.v1.GetOperation
-	27, // 15: livemesh.client.v1.Envelope.operation_status:type_name -> livemesh.client.v1.OperationStatus
-	28, // 16: livemesh.client.v1.Envelope.live_snapshot:type_name -> livemesh.client.v1.LiveSnapshot
-	29, // 17: livemesh.client.v1.Envelope.publish_access:type_name -> livemesh.client.v1.PublishAccess
-	30, // 18: livemesh.client.v1.Envelope.watch_query:type_name -> livemesh.client.v1.GetWatchStatus
-	31, // 19: livemesh.client.v1.Envelope.watch_status:type_name -> livemesh.client.v1.WatchStatus
-	32, // 20: livemesh.client.v1.Envelope.watch_changed:type_name -> livemesh.client.v1.WatchChanged
-	33, // 21: livemesh.client.v1.Envelope.apply_mic:type_name -> livemesh.client.v1.ApplyMic
-	34, // 22: livemesh.client.v1.Envelope.decide_mic:type_name -> livemesh.client.v1.DecideMic
-	35, // 23: livemesh.client.v1.Envelope.leave_mic:type_name -> livemesh.client.v1.LeaveMic
-	36, // 24: livemesh.client.v1.Envelope.mic_query:type_name -> livemesh.client.v1.GetMicStatus
-	37, // 25: livemesh.client.v1.Envelope.mic_status:type_name -> livemesh.client.v1.MicStatus
-	38, // 26: livemesh.client.v1.Envelope.mic_requested:type_name -> livemesh.client.v1.MicRequested
-	39, // 27: livemesh.client.v1.Envelope.mic_updated:type_name -> livemesh.client.v1.MicUpdated
-	40, // 28: livemesh.client.v1.Envelope.mic_changed:type_name -> livemesh.client.v1.MicChanged
-	9,  // 29: livemesh.client.v1.Envelope.send_chat:type_name -> livemesh.client.v1.SendChat
-	11, // 30: livemesh.client.v1.Envelope.interaction_ack:type_name -> livemesh.client.v1.InteractionAck
-	12, // 31: livemesh.client.v1.Envelope.interaction_batch:type_name -> livemesh.client.v1.InteractionBatch
-	10, // 32: livemesh.client.v1.Envelope.like:type_name -> livemesh.client.v1.Like
-	0,  // 33: livemesh.client.v1.InteractionAck.kind:type_name -> livemesh.client.v1.InteractionKind
-	14, // 34: livemesh.client.v1.InteractionBatch.chats:type_name -> livemesh.client.v1.ChatMessage
-	13, // 35: livemesh.client.v1.InteractionBatch.likes:type_name -> livemesh.client.v1.LikeDelta
-	22, // 36: livemesh.client.v1.Joined.roster:type_name -> livemesh.client.v1.Roster
-	28, // 37: livemesh.client.v1.Joined.live:type_name -> livemesh.client.v1.LiveSnapshot
-	40, // 38: livemesh.client.v1.Joined.mic:type_name -> livemesh.client.v1.MicChanged
-	22, // 39: livemesh.client.v1.RoomSnapshot.roster:type_name -> livemesh.client.v1.Roster
-	23, // 40: livemesh.client.v1.Roster.members:type_name -> livemesh.client.v1.Member
-	1,  // 41: livemesh.client.v1.Member.role:type_name -> livemesh.client.v1.Role
-	2,  // 42: livemesh.client.v1.OperationStatus.kind:type_name -> livemesh.client.v1.OperationKind
-	3,  // 43: livemesh.client.v1.OperationStatus.status:type_name -> livemesh.client.v1.OperationState
-	4,  // 44: livemesh.client.v1.LiveSnapshot.phase:type_name -> livemesh.client.v1.LivePhase
-	5,  // 45: livemesh.client.v1.WatchStatus.state:type_name -> livemesh.client.v1.WatchState
-	3,  // 46: livemesh.client.v1.WatchStatus.revoke:type_name -> livemesh.client.v1.OperationState
-	31, // 47: livemesh.client.v1.WatchChanged.status:type_name -> livemesh.client.v1.WatchStatus
-	6,  // 48: livemesh.client.v1.DecideMic.decision:type_name -> livemesh.client.v1.MicDecision
-	7,  // 49: livemesh.client.v1.MicStatus.state:type_name -> livemesh.client.v1.MicState
-	3,  // 50: livemesh.client.v1.MicStatus.revoke:type_name -> livemesh.client.v1.OperationState
-	37, // 51: livemesh.client.v1.MicRequested.status:type_name -> livemesh.client.v1.MicStatus
-	37, // 52: livemesh.client.v1.MicUpdated.status:type_name -> livemesh.client.v1.MicStatus
-	53, // [53:53] is the sub-list for method output_type
-	53, // [53:53] is the sub-list for method input_type
-	53, // [53:53] is the sub-list for extension type_name
-	53, // [53:53] is the sub-list for extension extendee
-	0,  // [0:53] is the sub-list for field type_name
+	18, // 0: livemesh.client.v1.Envelope.join_room:type_name -> livemesh.client.v1.JoinRoom
+	19, // 1: livemesh.client.v1.Envelope.joined:type_name -> livemesh.client.v1.Joined
+	44, // 2: livemesh.client.v1.Envelope.connect:type_name -> livemesh.client.v1.Connect
+	45, // 3: livemesh.client.v1.Envelope.connected:type_name -> livemesh.client.v1.Connected
+	46, // 4: livemesh.client.v1.Envelope.ping:type_name -> livemesh.client.v1.Ping
+	47, // 5: livemesh.client.v1.Envelope.pong:type_name -> livemesh.client.v1.Pong
+	48, // 6: livemesh.client.v1.Envelope.error:type_name -> livemesh.client.v1.Error
+	20, // 7: livemesh.client.v1.Envelope.leave_room:type_name -> livemesh.client.v1.LeaveRoom
+	21, // 8: livemesh.client.v1.Envelope.left:type_name -> livemesh.client.v1.Left
+	22, // 9: livemesh.client.v1.Envelope.room_snapshot:type_name -> livemesh.client.v1.RoomSnapshot
+	23, // 10: livemesh.client.v1.Envelope.get_room:type_name -> livemesh.client.v1.GetRoom
+	24, // 11: livemesh.client.v1.Envelope.room_profile:type_name -> livemesh.client.v1.RoomProfile
+	27, // 12: livemesh.client.v1.Envelope.start_live:type_name -> livemesh.client.v1.StartLive
+	28, // 13: livemesh.client.v1.Envelope.stop_live:type_name -> livemesh.client.v1.StopLive
+	29, // 14: livemesh.client.v1.Envelope.get_operation:type_name -> livemesh.client.v1.GetOperation
+	30, // 15: livemesh.client.v1.Envelope.operation_status:type_name -> livemesh.client.v1.OperationStatus
+	31, // 16: livemesh.client.v1.Envelope.live_snapshot:type_name -> livemesh.client.v1.LiveSnapshot
+	32, // 17: livemesh.client.v1.Envelope.publish_access:type_name -> livemesh.client.v1.PublishAccess
+	33, // 18: livemesh.client.v1.Envelope.watch_query:type_name -> livemesh.client.v1.GetWatchStatus
+	34, // 19: livemesh.client.v1.Envelope.watch_status:type_name -> livemesh.client.v1.WatchStatus
+	35, // 20: livemesh.client.v1.Envelope.watch_changed:type_name -> livemesh.client.v1.WatchChanged
+	36, // 21: livemesh.client.v1.Envelope.apply_mic:type_name -> livemesh.client.v1.ApplyMic
+	37, // 22: livemesh.client.v1.Envelope.decide_mic:type_name -> livemesh.client.v1.DecideMic
+	38, // 23: livemesh.client.v1.Envelope.leave_mic:type_name -> livemesh.client.v1.LeaveMic
+	39, // 24: livemesh.client.v1.Envelope.mic_query:type_name -> livemesh.client.v1.GetMicStatus
+	40, // 25: livemesh.client.v1.Envelope.mic_status:type_name -> livemesh.client.v1.MicStatus
+	41, // 26: livemesh.client.v1.Envelope.mic_requested:type_name -> livemesh.client.v1.MicRequested
+	42, // 27: livemesh.client.v1.Envelope.mic_updated:type_name -> livemesh.client.v1.MicUpdated
+	43, // 28: livemesh.client.v1.Envelope.mic_changed:type_name -> livemesh.client.v1.MicChanged
+	12, // 29: livemesh.client.v1.Envelope.send_chat:type_name -> livemesh.client.v1.SendChat
+	14, // 30: livemesh.client.v1.Envelope.interaction_ack:type_name -> livemesh.client.v1.InteractionAck
+	15, // 31: livemesh.client.v1.Envelope.interaction_batch:type_name -> livemesh.client.v1.InteractionBatch
+	13, // 32: livemesh.client.v1.Envelope.like:type_name -> livemesh.client.v1.Like
+	9,  // 33: livemesh.client.v1.Envelope.get_room_rank:type_name -> livemesh.client.v1.GetRoomRank
+	11, // 34: livemesh.client.v1.Envelope.rank_snapshot:type_name -> livemesh.client.v1.RankSnapshot
+	10, // 35: livemesh.client.v1.RankSnapshot.entries:type_name -> livemesh.client.v1.RankEntry
+	10, // 36: livemesh.client.v1.RankSnapshot.self:type_name -> livemesh.client.v1.RankEntry
+	0,  // 37: livemesh.client.v1.InteractionAck.kind:type_name -> livemesh.client.v1.InteractionKind
+	17, // 38: livemesh.client.v1.InteractionBatch.chats:type_name -> livemesh.client.v1.ChatMessage
+	16, // 39: livemesh.client.v1.InteractionBatch.likes:type_name -> livemesh.client.v1.LikeDelta
+	25, // 40: livemesh.client.v1.Joined.roster:type_name -> livemesh.client.v1.Roster
+	31, // 41: livemesh.client.v1.Joined.live:type_name -> livemesh.client.v1.LiveSnapshot
+	43, // 42: livemesh.client.v1.Joined.mic:type_name -> livemesh.client.v1.MicChanged
+	25, // 43: livemesh.client.v1.RoomSnapshot.roster:type_name -> livemesh.client.v1.Roster
+	26, // 44: livemesh.client.v1.Roster.members:type_name -> livemesh.client.v1.Member
+	1,  // 45: livemesh.client.v1.Member.role:type_name -> livemesh.client.v1.Role
+	2,  // 46: livemesh.client.v1.OperationStatus.kind:type_name -> livemesh.client.v1.OperationKind
+	3,  // 47: livemesh.client.v1.OperationStatus.status:type_name -> livemesh.client.v1.OperationState
+	4,  // 48: livemesh.client.v1.LiveSnapshot.phase:type_name -> livemesh.client.v1.LivePhase
+	5,  // 49: livemesh.client.v1.WatchStatus.state:type_name -> livemesh.client.v1.WatchState
+	3,  // 50: livemesh.client.v1.WatchStatus.revoke:type_name -> livemesh.client.v1.OperationState
+	34, // 51: livemesh.client.v1.WatchChanged.status:type_name -> livemesh.client.v1.WatchStatus
+	6,  // 52: livemesh.client.v1.DecideMic.decision:type_name -> livemesh.client.v1.MicDecision
+	7,  // 53: livemesh.client.v1.MicStatus.state:type_name -> livemesh.client.v1.MicState
+	3,  // 54: livemesh.client.v1.MicStatus.revoke:type_name -> livemesh.client.v1.OperationState
+	40, // 55: livemesh.client.v1.MicRequested.status:type_name -> livemesh.client.v1.MicStatus
+	40, // 56: livemesh.client.v1.MicUpdated.status:type_name -> livemesh.client.v1.MicStatus
+	57, // [57:57] is the sub-list for method output_type
+	57, // [57:57] is the sub-list for method input_type
+	57, // [57:57] is the sub-list for extension type_name
+	57, // [57:57] is the sub-list for extension extendee
+	0,  // [0:57] is the sub-list for field type_name
 }
 
 func init() { file_client_v1_signaling_proto_init() }
@@ -3523,15 +3801,17 @@ func file_client_v1_signaling_proto_init() {
 		(*Envelope_InteractionAck)(nil),
 		(*Envelope_InteractionBatch)(nil),
 		(*Envelope_Like)(nil),
+		(*Envelope_GetRoomRank)(nil),
+		(*Envelope_RankSnapshot)(nil),
 	}
-	file_client_v1_signaling_proto_msgTypes[8].OneofWrappers = []any{}
+	file_client_v1_signaling_proto_msgTypes[11].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_client_v1_signaling_proto_rawDesc), len(file_client_v1_signaling_proto_rawDesc)),
 			NumEnums:      8,
-			NumMessages:   38,
+			NumMessages:   41,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

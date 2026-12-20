@@ -10,6 +10,7 @@ import (
 
 	"github.com/Hex4C59/live-mesh/server/internal/adapters"
 	"github.com/Hex4C59/live-mesh/server/internal/gateway"
+	"github.com/Hex4C59/live-mesh/server/internal/ranking"
 	"github.com/Hex4C59/live-mesh/server/internal/room"
 	"github.com/Hex4C59/live-mesh/server/internal/roomquery"
 	"github.com/Hex4C59/live-mesh/server/internal/roomstore"
@@ -46,12 +47,18 @@ func main() {
 		fmt.Fprintln(os.Stderr, "START_FAILED", err)
 		os.Exit(1)
 	}
-	cache := roomquery.OpenCache(os.Getenv("LIVEMESH_REDIS_URL"), os.Getenv("LIVEMESH_CACHE_NAMESPACE"), logger)
+	raw, ns := os.Getenv("LIVEMESH_REDIS_URL"), os.Getenv("LIVEMESH_CACHE_NAMESPACE")
+	cache := roomquery.OpenCache(raw, ns, logger)
 	defer cache.Close()
 	reader := roomquery.New(os.Getenv("LIVEMESH_DATABASE_URL"), profile, cache, logger)
 	defer reader.Close()
 	reader.Subscribe()
-	g, err := gateway.New(profile, reader.Get, tokens, logger, media)
+	var ranks *ranking.Service
+	if store := ranking.Open(raw, ns, logger); store != nil {
+		defer store.Close()
+		ranks = ranking.New(store, logger)
+	}
+	g, err := gateway.New(profile, reader.Get, tokens, logger, media, ranks)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "START_FAILED", err)
 		os.Exit(1)

@@ -38,7 +38,7 @@ func TestLikeReplayAC01AC09AC11(t *testing.T) {
 	if like(h, "C", 1) != "LIKE_ACCEPTED" || send(h, "B", 1, "abc") != "CHAT_DUPLICATE" || send(h, "B", 1, "def") != "CHAT_EVENT_CONFLICT" {
 		t.Fatal("cross-user or type")
 	}
-	if h.total != 2 || h.contributions["B"] != 1 || h.contributions["C"] != 1 {
+	if h.board.Expected() != 5 || h.total != 2 || h.contributions["B"] != 1 || h.contributions["C"] != 1 {
 		t.Fatal("wrong contributions")
 	}
 }
@@ -152,6 +152,9 @@ func TestLikeBusyAC20AC23(t *testing.T) {
 			t.Fatalf("charged refused event %d: %s", k, got)
 		}
 		<-h.likes
+	}
+	if h.board.Expected() != 13 {
+		t.Fatal("busy event scored", h.board.Expected())
 	}
 	if h.total != 10 || len(h.likes) != 0 {
 		t.Fatal("deferred effect")

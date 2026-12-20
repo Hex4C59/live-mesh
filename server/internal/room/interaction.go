@@ -39,3 +39,7 @@ func (s *state) publishAudience(ready <-chan struct{}) interaction.Snapshot {
 	}
 	return s.interactions.Update(live, members)
 }
+
+func (a *Actor) Rank(p *Peer, room uint64, m *pb.GetRoomRank) (interaction.Access, string) {
+	return a.interactions.Rank(p.User, &p.Interactions, room, m.LiveId, m.JoinedRevision)
+}

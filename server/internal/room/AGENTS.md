@@ -19,8 +19,8 @@
 | [`live.go`](live.go) | 文件 | 场次版本、操作归属、公开快照和关播点赞汇总交接 |
 | [`media.go`](media.go) | 文件 | 发布、观看、连麦、换发与撤权任务、预留清理容量、完成事件和可取消的适配器接口 |
 | [`chat_test.go`](chat_test.go) | 文件 | 发言资格、开播及名单通知时序、进房版本、观看换发与关播隔离 |
-| [`interaction.go`](interaction.go) | 文件 | 发布最小资格快照，接入弹幕和点赞，区分主播与获准观众 |
-| [`likes_test.go`](likes_test.go) | 文件 | 观众身份、观看资格、换发与进房计数边界 |
+| [`interaction.go`](interaction.go) | 文件 | 发布最小资格快照，接入弹幕、点赞和本场查榜，区分主播与获准观众 |
+| [`likes_test.go`](likes_test.go) | 文件 | 观众身份、观看资格、换发、进房计数及离房重进上麦后的榜分 |
 
 ## 模块约束
 

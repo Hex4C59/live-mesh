@@ -125,6 +125,8 @@ func TestInteractionStorageFailureAC24AC26(t *testing.T) {
 	time.Sleep(2100 * time.Millisecond)
 	b.send(t, "get-room 1001")
 	wait()
+	b.send(t, "rank")
+	b.expect(t, "REJECTED RANK_UNAVAILABLE")
 	b.send(t, "like")
 	b.expect(t, "LIKE_ACCEPTED like-1")
 	for _, p := range []*console{a, b} {

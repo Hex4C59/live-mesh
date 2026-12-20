@@ -7,6 +7,7 @@ import (
 	"time"
 
 	pb "github.com/Hex4C59/live-mesh/generated/go/client/v1"
+	"github.com/Hex4C59/live-mesh/server/internal/ranking"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -41,6 +42,8 @@ type event struct {
 
 // Hub serializes eligibility changes and admission. Published audiences are immutable.
 type Hub struct {
+	board                *ranking.Board
+	ranks                *ranking.Service
 	room                 uint64
 	mu                   sync.Mutex
 	live                 string
@@ -53,9 +56,9 @@ type Hub struct {
 	stop, done           chan struct{}
 }
 
-func New(room uint64) *Hub {
+func New(room uint64, ranks *ranking.Service) *Hub {
 	return &Hub{
-		room: room, history: make(map[string][]record), likeHistory: make(map[string][]record),
+		room: room, ranks: ranks, history: make(map[string][]record), likeHistory: make(map[string][]record),
 		contributions: make(map[string]uint64),
 		events:        make(chan event, 32), likes: make(chan event, 32),
 		stop: make(chan struct{}), done: make(chan struct{}),
@@ -102,6 +105,13 @@ func (h *Hub) Update(live string, next map[string]Member) Snapshot {
 	}
 	var ended *Summary
 	if h.live != live {
+		if h.board != nil {
+			h.board.End(time.Now())
+		}
+		h.board = nil
+		if live != "" {
+			h.board = h.ranks.Start(h.room, live)
+		}
 		if h.live != "" {
 			ended = &Summary{Live: h.live, Total: h.total, Contributions: h.contributions}
 			h.contributions = make(map[string]uint64)
@@ -131,6 +141,36 @@ func prune(history map[string][]record, now time.Time) {
 	}
 }
 
+// Access is invalid as soon as this membership or broadcast ends.
+type Access struct {
+	Board   *ranking.Board
+	Invalid <-chan struct{}
+}
+
+func (h *Hub) Rank(user string, endpoint *Endpoint, room uint64, live string, joined uint64) (Access, string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	m, code := h.authorize(user, endpoint, room, live, joined)
+	if code != "" {
+		return Access{}, code
+	}
+	return Access{h.board, m.invalid}, ""
+}
+func (h *Hub) authorize(user string, endpoint *Endpoint, room uint64, live string, joined uint64) (Member, string) {
+	m, ok := h.members[user]
+	switch {
+	case room != h.room:
+		return Member{}, "ROOM_NOT_FOUND"
+	case !ok || m.Endpoint != endpoint:
+		return Member{}, "NOT_IN_ROOM"
+	case m.Joined != joined:
+		return Member{}, "STALE_MEMBERSHIP"
+	case h.live == "" || h.live != live:
+		return Member{}, "LIVE_NOT_ACTIVE"
+	}
+	return m, ""
+}
+
 type action struct {
 	live   string
 	joined uint64
@@ -149,16 +189,11 @@ func (h *Hub) SendLike(user string, endpoint *Endpoint, room uint64, msg *pb.Lik
 func (h *Hub) admit(user string, endpoint *Endpoint, room uint64, a action) string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	m, ok := h.members[user]
+	m, code := h.authorize(user, endpoint, room, a.live, a.joined)
+	if code != "" {
+		return code
+	}
 	switch {
-	case room != h.room:
-		return "ROOM_NOT_FOUND"
-	case !ok || m.Endpoint != endpoint:
-		return "NOT_IN_ROOM"
-	case m.Joined != a.joined:
-		return "STALE_MEMBERSHIP"
-	case h.live == "" || h.live != a.live:
-		return "LIVE_NOT_ACTIVE"
 	case a.isLike && m.Host:
 		return "VIEWER_REQUIRED"
 	case !m.Host && !m.Watching:
@@ -203,6 +238,9 @@ func (h *Hub) admit(user string, endpoint *Endpoint, room uint64, a action) stri
 		if a.isLike {
 			h.total = e.total
 			h.contributions[user]++
+			h.board.Add(user, 1, now)
+		} else if !m.Host {
+			h.board.Add(user, 3, now)
 		}
 		return kind + "_ACCEPTED"
 	default:

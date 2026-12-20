@@ -62,7 +62,7 @@ func exerciseDelivery(t *testing.T, likes bool) {
 		t.Run(mode, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				var logs bytes.Buffer
-				s, err := New(testProfile(), unexpectedQuery, Credentials{"A": "alpha", "B": "bravo", "C": "charlie"}, slog.New(slog.NewTextHandler(&logs, nil)), adapters.Mock{Mode: adapters.Normal, RTC: adapters.Normal, Address: "path"})
+				s, err := New(testProfile(), unexpectedQuery, Credentials{"A": "alpha", "B": "bravo", "C": "charlie"}, slog.New(slog.NewTextHandler(&logs, nil)), adapters.Mock{Mode: adapters.Normal, RTC: adapters.Normal, Address: "path"}, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -295,6 +295,10 @@ func testInteractionFrames(t *testing.T, makeRequest func(string) *pb.Envelope, 
 			switch mode {
 			case "room":
 				r.RoomId = 0
+			case "rank-live":
+				r.GetGetRoomRank().LiveId = ""
+			case "rank-join":
+				r.GetGetRoomRank().JoinedRevision = 0
 			case "event":
 				r.GetLike().EventId = make([]byte, 15)
 			case "live":

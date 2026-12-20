@@ -1,0 +1,468 @@
+//go:build cachetest && sessiontest
+
+package main
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"net/url"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	pb "github.com/Hex4C59/live-mesh/generated/go/client/v1"
+	"github.com/Hex4C59/live-mesh/server/internal/testdb"
+	"github.com/coder/websocket"
+	"google.golang.org/protobuf/proto"
+)
+
+func rankEnv(ns string) []string {
+	if ns == "" {
+		return nil
+	}
+	return []string{"LIVEMESH_REDIS_URL=" + os.Getenv("LIVEMESH_TEST_REDIS_URL"), "LIVEMESH_CACHE_NAMESPACE=" + ns}
+}
+
+func rankRoom(t *testing.T, ctx context.Context, dsn, ns string, third bool) (string, *console, *console, func() string) {
+	t.Helper()
+	url, stop := startConfigured(t, ctx, dsn, third, rankEnv(ns))
+	t.Cleanup(func() { stop() })
+	a, b := startConsole(t, ctx, url, testToken), startConsole(t, ctx, url, secondToken)
+	a.send(t, "join 1001")
+	a.expect(t, "JOINED")
+	b.send(t, "join 1001")
+	b.expect(t, "JOINED")
+	a.expect(t, "SNAPSHOT", "count=2")
+	b.send(t, "rank")
+	b.expect(t, "REJECTED LIVE_NOT_ACTIVE")
+	startProfileLive(t, a, b)
+	return url, a, b, stop
+}
+
+// Starting before send gives a conservative bound including both console pipes.
+func checkRank(t *testing.T, p *console, command, live string, start time.Time, rows, self string) string {
+	t.Helper()
+	for {
+		p.send(t, command)
+		line := p.expect(t, "RANK live="+live+" version=", " as_of_ms=", " lag_ms=")
+		var v, lag uint64
+		var at int64
+		var n int
+		if _, err := fmt.Sscanf(line, "RANK live="+live+" version=%d as_of_ms=%d lag_ms=%d count=%d", &v, &at, &lag, &n); err != nil || at <= 0 || n < 0 || n > 2 || (n == 0) != (v == 0) {
+			t.Fatal("invalid snapshot", line)
+		}
+		var got []string
+		for i := 1; i <= n; i++ {
+			got = append(got, p.expect(t, fmt.Sprint(i)+" "))
+		}
+		mine := p.expect(t, "SELF ")
+		elapsed := time.Since(start)
+		if !start.IsZero() && elapsed >= time.Second {
+			t.Fatalf("rank took %v, want %s", elapsed, rows)
+		}
+		if strings.Join(got, ",") == rows && mine == "SELF "+self {
+			if !start.IsZero() {
+				t.Logf("visible %s after %dms", rows, elapsed.Milliseconds())
+			}
+			return strings.Split(line, " lag_ms=")[0]
+		}
+		if start.IsZero() {
+			t.Fatalf("got %v / %s want %s / %s", got, mine, rows, self)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+func rankLike(t *testing.T, live string, total int, who *console, all ...*console) time.Time {
+	t.Helper()
+	start := time.Now()
+	who.send(t, "like")
+	who.expect(t, "LIKE_ACCEPTED")
+	for _, p := range all {
+		p.expect(t, "LIKES live="+live, "delta=1", fmt.Sprintf("total=%d", total))
+	}
+	return start
+}
+
+func TestRankDisabledAC20(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+	defer cancel()
+	_, a, b, stop := rankRoom(t, ctx, serviceDatabase(t), "", false)
+	defer stop()
+	b.send(t, "rank")
+	b.expect(t, "REJECTED RANK_UNAVAILABLE")
+	rankLike(t, "L1", 1, b, a, b)
+	stopFirst(t, a, b, "revision=3")
+	if !strings.Contains(stop(), `"msg":"rank","reason":"disabled"`) {
+		t.Fatal("expected disabled rank service")
+	}
+}
+
+func TestRankLateReplyAC08AC14AC15AC17(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	ws, done := peerServer(t, ctx, func(ctx context.Context, c *websocket.Conn, hello *pb.Envelope) {
+		if err := send(ctx, c, hello); err != nil {
+			t.Error(err)
+			return
+		}
+		var old *pb.Envelope
+		var ping bool
+		for {
+			_, data, err := c.Read(ctx)
+			if err != nil {
+				return
+			}
+			var e pb.Envelope
+			if proto.Unmarshal(data, &e) != nil || e.SessionId != hello.SessionId {
+				t.Error("bad request")
+				return
+			}
+			switch {
+			case e.GetJoinRoom() != nil:
+				e.Payload = &pb.Envelope_Joined{Joined: &pb.Joined{
+					RoomTitle: "room", SelfUserId: "A",
+					Roster: &pb.Roster{Revision: 1, Members: []*pb.Member{{UserId: "A", Role: pb.Role_HOST, Nickname: "A"}}},
+					Live:   &pb.LiveSnapshot{LiveId: "L1", Phase: pb.LivePhase_LIVE, Revision: 2},
+					Mic:    &pb.MicChanged{LiveId: "L1", Revision: 1, Seat: 1}, LikeTotal: proto.Uint64(0),
+				}}
+			case e.GetPing() != nil:
+				ping = true
+				e.Payload = &pb.Envelope_Pong{Pong: &pb.Pong{}}
+			case e.GetGetRoomRank() != nil:
+				k := e.GetGetRoomRank().Limit
+				if e.RoomId != 1001 || e.GetGetRoomRank().JoinedRevision != 1 || e.GetGetRoomRank().LiveId != "L1" {
+					t.Error("wrong view")
+					return
+				}
+				e.Payload = &pb.Envelope_RankSnapshot{RankSnapshot: &pb.RankSnapshot{LiveId: "L1", JoinedRevision: 1, Limit: k, AsOfMs: 1000}}
+				if old == nil {
+					if e.RequestId != "rank-1" || k != 10 {
+						t.Error("unexpected first request")
+						return
+					}
+					old = &e
+					continue
+				}
+				if !ping || k != 50 || e.RequestId != "rank-2" {
+					t.Error("unexpected retry or lost heartbeat")
+					return
+				}
+				if err := send(ctx, c, old); err != nil {
+					t.Error(err)
+					return
+				}
+				e.GetRankSnapshot().AsOfMs = 2000
+			default:
+				t.Error("unexpected command")
+				return
+			}
+			if err := send(ctx, c, &e); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	})
+	a := startConsole(t, ctx, ws, testToken)
+	a.send(t, "join 1001")
+	a.expect(t, "JOINED")
+	for _, arg := range []string{"-1", "51", "0", "1 1", "4294967297", "1.2"} {
+		a.send(t, "rank "+arg)
+		a.expect(t, "COMMANDS", "rank [K]")
+	}
+	start := time.Now()
+	a.send(t, "rank")
+	a.send(t, "rank 1")
+	a.expect(t, "REJECTED RANK_QUERY_PENDING")
+	a.expect(t, "REJECTED RANK_QUERY_TIMEOUT")
+	if time.Since(start) < 5*time.Second {
+		t.Fatal("expired early")
+	}
+	a.send(t, "rank 50")
+	a.expect(t, "RANK live=L1 version=0 as_of_ms=2000")
+	a.expect(t, "SELF UNRANKED")
+	a.quit(t)
+	<-done
+}
+
+func TestRankRestartAC12AC23(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	dsn := serviceDatabase(t)
+	r, ns := testdb.Redis(t)
+	var old string
+	for i, score := range []int{5, 1} {
+		_, a, b, stop := rankRoom(t, ctx, dsn, ns, false)
+		checkRank(t, b, "rank", "L1", time.Time{}, "", "UNRANKED")
+		for n := 1; n <= score; n++ {
+			at := rankLike(t, "L1", n, b, a, b)
+			row := fmt.Sprintf("1 B %d", n)
+			checkRank(t, b, "rank", "L1", at, row, row)
+		}
+		stopFirst(t, a, b, "revision=3")
+		b.quit(t)
+		a.expect(t, "SNAPSHOT", "count=1")
+		a.quit(t)
+		log := stop()
+		if !strings.Contains(log, fmt.Sprintf(`"expected":%d,"actual":%d,"shortfall":0`, score, score)) {
+			t.Fatal("rank summary missing")
+		}
+		keys, err := r.Keys(ctx, ns+":rank:v1:*:scores").Result()
+		if err != nil || len(keys) != i+1 {
+			t.Fatal("L1 keys", len(keys))
+		}
+		if i == 0 {
+			old = keys[0]
+		}
+		for _, key := range keys {
+			want := -1.0
+			if key == old {
+				want = -5
+			}
+			if got, err := r.ZScore(ctx, key, "B").Result(); err != nil || got != want {
+				t.Fatal("L1 score", got)
+			}
+			ttl := r.PTTL(ctx, key).Val()
+			if ttl > 24*time.Hour || ttl < 24*time.Hour-time.Minute {
+				t.Fatal("wrong TTL", ttl)
+			}
+			t.Log("isolated L1 score", -want, "ttl", ttl)
+		}
+	}
+}
+
+func TestRankWindowsAC01AC04AC05AC08AC11AC19AC23(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 35*time.Second)
+	defer cancel()
+	_, ns := testdb.Redis(t)
+	url, a, b, stop := rankRoom(t, ctx, serviceDatabase(t), ns, true)
+	defer stop()
+	c := startConsole(t, ctx, url, thirdToken)
+	for _, arg := range []string{"0", "51", "-1", "NaN", "1.1", "4294967297", "1 2"} {
+		c.send(t, "rank "+arg)
+		c.expect(t, "COMMANDS", "rank [K]")
+	}
+	c.send(t, "rank")
+	c.expect(t, "REJECTED NOT_IN_ROOM")
+	join := func(w string) {
+		c.send(t, "join 1001")
+		c.expect(t, "JOINED", "self=C")
+		expectGrant(t, c, w, "L1", "1")
+		for _, p := range []*console{a, b} {
+			p.expect(t, "SNAPSHOT", "count=3")
+		}
+	}
+	join("W2")
+	all := []*console{a, b, c}
+	checkRank(t, c, "rank 50", "L1", time.Time{}, "", "UNRANKED")
+	for n := 1; n <= 5; n++ {
+		start := rankLike(t, "L1", n, c, all...)
+		row := fmt.Sprintf("1 C %d", n)
+		checkRank(t, c, "rank 1", "L1", start, row, row)
+	}
+	checkRank(t, b, "rank", "L1", time.Time{}, "1 C 5", "UNRANKED")
+	start := time.Now()
+	b.send(t, "chat 榜单测试")
+	b.expect(t, "CHAT_ACCEPTED")
+	for _, p := range all {
+		p.expect(t, "CHAT live=L1 batch=1 user=B", "榜单测试")
+	}
+	checkRank(t, b, "rank", "L1", start, "1 C 5,2 B 3", "2 B 3")
+	start = rankLike(t, "L1", 6, b, all...)
+	checkRank(t, b, "rank", "L1", start, "1 C 5,2 B 4", "2 B 4")
+	start = rankLike(t, "L1", 7, b, all...)
+	checkRank(t, c, "rank 1", "L1", start, "1 B 5", "2 C 5")
+	same := checkRank(t, b, "rank", "L1", time.Time{}, "1 B 5,2 C 5", "1 B 5")
+	if same != checkRank(t, a, "rank", "L1", time.Time{}, "1 B 5,2 C 5", "UNRANKED") {
+		t.Fatal("read changed version or time")
+	}
+	start = rankLike(t, "L1", 8, c, all...)
+	checkRank(t, c, "rank", "L1", start, "1 C 6,2 B 5", "1 C 6")
+	c.send(t, "leave 1001")
+	c.expect(t, "LEFT")
+	for _, p := range []*console{a, b} {
+		p.expect(t, "SNAPSHOT", "count=2")
+	}
+	join("W3")
+	checkRank(t, c, "rank 1", "L1", time.Time{}, "1 C 6", "1 C 6")
+	stopFirst(t, a, b, "revision=3")
+	c.expect(t, "LIVE id=L1 phase=ENDED")
+	a.send(t, "start")
+	a.expect(t, "OP start L2 P2")
+	for _, p := range all {
+		p.expect(t, "LIVE id=L2 phase=PREPARING")
+	}
+	a.expect(t, "MOCK_ACCESS_GRANTED")
+	for _, p := range all {
+		p.expect(t, "LIVE id=L2 phase=LIVE")
+	}
+	for _, p := range []*console{b, c} {
+		p.expect(t, "WATCH ", "L2 REQUESTING")
+		p.expect(t, "WATCH ", "L2 GRANTED")
+	}
+	checkRank(t, b, "rank", "L2", time.Time{}, "", "UNRANKED")
+	start = rankLike(t, "L2", 1, b, all...)
+	checkRank(t, b, "rank", "L2", start, "1 B 1", "1 B 1")
+	c.quit(t)
+	for _, p := range []*console{a, b} {
+		p.expect(t, "SNAPSHOT", "count=2")
+	}
+	b.quit(t)
+	a.expect(t, "SNAPSHOT", "count=1")
+	a.quit(t)
+	log := stop()
+	if !strings.Contains(log, `"expected":11,"actual":11,"shortfall":0`) || strings.Contains(log, "榜单测试") {
+		t.Fatal("unsafe or wrong rank summary")
+	}
+}
+
+// Only this server's test connections pass through the switch. Other tests and
+// the observer continue using the isolated Redis instance directly.
+func rankSwitch(t *testing.T, ns string) ([]string, func(bool)) {
+	t.Helper()
+	u, err := url.Parse(os.Getenv("LIVEMESH_TEST_REDIS_URL"))
+	if err != nil {
+		t.Fatal("test URL")
+	}
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := u.Host
+	u.Host = l.Addr().String()
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	enabled := true
+	conns := map[net.Conn]bool{}
+	set := func(up bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		enabled = up
+		if !up {
+			for c := range conns {
+				c.Close()
+			}
+		}
+	}
+	serve := func(c net.Conn) {
+		defer func() { mu.Lock(); delete(conns, c); mu.Unlock(); c.Close() }()
+		upstream, err := net.DialTimeout("tcp4", target, time.Second)
+		if err != nil {
+			return
+		}
+		defer upstream.Close()
+		wg.Go(func() { io.Copy(upstream, c); upstream.Close() })
+		io.Copy(c, upstream)
+	}
+	wg.Go(func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			if enabled {
+				conns[c] = true
+				wg.Go(func() { serve(c) })
+			} else {
+				c.Close()
+			}
+			mu.Unlock()
+		}
+	})
+	t.Cleanup(func() { l.Close(); set(false); wg.Wait() })
+	return []string{"LIVEMESH_REDIS_URL=" + u.String(), "LIVEMESH_CACHE_NAMESPACE=" + ns}, set
+}
+
+func TestRankOutageAC20AC21AC22(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	defer cancel()
+	r, ns := testdb.Redis(t)
+	env, set := rankSwitch(t, ns)
+	ws, stop := startConfigured(t, ctx, serviceDatabase(t), false, env, "-mock-rtc", "normal")
+	defer stop()
+	a, b := startConsole(t, ctx, ws, testToken), startConsole(t, ctx, ws, secondToken)
+	a.send(t, "join 1001")
+	a.expect(t, "JOINED")
+	b.send(t, "join 1001")
+	b.expect(t, "JOINED")
+	a.expect(t, "SNAPSHOT")
+	startProfileLive(t, a, b)
+	checkRank(t, b, "rank", "L1", time.Time{}, "", "UNRANKED")
+	outage := func() {
+		set(false)
+		b.send(t, "rank")
+		b.expect(t, "REJECTED RANK_UNAVAILABLE")
+	}
+	outage()
+	rankLike(t, "L1", 1, b, a, b)
+	time.Sleep(360 * time.Millisecond)
+	set(true)
+	// Faults use the bounded retry budget, not the healthy-path one second target.
+	deadline := time.Now().Add(2200 * time.Millisecond)
+	for {
+		keys, err := r.Keys(ctx, ns+":rank:v1:*:scores").Result()
+		if err != nil || time.Now().After(deadline) {
+			t.Fatal("rank did not recover")
+		}
+		if len(keys) == 1 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	checkRank(t, b, "rank", "L1", time.Time{}, "1 B 1", "1 B 1")
+	outage()
+	b.send(t, "chat 不保存正文")
+	b.expect(t, "CHAT_ACCEPTED")
+	for _, p := range []*console{a, b} {
+		p.expect(t, "CHAT live=L1", "不保存正文")
+	}
+	b.send(t, "get-room 1001")
+	b.expect(t, "ROOM_PROFILE", "owner=A")
+	applyMic(t, a, b, "Q1", "B")
+	time.Sleep(2300 * time.Millisecond)
+	set(true)
+	checkRank(t, b, "rank", "L1", time.Time{}, "1 B 1", "1 B 1")
+	start := rankLike(t, "L1", 2, b, a, b)
+	checkRank(t, b, "rank", "L1", start, "1 B 2", "1 B 2")
+	a.send(t, "stop L1")
+	a.expect(t, "MOCK_MIC Q1 L1 ENDED", "LIVE_ENDED")
+	a.expect(t, "OP stop L1")
+	// Wait for both keys to be sealed before shutting down the process.
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		keys, err := r.Keys(ctx, ns+":rank:v1:*").Result()
+		if err != nil || len(keys) != 2 || time.Now().After(deadline) {
+			t.Fatal("missing seal")
+		}
+		sealed := true
+		for _, key := range keys {
+			ttl := r.PTTL(ctx, key).Val()
+			if ttl > 24*time.Hour || ttl < 24*time.Hour-time.Minute {
+				sealed = false
+			}
+			blob, err := r.Dump(ctx, key).Result()
+			if err != nil || strings.Contains(blob, "不保存正文") || strings.Contains(blob, secondToken) {
+				t.Fatal("unsafe rank storage")
+			}
+		}
+		if sealed {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	log := stop()
+	if !strings.Contains(log, `"expected":5,"actual":2,"shortfall":3,"dropped_events":0,"dropped_points":0,"unconfirmed_points":3,"sealed":true`) {
+		t.Fatal("cannot reconcile recovery")
+	}
+	for _, v := range []string{"不保存正文", "redis://", "postgres://", "mock-secret"} {
+		if strings.Contains(log, v) {
+			t.Fatal("unsafe diagnostics")
+		}
+	}
+	t.Log("recovered first like once, missing 3 points after retry budget, second like persisted")
+}

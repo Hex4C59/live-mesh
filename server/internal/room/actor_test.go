@@ -12,7 +12,7 @@ import (
 
 func newTestActor() *Actor {
 	profile := testProfile()
-	return newActor(profile, interaction.New(profile.ID))
+	return newActor(profile, interaction.New(profile.ID, nil))
 }
 
 func TestJoinOrderAC07AC08(t *testing.T) {

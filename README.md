@@ -2,6 +2,8 @@
 
 **分布式实时互动直播应用**　目标是用 Go 处理直播间、场次、权限、长连接和高并发互动，用 C/C++ 开发 Windows 主播端与观众端。客户端直接连接外部媒体服务，音视频数据不经过业务后台。
 
+> **M2.4a [本场互动榜](#本场互动榜)已于 2026-12-20 验收。** 在房成员输入 `rank` 或 `rank 1` 可看本场排名和本人名次。见[正式规格](openspec/specs/live-interaction-rank/spec.md)。[验证记录](openspec/changes/archive/2026-12-20-add-live-interaction-rank/tasks.md#验证记录)包含双端重启、三端反超与存储中断演练。
+
 > **M2.3b [直播点赞](#直播点赞)已于 2026-12-20 验收。** 获准观众可输入 `like`。三个窗口显示本批增量和本场总数，后台按人核对贡献。详见[正式规格](openspec/specs/live-likes/spec.md)和[验证与验收记录](openspec/changes/archive/2026-12-20-add-live-likes/tasks.md#验证记录)。
 
 > **M2.3a [实时弹幕](#实时弹幕)已于 2026-12-20 验收。** 三个窗口可在同一场直播中收发中文弹幕。详见[正式规格](openspec/specs/live-chat/spec.md)和[验证与验收记录](openspec/changes/archive/2026-12-20-add-live-chat/tasks.md#验证记录)。
@@ -46,6 +48,7 @@ live-mesh/
 | 谁能开播，场次如何变化 | [server/internal/room/actor.go](server/internal/room/actor.go) 检查身份与权限，[live.go](server/internal/room/live.go) 管理开关播 |
 | 谁能观看，断线后如何换发 | [watch.go](server/internal/room/watch.go) 管理当前观看资格与历史，[mock.go](server/internal/adapters/mock.go) 模拟接入与撤权 |
 | 上麦如何避免超占 | [mic.go](server/internal/room/mic.go) 管理申请、预占、确认和释放，[mic_test.go](server/internal/room/mic_test.go) 核对并发与超时 |
+| 本场如何计分和查榜 | [board.go](server/internal/ranking/board.go) 独立合批与核对，[store.lua](server/internal/ranking/store.lua) 原子写入与查询，[rank.go](server/internal/gateway/rank.go) 返回本人和前 K 名 |
 | 弹幕与点赞如何从发送到显示 | [hub.go](server/internal/interaction/hub.go) 核对资格、限流和计数，[batch.go](server/internal/interaction/batch.go) 分批推送，[interaction.cpp](client/libs/session/src/interaction.cpp) 区分回执、正文与点赞总数 |
 | 连接和心跳怎么处理 | [server/internal/gateway/session.go](server/internal/gateway/session.go) 管理会话并分发请求 |
 | Go 与 C++ 约定了哪些消息 | [shared/protobuf/client/v1/signaling.proto](shared/protobuf/client/v1/signaling.proto) 是双方共用的消息定义 |
@@ -73,6 +76,8 @@ Windows 登录后输入 `get-room 1001`，无需进房。预期输出类似 `ROO
 
 后台可设置 `LIVEMESH_REDIS_URL` 和 `LIVEMESH_CACHE_NAMESPACE`。前者指向支持 `PEXPIRETIME` 的 Redis 7 实例，例如 `redis://127.0.0.1:6379/0`，后者用 1 至 64 个英文字母、数字、下划线或短横线标识独立资料库。所有读取与维护进程必须使用同一组设置。不同库和 schema 分配不同前缀，客户端不接收这些变量。缺少或无法使用 Redis 时会记录原因并限制直接读库的并发与频率。
 
+互动榜沿用这两个 Redis 环境变量，连接池、访问预算和键前缀与资料缓存独立。未配置 Redis 时仍可启动，查榜提示 `RANK_UNAVAILABLE`。
+
 维护进程沿用相同的缓存配置。只有实际新建和成功改名才清除旧记录，发布版本变化。若输出 `CACHE_INVALIDATION_UNCONFIRMED`，数据库修改已提交，先用 `room show` 确认资料并检查缓存配置，避免重复修改。收到 `UPDATE_UNKNOWN` 时仍按下方停服改名步骤确认提交结果。
 
 | 查询结果 | 处理方式 |
@@ -90,12 +95,16 @@ Redis 失效时仍可按预算查库。两个存储都不可读时只使用未�
 
 在仓库根目录运行 `go test -tags cachetest -count=1 -v ./server/...`。`TestProcessReadsAC10AC11AC23` 让两个独立读取进程各查 1001 八次，等两者都未命中后再放行。预期两边各产生一次 SQL，数据库侧计数为 2。第三个进程命中共享记录，新增 SQL 为 0。另查 1002 的计数单列。服务日志可按 `pid`、`room_id`、`flight` 核对读取来源、耗时、合并等待、SQL 尝试和并发。启动和维护访问不计入查询。
 
-准备好下文的两个可执行文件后，可单独验证维护命令和双窗口演示。以下命令也覆盖旧缓存跨重启保留、查询中关播、双故障下点赞与弹幕及停机。
+准备好下文的两个可执行文件后，可单独验证维护命令和双窗口演示。以下命令也覆盖旧缓存跨重启保留、查询中关播、三端查榜、同名场次重启、断开与恢复 Redis、双故障下点赞与弹幕及停机。
 
 ```powershell
 go test -tags 'dbtest,cachetest' -count=1 -v -run TestCommandCache ./server
-go test -tags 'sessiontest,cachetest' -count=1 -v -run 'TestConcurrentWindows|TestFailureAndShutdown|TestStartupNever|TestInteractionStorage' ./server
+go test -tags 'sessiontest,cachetest' -count=1 -v -run 'TestConcurrentWindows|TestFailureAndShutdown|TestStartupNever|TestInteractionStorage|TestRank' ./server
 ```
+
+在同一隔离环境中执行 `go test -count=1 -tags cachetest -v ./server/internal/ranking`，核对榜单同分顺序、写入重试、快照一致性和键过期。测试创建独立前缀，不清空整个 Redis。
+
+关播时按 `room_id`、`live_id` 和 `instance` 找到 `rank_summary`。存储可读时 `shortfall` 等于 `expected` 减 `actual`。分别检查 `dropped_points` 与 `unconfirmed_points`，后者可能已入账。无法读回时实际分和差额为 `unknown`。正常关播后记录保留 24 小时，关播时存储中断则依赖原有过期时间。
 
 ### 初始化房间资料
 
@@ -185,7 +194,7 @@ cmake --build client/build
 ctest --test-dir client/build --no-tests=error --output-on-failure
 ```
 
-[`client/CMakeLists.txt`](client/CMakeLists.txt) 首次配置从 `VCPKG_ROOT` 选择工具链。宿主工具和目标库默认都用 `x64-mingw-dynamic`。CTest 覆盖 1 项构建冒烟、11 项 RTP 测试、11 项信令测试、6 项会话测试、7 项房间测试、9 项开关播测试、6 项观看授权测试和 10 项麦位测试。客户端的 WebSocket 传输使用系统 WinHTTP。目录索引见 [AGENTS.md](AGENTS.md)。
+[`client/CMakeLists.txt`](client/CMakeLists.txt) 首次配置从 `VCPKG_ROOT` 选择工具链。宿主工具和目标库默认都用 `x64-mingw-dynamic`。CTest 共 80 项，覆盖 1 项构建冒烟、11 项 RTP、14 项信令、8 项会话、7 项房间、9 项开关播、6 项观看授权、10 项麦位和 14 项互动测试。客户端的 WebSocket 传输使用系统 WinHTTP。目录索引见 [AGENTS.md](AGENTS.md)。
 
 ## 本机会话演示
 
@@ -403,6 +412,25 @@ $env:LIVEMESH_TOKEN_C = Read-Host '临时测试值 C' -MaskInput
 **合批与恢复**　从首笔起满 100 毫秒、满 10 笔或已知载荷达到 256 字节就发一批。下一笔会超限时先发已有批次。慢端漏收时只丢该端新批，后续批次或再次进房用本场总数校正。例如已看到 3，漏收 2，又收到 1，显示 `delta=1 total=6`。离房不扣减已计贡献。总数与贡献只保留在本进程当前场次内。
 
 **核对后台**　按 `room_id`、`live_id` 和 `user` 统计 `result=LIKE_ACCEPTED`，与关播贡献和总数核对。每个接收端各有 `like_batch` 投递记录，不能把这些投递次数相加当成点赞数。查看 `like_dropped` 和 `like_expired` 可区分慢端丢批与订阅失效。验证范围见[三端进程测试](server/likes_session_test.go)和[受控连接测试](server/internal/gateway/likes_test.go)。
+
+### 本场互动榜
+
+按[房间资料的缓存配置](#查询房间资料)为后台设置 `LIVEMESH_REDIS_URL` 和 `LIVEMESH_CACHE_NAMESPACE`。配套更新两端并重新进房。直播中所有在房成员都可输入 `rank`（默认前 10）或 `rank 1`（前 1），K 为 1 至 50 的整数。未进房提示 `NOT_IN_ROOM`，未直播提示 `LIVE_NOT_ACTIVE`，错误参数只显示命令帮助。
+
+1. A 开播，B、C 获准观看。C 先输入五次 `like`，B 发送一次 `chat 大家好` 并输入两次 `like`。首次受理的观众弹幕加 3 分，点赞加 1 分，重复、拒绝和主播发言不加分。
+2. 等待本批写入后，C 输入 `rank 1`。下例中的版本和时间随实际批次变化。每行依次为名次、用户 ID 和累计分。同分按 ID 升序，榜外本人仍能查到名次。A 和零分观众看到 `SELF UNRANKED`。
+
+   ```text
+   RANK live=L1 version=3 as_of_ms=1797768000123 lag_ms=240 count=1
+   1 B 5
+   SELF 2 C 5
+   ```
+
+3. C 再点一次赞，输入 `rank`，应看到 C 6 分领先 B 5 分。同场离房再进仍保留得分。关播后不可查，下一场从空榜开始。未配置 C 时可用 A、B 验证空榜和单人上榜。
+
+后台按 200 毫秒或 32 笔合批，正常本机目标为受理后 1 秒内可读。`as_of_ms` 是最后已写批次的受理截止时间（Unix 毫秒），空榜取开播时间。`lag_ms` 是读取时距该时间的间隔，空闲时也增长。查询按需发起，等待中再次输入提示 `RANK_QUERY_PENDING`，满 5 秒超时提示 `RANK_QUERY_TIMEOUT`，不会自动重发。
+
+Redis 不可读时提示 `RANK_UNAVAILABLE`。互动不等写榜，短时故障会重试同一批，长时间中断可能少计。关播后按 `rank_summary` 核对期望分、实际分、差额、队列丢弃和未确认分，无法核对时显示 `unknown`。正常封存后保留 24 小时。仅供本场展示，不用于结算。见[真实进程演示](server/rank_session_test.go)。
 
 ### 自动验证本机会话
 

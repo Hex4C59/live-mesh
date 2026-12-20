@@ -45,7 +45,32 @@ message Envelope {
     InteractionAck interaction_ack = 71;
     InteractionBatch interaction_batch = 72;
     Like like = 73;
+    GetRoomRank get_room_rank = 80;
+    RankSnapshot rank_snapshot = 81;
   }
+}
+
+message GetRoomRank {
+  string live_id = 1;
+  uint64 joined_revision = 2;
+  uint32 limit = 3;
+}
+
+message RankEntry {
+  string user_id = 1;
+  uint64 score = 2;
+  uint64 position = 3;
+}
+
+message RankSnapshot {
+  string live_id = 1;
+  uint64 joined_revision = 2;
+  uint32 limit = 3;
+  repeated RankEntry entries = 4;
+  RankEntry self = 5;
+  int64 as_of_ms = 6;
+  uint64 lag_ms = 7;
+  uint64 version = 8;
 }
 
 message SendChat {

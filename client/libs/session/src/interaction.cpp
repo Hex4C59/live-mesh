@@ -146,6 +146,7 @@ Event Session::DisplayBatch(const Envelope& msg) {
 }
 
 void Session::ClearInteractions() {
+    rank_.reset();
     for (auto* stream : {&chats_, &likes_}) {
         stream->pending.clear();
         stream->last_batch = 0;

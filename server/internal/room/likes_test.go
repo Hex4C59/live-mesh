@@ -22,6 +22,9 @@ func TestLikeAccessAC02AC03AC10AC15(t *testing.T) {
 		if code := a.SendLike(viewer, PresetID, m); code != "LIVE_NOT_ACTIVE" {
 			t.Fatal(code)
 		}
+		if _, code := a.Rank(viewer, PresetID, &pb.GetRoomRank{LiveId: "L1", JoinedRevision: m.JoinedRevision}); code != "LIVE_NOT_ACTIVE" {
+			t.Fatal(code)
+		}
 		a.events <- readyEvent(pub)
 		if act(a, viewer, Join, "live", "").Live.GetPhase() != pb.LivePhase_LIVE {
 			t.Fatal("not live")
@@ -141,4 +144,50 @@ func TestLikeJoinAC14AC15AC16(t *testing.T) {
 			t.Fatal("replayed old likes")
 		}
 	})
+}
+func TestRankMembershipAC04AC07AC11(t *testing.T) {
+	f := newMicFixture(t, true)
+	a := f.a
+	join := act(a, f.b, Join, "enter", "")
+	read := func(p *Peer, n uint64) uint64 {
+		t.Helper()
+		ac, code := a.interactions.Rank(p.User, &p.Interactions, PresetID, "L1", n)
+		if code != "" {
+			t.Fatal(code)
+		}
+		return ac.Board.Expected()
+	}
+	if read(f.b, join.Roster.Revision) != 0 {
+		t.Fatal("observer")
+	}
+	a.events <- grantWatch(takeJob(t, a))
+	act(a, f.b, Join, "repeat", "")
+	m := &pb.Like{JoinedRevision: 2, LiveId: "L1", EventId: make([]byte, 16)}
+	if a.SendLike(f.b, PresetID, m) != "LIKE_ACCEPTED" {
+		t.Fatal("like")
+	}
+	act(a, f.b, Leave, "bye", "")
+	if read(f.host, 1) != 1 {
+		t.Fatal("score lost on leave")
+	}
+	if takeJob(t, a).Action != RevokeWatch {
+		t.Fatal("watch not revoked")
+	}
+	f.watch(t, f.b)
+	n := act(a, f.b, Join, "repeat", "").Roster.Revision
+	if _, code := a.Rank(f.b, PresetID, &pb.GetRoomRank{LiveId: "L1", JoinedRevision: 2}); code != "STALE_MEMBERSHIP" {
+		t.Fatal(code)
+	}
+	a.events <- micGrant(f.reserve(t))
+	if f.seatView().GetUserId() != "B" {
+		t.Fatal("guest")
+	}
+	chat := &pb.SendChat{LiveId: "L1", JoinedRevision: n, Text: "guest", EventId: make([]byte, 16)}
+	if a.SendChat(f.b, PresetID, chat) != "CHAT_ACCEPTED" || read(f.b, n) != 4 {
+		t.Fatal("lost score on mic")
+	}
+	act(a, f.host, Stop, "end", "L1")
+	if _, code := a.interactions.Rank("A", &f.host.Interactions, PresetID, "L1", 1); code != "LIVE_NOT_ACTIVE" {
+		t.Fatal(code)
+	}
 }

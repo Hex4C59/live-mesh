@@ -46,7 +46,7 @@ func testProfile() room.Profile {
 }
 
 func testGateway(a, b string, log *slog.Logger) (*Server, error) {
-	return New(testProfile(), unexpectedQuery, Credentials{"A": a, "B": b}, log, adapters.Mock{Mode: adapters.HoldReady, Address: "path"})
+	return New(testProfile(), unexpectedQuery, Credentials{"A": a, "B": b}, log, adapters.Mock{Mode: adapters.HoldReady, Address: "path"}, nil)
 }
 func serve(t *testing.T) (*Server, string) {
 	t.Helper()
@@ -443,7 +443,7 @@ func TestLimitsAC13AC14(t *testing.T) {
 func TestMicIdentitiesAC25(t *testing.T) {
 	_, old := serve(t)
 	reject(t, dial(t, old), login("charlie"), "AUTH_FAILED")
-	s, err := New(testProfile(), unexpectedQuery, Credentials{"A": "alpha", "B": "bravo", "C": "charlie"}, slog.New(slog.DiscardHandler), adapters.Mock{Mode: adapters.Normal, Address: "path"})
+	s, err := New(testProfile(), unexpectedQuery, Credentials{"A": "alpha", "B": "bravo", "C": "charlie"}, slog.New(slog.DiscardHandler), adapters.Mock{Mode: adapters.Normal, Address: "path"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -5,11 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"net/url"
-	"regexp"
 	"strconv"
 	"time"
 
+	"github.com/Hex4C59/live-mesh/server/internal/redisconfig"
 	"github.com/Hex4C59/live-mesh/server/internal/room"
 	"github.com/redis/go-redis/v9"
 )
@@ -21,35 +20,12 @@ type Cache struct {
 	prefix string
 }
 
-var namespace = regexp.MustCompile("^[a-zA-Z0-9_-]{1,64}$")
-
-// The driver can report raw upstream errors; use the classified events below instead.
-type quietDriver struct{}
-
-func (quietDriver) Printf(context.Context, string, ...interface{}) {}
-
 func OpenCache(raw, scope string, log *slog.Logger) *Cache {
-	if raw == "" && scope == "" {
-		log.Info("room cache", "reason", "disabled")
+	client := redisconfig.Open(raw, scope, "room cache", log, redisWait, 0)
+	if client == nil {
 		return nil
 	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Hostname() == "" || u.RawQuery != "" || u.Fragment != "" || !namespace.MatchString(scope) {
-		log.Warn("room cache", "reason", "invalid_config")
-		return nil
-	}
-	opts, err := redis.ParseURL(raw)
-	if err != nil || opts.Network != "tcp" {
-		log.Warn("room cache", "reason", "invalid_config")
-		return nil
-	}
-	redis.SetLogger(quietDriver{})
-	opts.MaxRetries = -1
-	opts.DialerRetries = 1
-	opts.ReadTimeout, opts.WriteTimeout, opts.DialTimeout, opts.PoolTimeout = redisWait, redisWait, redisWait, redisWait
-	opts.ContextTimeoutEnabled = true
-	opts.DisableIdentity = true
-	return &Cache{client: redis.NewClient(opts), prefix: scope + ":room:v1:"}
+	return &Cache{client: client, prefix: scope + ":room:v1:"}
 }
 
 func (c *Cache) Close() {

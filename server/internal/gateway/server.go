@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Hex4C59/live-mesh/server/internal/interaction"
+	"github.com/Hex4C59/live-mesh/server/internal/ranking"
 	"github.com/Hex4C59/live-mesh/server/internal/room"
 	"github.com/coder/websocket"
 )
@@ -34,7 +35,7 @@ type Server struct {
 // Credentials maps preset user IDs to loopback-only test tokens.
 type Credentials map[string]string
 
-func New(profile room.Profile, query ProfileQuery, tokens Credentials, log *slog.Logger, media room.Media) (*Server, error) {
+func New(profile room.Profile, query ProfileQuery, tokens Credentials, log *slog.Logger, media room.Media, ranks *ranking.Service) (*Server, error) {
 	if query == nil {
 		return nil, errors.New("missing profile query")
 	}
@@ -54,7 +55,7 @@ func New(profile room.Profile, query ProfileQuery, tokens Credentials, log *slog
 	if media == nil {
 		return nil, errors.New("missing media adapter")
 	}
-	interactions := interaction.New(profile.ID)
+	interactions := interaction.New(profile.ID, ranks)
 	return &Server{
 		query: query, profile: profile, lobby: room.New(profile, media, interactions),
 		identity: identity, active: make(map[string]*session), log: log,

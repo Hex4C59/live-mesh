@@ -21,6 +21,7 @@ using Time = Clock::time_point;
 enum class Action {
     Chat,
     Like,
+    Rank,
     GetRoom,
     Join,
     Leave,
@@ -39,6 +40,7 @@ struct Command {
     Action action;
     std::uint64_t room = 0;
     std::string nickname{}, target{}, live{}, text{};
+    std::uint32_t limit = 10;
 };
 struct Member {
     std::string id;
@@ -96,7 +98,21 @@ struct LikeBatch {
     std::uint64_t total = 0;
 };
 
+struct RankEntry {
+    std::string user;
+    std::uint64_t score, position;
+};
+struct RankSnapshot {
+    std::string live;
+    std::uint64_t version;
+    std::int64_t as_of_ms;
+    std::uint64_t lag_ms;
+    std::vector<RankEntry> entries;
+    std::optional<RankEntry> self;
+};
+
 enum class Kind {
+    Rank,
     LikeAccepted,
     LikeDuplicate,
     Likes,
@@ -129,6 +145,7 @@ struct Event {
     Profile profile{};
     ChatBatch chat{};
     LikeBatch likes{};
+    RankSnapshot rank{};
 };
 
 class Session {
@@ -143,6 +160,9 @@ public:
     std::string Poll(Time now);
     Time Next() const;
     bool Connected() const { return !id_.empty(); }
+    bool ExpireRank(Time now);
+    bool RankPending() const { return rank_.has_value(); }
+    const std::string& RankError() const { return rank_error_; }
     bool ExpireQuery(Time now);
     bool QueryPending() const { return query_.has_value(); }
     bool Busy() const { return operation_.has_value(); }
@@ -171,6 +191,15 @@ private:
         Time expires;
         std::string target, live;
     };
+    struct RankRequest {
+        std::string request;
+        std::uint32_t limit;
+        Time expires;
+    };
+    std::optional<RankRequest> rank_;
+    std::uint64_t rank_sequence_ = 0;
+    std::string rank_error_;
+    Event RankReply(const client::v1::Envelope& msg, Time now);
     void CheckDeadline(Time now) const;
     std::string id_;
     std::deque<std::pair<std::string, Time>> pending_;

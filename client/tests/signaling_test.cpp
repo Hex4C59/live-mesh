@@ -9,8 +9,21 @@ using livemesh::signaling::DecodeError;
 TEST(Signaling, PayloadContract) {
     const auto* payload = Envelope::descriptor()->FindOneofByName("payload");
     ASSERT_NE(payload, nullptr);
-    ASSERT_EQ(payload->field_count(), 33);
-    ASSERT_EQ(Envelope::descriptor()->field_count(), 37);
+    ASSERT_EQ(payload->field_count(), 35);
+    auto* rank = Envelope::descriptor()->FindFieldByNumber(80);
+    auto* snapshot = Envelope::descriptor()->FindFieldByNumber(81);
+    ASSERT_NE(rank, nullptr);
+    ASSERT_NE(snapshot, nullptr);
+    EXPECT_EQ(rank->name(), "get_room_rank");
+    EXPECT_EQ(rank->containing_oneof(), payload);
+    EXPECT_EQ(snapshot->name(), "rank_snapshot");
+    EXPECT_EQ(snapshot->containing_oneof(), payload);
+    ASSERT_EQ(rank->message_type()->field_count(), 3);
+    ASSERT_EQ(snapshot->message_type()->field_count(), 8);
+    EXPECT_TRUE(snapshot->message_type()->field(3)->is_repeated());
+    EXPECT_EQ(snapshot->message_type()->field(4)->message_type()->name(), "RankEntry");
+    EXPECT_EQ(snapshot->message_type()->field(5)->name(), "as_of_ms");
+    ASSERT_EQ(Envelope::descriptor()->field_count(), 39);
     for (int id : {12, 100}) EXPECT_EQ(Envelope::descriptor()->FindFieldByNumber(id), nullptr);
     int chat_tag = 70;
     for (const auto* name : {"send_chat", "interaction_ack", "interaction_batch", "like"}) {
@@ -424,4 +437,60 @@ TEST(Signaling, ChatAC05AC06AC20) {
     m->set_text("x");
     *b->add_chats() = *m;
     EXPECT_FALSE(valid());
+}
+
+TEST(Signaling, RankBoundaryAC17AC18) {
+    using namespace livemesh::signaling;
+    using livemesh::client::v1::Envelope;
+    Envelope e;
+    e.set_version(1);
+    e.set_request_id("rank-1");
+    e.set_session_id("s");
+    e.set_room_id(1001);
+    auto* s = e.mutable_rank_snapshot();
+    s->set_live_id("L1");
+    s->set_limit(10);
+    s->set_joined_revision(2);
+    s->set_as_of_ms(1234);
+    auto valid = [](const Envelope& msg) {
+        return std::holds_alternative<Envelope>(DecodeSession(msg.SerializeAsString() + "\xa0\x06\x01"));
+    };
+    EXPECT_TRUE(valid(e));
+    s->set_version(1);
+    for (auto id : {"B", "C"}) {
+        auto* row = s->add_entries();
+        row->set_user_id(id);
+        row->set_score(5);
+        row->set_position(s->entries_size());
+    }
+    *s->mutable_self() = s->entries(1);
+    EXPECT_TRUE(valid(e));
+    for (int i = 0; i < 13; ++i) {
+        auto bad = e;
+        auto* b = bad.mutable_rank_snapshot();
+        switch (i) {
+            case 0: b->set_limit(1); break;
+            case 1: b->mutable_entries(1)->set_user_id("B"); break;
+            case 2: b->mutable_entries(1)->set_position(3); break;
+            case 3: b->mutable_entries(0)->set_score(0); break;
+            case 4: b->mutable_entries(1)->set_score(6); break;
+            case 5: b->mutable_self()->set_score(2); break;
+            case 6: b->clear_as_of_ms(); break;
+            case 7: b->clear_version(); break;
+            case 8: b->set_limit(51); break;
+            case 9: b->mutable_entries(0)->set_user_id("C");
+                    b->mutable_entries(1)->set_user_id("B"); b->clear_self(); break;
+            case 10: b->mutable_entries(0)->set_score(1ULL << 53); break;
+            case 11: b->clear_joined_revision(); break;
+            case 12: b->mutable_entries(0)->set_user_id("A"); break;
+        }
+        auto decoded = DecodeSession(bad.SerializeAsString());
+        ASSERT_TRUE(std::holds_alternative<DecodeError>(decoded)) << i;
+        EXPECT_EQ(std::get<DecodeError>(decoded), DecodeError::InvalidEnvelope) << i;
+    }
+    s->set_limit(1);
+    s->mutable_entries()->RemoveLast();
+    EXPECT_TRUE(valid(e));
+    s->mutable_self()->set_position(3);
+    EXPECT_FALSE(valid(e));
 }

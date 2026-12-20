@@ -74,7 +74,12 @@ func TestSignalingContract(t *testing.T) {
 			{"interaction_ack", 71, protoreflect.MessageKind, "livemesh.client.v1.InteractionAck"},
 			{"interaction_batch", 72, protoreflect.MessageKind, "livemesh.client.v1.InteractionBatch"},
 			{"like", 73, protoreflect.MessageKind, "livemesh.client.v1.Like"},
+			{"get_room_rank", 80, protoreflect.MessageKind, "livemesh.client.v1.GetRoomRank"},
+			{"rank_snapshot", 81, protoreflect.MessageKind, "livemesh.client.v1.RankSnapshot"},
 		},
+		"GetRoomRank":      {{"live_id", 1, protoreflect.StringKind, ""}, {"joined_revision", 2, protoreflect.Uint64Kind, ""}, {"limit", 3, protoreflect.Uint32Kind, ""}},
+		"RankEntry":        {{"user_id", 1, protoreflect.StringKind, ""}, {"score", 2, protoreflect.Uint64Kind, ""}, {"position", 3, protoreflect.Uint64Kind, ""}},
+		"RankSnapshot":     {{"live_id", 1, protoreflect.StringKind, ""}, {"joined_revision", 2, protoreflect.Uint64Kind, ""}, {"limit", 3, protoreflect.Uint32Kind, ""}, {"entries", 4, protoreflect.MessageKind, "livemesh.client.v1.RankEntry"}, {"self", 5, protoreflect.MessageKind, "livemesh.client.v1.RankEntry"}, {"as_of_ms", 6, protoreflect.Int64Kind, ""}, {"lag_ms", 7, protoreflect.Uint64Kind, ""}, {"version", 8, protoreflect.Uint64Kind, ""}},
 		"Like":             {{"live_id", 1, protoreflect.StringKind, ""}, {"joined_revision", 2, protoreflect.Uint64Kind, ""}, {"event_id", 3, protoreflect.BytesKind, ""}},
 		"LikeDelta":        {{"delta", 1, protoreflect.Uint32Kind, ""}, {"total", 2, protoreflect.Uint64Kind, ""}},
 		"SendChat":         {{"live_id", 1, protoreflect.StringKind, ""}, {"joined_revision", 2, protoreflect.Uint64Kind, ""}, {"event_id", 3, protoreflect.BytesKind, ""}, {"text", 4, protoreflect.StringKind, ""}},
@@ -124,7 +129,7 @@ func TestSignalingContract(t *testing.T) {
 		for _, want := range fields {
 			got := desc.Fields().ByName(want.name)
 			cardinality := protoreflect.Optional
-			if message == "Roster" && want.name == "members" || message == "InteractionBatch" && want.name == "chats" {
+			if message == "Roster" && want.name == "members" || message == "InteractionBatch" && want.name == "chats" || message == "RankSnapshot" && want.name == "entries" {
 				cardinality = protoreflect.Repeated
 			}
 			if got == nil || got.Number() != want.number || got.Kind() != want.kind || got.Cardinality() != cardinality {
