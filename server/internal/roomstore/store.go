@@ -1,4 +1,4 @@
-// Package roomstore reads the startup profile and handles offline maintenance.
+// Package roomstore reads public profiles and handles offline maintenance.
 package roomstore
 
 import (
@@ -16,6 +16,7 @@ import (
 const Budget = 5 * time.Second
 
 var (
+	ErrNotFound      = errors.New("ROOM_NOT_FOUND")
 	errStorage       = errors.New("STORAGE_UNAVAILABLE")
 	ErrUpdateUnknown = errors.New("UPDATE_UNKNOWN")
 )
@@ -77,7 +78,7 @@ func read(row pgx.Row) (room.Profile, error) {
 	var p room.Profile
 	err := row.Scan(&p.ID, &p.Title, &p.Owner, &p.Version)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return room.Profile{}, errors.New("ROOM_NOT_FOUND")
+		return room.Profile{}, ErrNotFound
 	}
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "42P01" {
@@ -92,13 +93,20 @@ func read(row pgx.Row) (room.Profile, error) {
 	return p, nil
 }
 
-func Load(ctx context.Context, dsn string) (room.Profile, error) {
+// Load restricts the public projection to the preset room. Count only SQL attempts.
+func Load(ctx context.Context, dsn string, id uint64, onQuery func()) (room.Profile, error) {
+	if id > math.MaxInt64 {
+		return room.Profile{}, ErrNotFound
+	}
 	c, err := connect(ctx, dsn)
 	if err != nil {
 		return room.Profile{}, err
 	}
 	defer c.Close(ctx)
-	return read(c.QueryRow(ctx, selectProfile, room.PresetID))
+	if onQuery != nil {
+		onQuery()
+	}
+	return read(c.QueryRow(ctx, selectProfile+" AND room_id = $2", id, room.PresetID))
 }
 
 type Change struct {

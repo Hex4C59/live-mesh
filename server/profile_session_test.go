@@ -122,7 +122,12 @@ func TestProfileBlockedStorageAC17(t *testing.T) {
 	}
 	a.expect(t, "SNAPSHOT", "count=2")
 	startProfileLive(t, a, b)
+	// AC-06: a blocked query cannot block StopLive on the same socket.
+	a.send(t, "get-room 1001")
+	a.send(t, "get-room 1001")
+	a.expect(t, "REJECTED PROFILE_QUERY_PENDING")
 	stopFirst(t, a, b, "revision=3")
+	a.expect(t, "REJECTED PROFILE_UNAVAILABLE profile-1")
 	for _, p := range []*console{a, b} {
 		p.expect(t, "PONG ping-")
 	}
@@ -152,6 +157,11 @@ func TestProfileRestartAC18(t *testing.T) {
 		p.expect(t, "MOCK_MIC Q1 L1 ACTIVE")
 		p.expect(t, "MOCK_SEAT L1 guest=B")
 	}
+	// AC-02: querying while on mic produces no extra membership or access events.
+	for _, p := range []*console{a, b} {
+		p.send(t, "get-room 1001")
+		p.expect(t, "ROOM_PROFILE profile-1", "晚间直播", "profile_version=1")
+	}
 	stop()
 	changeProfile(t, dsn)
 	out, err := maintenance(t, executable(t, "LIVEMESH_SERVER"), dsn, "init").CombinedOutput()
@@ -159,6 +169,8 @@ func TestProfileRestartAC18(t *testing.T) {
 	second, stop2 := startWithProfile(t, ctx, dsn, false, "-mock-rtc", "normal")
 	defer stop2()
 	b = startConsole(t, ctx, second, secondToken)
+	b.send(t, "get-room 1001")
+	b.expect(t, "ROOM_PROFILE profile-1", "周末直播", "profile_version=2")
 	b.send(t, "join 1001")
 	b.expect(t, "JOINED room-1", "周末直播", "revision=1 count=1", "B VIEWER")
 	b.send(t, "watch-status W1")

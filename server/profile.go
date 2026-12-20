@@ -6,11 +6,26 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"strconv"
 
+	"github.com/Hex4C59/live-mesh/server/internal/room"
+	"github.com/Hex4C59/live-mesh/server/internal/roomquery"
 	"github.com/Hex4C59/live-mesh/server/internal/roomstore"
 )
+
+func notifyCommit(version int64) {
+	raw, ns := os.Getenv("LIVEMESH_REDIS_URL"), os.Getenv("LIVEMESH_CACHE_NAMESPACE")
+	if raw == "" && ns == "" {
+		return
+	}
+	cache := roomquery.OpenCache(raw, ns, slog.New(slog.DiscardHandler))
+	defer cache.Close()
+	if !cache.Invalidate(context.Background(), version) {
+		fmt.Fprintln(os.Stderr, "CACHE_INVALIDATION_UNCONFIRMED")
+	}
+}
 
 func manageRoom(args []string) error {
 	if len(args) == 0 {
@@ -42,13 +57,14 @@ func manageRoom(args []string) error {
 		status := "UNCHANGED"
 		if change.Updated {
 			status = "UPDATED"
+			notifyCommit(change.Version)
 		}
 		fmt.Printf("%s version=%d effective=next_start\n", status, change.Version)
 	case "show":
 		if len(args) != 1 {
 			return errors.New("INVALID_COMMAND")
 		}
-		p, err := roomstore.Load(ctx, dsn)
+		p, err := roomstore.Load(ctx, dsn, room.PresetID, nil)
 		if err != nil {
 			return err
 		}
@@ -62,6 +78,7 @@ func manageRoom(args []string) error {
 			return err
 		}
 		if created {
+			notifyCommit(1)
 			fmt.Println("CREATED")
 		} else {
 			fmt.Println("EXISTS")

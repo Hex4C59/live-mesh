@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	pb "github.com/Hex4C59/live-mesh/generated/go/client/v1"
@@ -24,6 +26,8 @@ const (
 
 // Each connection owns its state. Only the registry and counters are shared.
 type session struct {
+	querying atomic.Bool
+	reads    sync.WaitGroup
 	out      *outbox
 	peer     *room.Peer
 	number   uint64
@@ -134,7 +138,7 @@ type disposition struct {
 // dispatch authenticates the connection before examining room arguments.
 // A terminal protocol violation has no reply. Other rejections must be
 // written before the connection is closed or reused.
-func (s *Server) dispatch(x *session, req *pb.Envelope, now time.Time) disposition {
+func (s *Server) dispatch(ctx context.Context, x *session, req *pb.Envelope, now time.Time) disposition {
 	res := &pb.Envelope{Version: 1, RequestId: req.RequestId}
 	sent := make(chan struct{})
 	reply := func(code string, keep bool) disposition {
@@ -160,6 +164,16 @@ func (s *Server) dispatch(x *session, req *pb.Envelope, now time.Time) dispositi
 		return reply("ALREADY_CONNECTED", true)
 	case req.SessionId != x.id:
 		return reply("INVALID_SESSION", false)
+	case req.GetGetRoom() != nil:
+		if req.RoomId == 0 {
+			return disposition{code: "INVALID_ENVELOPE"}
+		}
+		if !x.querying.CompareAndSwap(false, true) {
+			return reply("ROOM_BUSY", true)
+		}
+		x.reads.Add(1)
+		go s.readProfile(ctx, x, req.RequestId, req.RoomId)
+		return disposition{keep: true, code: "QUERY_STARTED"}
 	case req.GetPing() != nil:
 		x.deadline = now.Add(idle)
 		res.SessionId = x.id
@@ -168,6 +182,30 @@ func (s *Server) dispatch(x *session, req *pb.Envelope, now time.Time) dispositi
 	default:
 		return s.roomCommand(x, req, sent)
 	}
+}
+
+// Waiting on storage must never block this connection's control loop.
+func (s *Server) readProfile(ctx context.Context, x *session, request string, id uint64) {
+	defer x.reads.Done()
+	start := time.Now()
+	p, code := s.query(ctx, id)
+	if ctx.Err() != nil {
+		return
+	}
+	res := &pb.Envelope{Version: 1, RequestId: request}
+	if code == "" && p.Valid() && p.ID == id {
+		res.RoomId, res.SessionId = id, x.id
+		res.Payload = &pb.Envelope_RoomProfile{RoomProfile: &pb.RoomProfile{RoomTitle: p.Title, OwnerId: p.Owner, ProfileVersion: p.Version}}
+		code = "ROOM_PROFILE"
+	} else {
+		if code != "ROOM_BUSY" && code != "ROOM_NOT_FOUND" {
+			code = "PROFILE_UNAVAILABLE"
+		}
+		res.Payload = &pb.Envelope_Error{Error: &pb.Error{Code: code}}
+	}
+	x.querying.Store(false)
+	x.out.enqueue(res, nil, ctx.Done())
+	s.event(x, 0, request, code, "room_id", id, "query_us", time.Since(start).Microseconds())
 }
 
 func roomFields(id uint64, r room.Result) []any {
@@ -264,6 +302,7 @@ func (s *Server) run(parent context.Context, c socket) (reason string) {
 			}
 		}
 		stop(nil)
+		x.reads.Wait()
 		<-x.out.done
 		r := s.release(x, reason, at)
 		var detail []any
@@ -308,7 +347,7 @@ func (s *Server) run(parent context.Context, c socket) (reason string) {
 				last = ""
 			}
 		}
-		response := s.dispatch(x, req, now)
+		response := s.dispatch(ctx, x, req, now)
 		if response.sent != nil {
 			select {
 			case <-ctx.Done():

@@ -22,6 +22,8 @@ message Envelope {
     LeaveRoom leave_room = 30;
     Left left = 31;
     RoomSnapshot room_snapshot = 32;
+    GetRoom get_room = 33;
+    RoomProfile room_profile = 34;
     StartLive start_live = 40;
     StopLive stop_live = 41;
     GetOperation get_operation = 42;
@@ -62,6 +64,15 @@ message Left {
 
 message RoomSnapshot {
   Roster roster = 1;
+}
+
+message GetRoom {}
+
+// Public metadata. This version never orders membership or live updates.
+message RoomProfile {
+  string room_title = 1;
+  string owner_id = 2;
+  int64 profile_version = 3;
 }
 
 message Roster {

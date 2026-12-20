@@ -14,6 +14,7 @@ using Clock = std::chrono::steady_clock;
 using Time = Clock::time_point;
 
 enum class Action {
+    GetRoom,
     Join,
     Leave,
     Start,
@@ -65,7 +66,14 @@ struct View {
     Seat seat{};
 };
 
+struct Profile {
+    std::uint64_t room;
+    std::string title, owner;
+    std::int64_t version;
+};
+
 enum class Kind {
+    Profile,
     Connected,
     Pong,
     Joined,
@@ -88,6 +96,7 @@ struct Event {
     Receipt receipt{};
     Watch watch{};
     Mic mic{};
+    Profile profile{};
 };
 
 class Session {
@@ -99,6 +108,8 @@ public:
     std::string Poll(Time now);
     Time Next() const;
     bool Connected() const { return !id_.empty(); }
+    bool ExpireQuery(Time now);
+    bool QueryPending() const { return query_.has_value(); }
     bool Busy() const { return operation_.has_value(); }
 
 private:
@@ -114,7 +125,8 @@ private:
     std::deque<std::pair<std::string, Time>> pending_;
     std::uint64_t sequence_ = 0, room_sequence_ = 0, live_sequence_ = 0;
     std::string publishing_, publish_operation_;
-    std::optional<Operation> operation_;
+    std::optional<Operation> operation_, query_;
+    std::uint64_t query_sequence_ = 0;
     Event WatchUpdate(Watch next, std::uint64_t joined);
     std::uint64_t joined_ = 0;
     std::optional<Watch> watch_;

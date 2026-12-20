@@ -10,6 +10,8 @@ import (
 
 	"github.com/Hex4C59/live-mesh/server/internal/adapters"
 	"github.com/Hex4C59/live-mesh/server/internal/gateway"
+	"github.com/Hex4C59/live-mesh/server/internal/room"
+	"github.com/Hex4C59/live-mesh/server/internal/roomquery"
 	"github.com/Hex4C59/live-mesh/server/internal/roomstore"
 )
 
@@ -38,13 +40,18 @@ func main() {
 		tokens["C"] = token
 	}
 	loadCtx, cancelLoad := context.WithTimeout(context.Background(), roomstore.Budget)
-	profile, err := roomstore.Load(loadCtx, os.Getenv("LIVEMESH_DATABASE_URL"))
+	profile, err := roomstore.Load(loadCtx, os.Getenv("LIVEMESH_DATABASE_URL"), room.PresetID, nil)
 	cancelLoad()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "START_FAILED", err)
 		os.Exit(1)
 	}
-	g, err := gateway.New(profile, tokens, logger, media)
+	cache := roomquery.OpenCache(os.Getenv("LIVEMESH_REDIS_URL"), os.Getenv("LIVEMESH_CACHE_NAMESPACE"), logger)
+	defer cache.Close()
+	reader := roomquery.New(os.Getenv("LIVEMESH_DATABASE_URL"), profile, cache, logger)
+	defer reader.Close()
+	reader.Subscribe()
+	g, err := gateway.New(profile, reader.Get, tokens, logger, media)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "START_FAILED", err)
 		os.Exit(1)

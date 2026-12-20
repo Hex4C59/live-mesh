@@ -73,7 +73,7 @@ M0 的离线交换仅覆盖 `JoinRoom` / `Joined`、请求关联和错误处理�
 
 **目标**　启用可选测试观众 C。主播 A 开播，观众 B、C 在 Windows 客户端发弹幕、点赞、看榜单。即使 C 收得很慢、Redis 暂时不可用或 B 断线，A 仍能关播。单个 Go 进程意外退出后，重启能核对原场次和未完成的操作。
 
-**[M2.1 方案](openspec/changes/archive/2026-12-20-persist-room-profile/proposal.md)已于 2026-12-20 [验收](openspec/changes/archive/2026-12-20-persist-room-profile/tasks.md#开发者验收)。其余阶段仍在规划。** 建议按下表顺序推进，六个阶段共十份提案。每次只确认和实施一份，表中编号用于排期。涉及新消息时，Go 后台、共享协议、Windows 客户端的操作、显示和错误处理在同一份提案中交付。继续用模拟媒体验收，C2 本机预览可独立进行。
+**[M2.1 方案](openspec/changes/archive/2026-12-20-persist-room-profile/proposal.md)已于 2026-12-20 [验收](openspec/changes/archive/2026-12-20-persist-room-profile/tasks.md#开发者验收)。M2.2 已于 2026-12-20 [验收](openspec/changes/archive/2026-12-20-add-room-profile-query-cache/tasks.md#开发者验收)。后续阶段仍在规划。** 建议按下表顺序推进，六个阶段共十份提案。每次只确认和实施一份，表中编号用于排期。涉及新消息时，Go 后台、共享协议、Windows 客户端的操作、显示和错误处理在同一份提案中交付。继续用模拟媒体验收，C2 本机预览可独立进行。
 
 | 阶段 | 提案 | 完成后能演示什么 |
 | --- | --- | --- |
@@ -94,6 +94,8 @@ M0 的离线交换仅覆盖 `JoinRoom` / `Joined`、请求关联和错误处理�
 - **2026-12-20 已验收**　使用独立的 PostgreSQL 测试实例，停服后由后台管理命令改名，重启后通过 `Joined.room_title` 显示新标题。详见[提案](openspec/changes/archive/2026-12-20-persist-room-profile/proposal.md)、[资料场景](openspec/specs/room-profile/spec.md)、[设计](openspec/changes/archive/2026-12-20-persist-room-profile/design.md)与[验证记录](openspec/changes/archive/2026-12-20-persist-room-profile/tasks.md#验证记录)。
 
 ### M2.2 房间查询与缓存
+
+**[M2.2 方案](openspec/changes/archive/2026-12-20-add-room-profile-query-cache/proposal.md)已于 2026-12-20 [验收](openspec/changes/archive/2026-12-20-add-room-profile-query-cache/tasks.md#开发者验收)。** 详见[查询场景](openspec/specs/room-profile-query/spec.md)、[启动资料边界](openspec/specs/room-profile/spec.md)、[关键设计](openspec/changes/archive/2026-12-20-add-room-profile-query-cache/design.md)和[验证记录](openspec/changes/archive/2026-12-20-add-room-profile-query-cache/tasks.md#验证记录)。
 
 **依赖 M2.1。** 提供可重复调用的房间资料查询，Windows 客户端能在不改变成员名单的情况下查看标题。这样可以真实比较首次读取、再次读取和修改后的结果。开播、观看和上麦权限仍由房间逻辑判定。
 

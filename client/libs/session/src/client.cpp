@@ -144,17 +144,21 @@ void Run(const std::string& endpoint, std::string token, std::optional<unsigned>
     unsigned received = 0;
     BeginRead(socket.get(), *events);
     while (!stop.load()) {
+        if (state.ExpireQuery(Clock::now())) ui.Present({Kind::Rejected, {}, {}, "PROFILE_QUERY_TIMEOUT"});
         auto ping = state.Poll(Clock::now());
         if (!ping.empty()) Send(socket.get(), *events, std::move(ping));
         if (state.Connected()) {
             if (auto cmd = ui.ReadCommand()) {
                 if (cmd->action == Action::Quit) break;
                 const auto data = state.Issue(*cmd, Clock::now());
-                if (data.empty())
+                if (!data.empty()) {
+                    Send(socket.get(), *events, data);
+                } else if (cmd->action == Action::GetRoom && state.QueryPending()) {
+                    ui.Present({Kind::Rejected, {}, {}, "PROFILE_QUERY_PENDING"});
+                } else {
                     ui.Present(
                         {Kind::Rejected, {}, {}, state.Busy() ? "ROOM_REQUEST_PENDING" : "NOT_IN_ROOM"});
-                else
-                    Send(socket.get(), *events, data);
+                }
             }
         }
         if (!events->Wait(WINHTTP_CALLBACK_STATUS_READ_COMPLETE,

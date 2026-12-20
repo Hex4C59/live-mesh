@@ -9,8 +9,8 @@ using livemesh::signaling::DecodeError;
 TEST(Signaling, PayloadContract) {
     const auto* payload = Envelope::descriptor()->FindOneofByName("payload");
     ASSERT_NE(payload, nullptr);
-    ASSERT_EQ(payload->field_count(), 27);
-    ASSERT_EQ(Envelope::descriptor()->field_count(), 31);
+    ASSERT_EQ(payload->field_count(), 29);
+    ASSERT_EQ(Envelope::descriptor()->field_count(), 33);
     for (int id : {12, 100}) EXPECT_EQ(Envelope::descriptor()->FindFieldByNumber(id), nullptr);
     int mic_tag = 60;
     for (const auto* name : {"apply_mic", "decide_mic", "leave_mic", "mic_query", "mic_status",
@@ -46,7 +46,7 @@ TEST(Signaling, PayloadContract) {
     EXPECT_EQ(live->number(), 4);
     EXPECT_EQ(live->message_type()->name(), "LiveSnapshot");
     int room_tag = 30;
-    for (const auto* name : {"leave_room", "left", "room_snapshot"}) {
+    for (const auto* name : {"leave_room", "left", "room_snapshot", "get_room", "room_profile"}) {
         const auto* field = Envelope::descriptor()->FindFieldByName(name);
         ASSERT_NE(field, nullptr);
         EXPECT_EQ(field->number(), room_tag++);
@@ -76,6 +76,9 @@ TEST(Signaling, PayloadContract) {
     EXPECT_EQ(Joined::kRosterFieldNumber, 3);
     EXPECT_EQ(Left::kRevisionFieldNumber, 1);
     EXPECT_EQ(RoomSnapshot::kRosterFieldNumber, 1);
+    EXPECT_EQ(RoomProfile::kRoomTitleFieldNumber, 1);
+    EXPECT_EQ(RoomProfile::kOwnerIdFieldNumber, 2);
+    EXPECT_EQ(RoomProfile::kProfileVersionFieldNumber, 3);
     EXPECT_EQ(Roster::kRevisionFieldNumber, 1);
     EXPECT_EQ(Roster::kMembersFieldNumber, 2);
     EXPECT_EQ(Member::kUserIdFieldNumber, 1);

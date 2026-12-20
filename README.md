@@ -2,6 +2,8 @@
 
 **分布式实时互动直播应用**　目标是用 Go 处理直播间、场次、权限、长连接和高并发互动，用 C/C++ 开发 Windows 主播端与观众端。客户端直接连接外部媒体服务，音视频数据不经过业务后台。
 
+> **M2.2 [房间查询与多级缓存](openspec/specs/room-profile-query/spec.md)已验收。** 登录后输入 `get-room 1001` 即可[查询房间资料](#查询房间资料)。[验证记录](openspec/changes/archive/2026-12-20-add-room-profile-query-cache/tasks.md#验证记录)包含两端演示、查库次数与故障实测。
+
 > **M2.1 已于 2026-12-20 验收**　后台启动需要 PostgreSQL。请先[初始化房间资料](#初始化房间资料)，再启动服务。[停服改名](#停服改名)后重新进房能看到新标题。详见[正式规格](openspec/specs/room-profile/spec.md)及[验证与验收记录](openspec/changes/archive/2026-12-20-persist-room-profile/tasks.md#验证记录)。
 
 > **M1 验收范围**　M1.4 [观看授权与撤权](#观看授权与撤权)已于 2026-12-19 验收。[正式规格](openspec/specs/media-authorization/spec.md) · [验证与验收记录](openspec/changes/archive/2026-12-19-add-media-authorization/tasks.md#验证记录)。M1.5 [模拟嘉宾麦位](#模拟嘉宾麦位)与 M1 本机业务联合演示已于 2026-12-19 验收。[麦位规格](openspec/specs/mic-seats/spec.md) · [验证与验收记录](openspec/changes/archive/2026-12-19-add-mic-seats/tasks.md#验证记录)。可使用一个本机后台和最多三个独立 Windows 控制台，尚未接入真实音视频。请使用同批构建的 Go 后台和 Windows 客户端，旧客户端不能识别新增推送。
@@ -36,6 +38,7 @@ live-mesh/
 | 想了解什么 | 从这里看 |
 | --- | --- |
 | Go 后台怎么启动 | [server/main.go](server/main.go) 读取配置、创建网关并开始监听 |
+| 资料查询为何不改变名单 | [reader.go](server/internal/roomquery/reader.go) 独立读取资料，[redis.go](server/internal/roomquery/redis.go) 管理共享缓存 |
 | 谁能开播，场次如何变化 | [server/internal/room/actor.go](server/internal/room/actor.go) 检查身份与权限，[live.go](server/internal/room/live.go) 管理开关播 |
 | 谁能观看，断线后如何换发 | [watch.go](server/internal/room/watch.go) 管理当前观看资格与历史，[mock.go](server/internal/adapters/mock.go) 模拟接入与撤权 |
 | 上麦如何避免超占 | [mic.go](server/internal/room/mic.go) 管理申请、预占、确认和释放，[mic_test.go](server/internal/room/mic_test.go) 核对并发与超时 |
@@ -58,6 +61,36 @@ go test ./...
 ```
 
 [后台入口](server/main.go)启动前需要[初始化房间资料](#初始化房间资料)，另备两份临时凭据，见下方演示。[业务信令测试](server/internal/signaling/)使用已生成的 Go 类型，普通构建与单测无需运行 protoc 或启动 C++ 程序。
+
+### 查询房间资料
+
+Windows 登录后输入 `get-room 1001`，无需进房。预期输出类似 `ROOM_PROFILE profile-1 room=1001 title="晚间直播" owner=A profile_version=1`。查询不会订阅名单或更新在房视图。一次只等待一个查询，等待期间可以关播。满 5 秒无回复仅报告 `PROFILE_QUERY_TIMEOUT`，不会重试或断开。
+
+后台可设置 `LIVEMESH_REDIS_URL` 和 `LIVEMESH_CACHE_NAMESPACE`。前者指向支持 `PEXPIRETIME` 的 Redis 7 实例，例如 `redis://127.0.0.1:6379/0`，后者用 1 至 64 个英文字母、数字、下划线或短横线标识独立资料库。所有读取与维护进程必须使用同一组设置。不同库和 schema 分配不同前缀，客户端不接收这些变量。缺少或无法使用 Redis 时会记录原因并限制直接读库的并发与频率。
+
+维护进程沿用相同的缓存配置。只有实际新建和成功改名才清除旧记录，发布版本变化。若输出 `CACHE_INVALIDATION_UNCONFIRMED`，数据库修改已提交，先用 `room show` 确认资料并检查缓存配置，避免重复修改。收到 `UPDATE_UNKNOWN` 时仍按下方停服改名步骤确认提交结果。
+
+| 查询结果 | 处理方式 |
+| --- | --- |
+| `ROOM_NOT_FOUND` | 核对房号。明确无记录的结果最多缓存 1 秒。 |
+| `ROOM_BUSY` | 同一连接已有待答查询，或已达到进程并发或频率上限。稍后用新请求重查。 |
+| `PROFILE_UNAVAILABLE` | 检查 PostgreSQL 可用性、表结构和资料合法性。存储异常不写入负缓存。 |
+| `PROFILE_QUERY_PENDING` | 控制台尚有一次查询未完成，可继续操作直播。 |
+
+Redis 失效时仍可按预算查库。两个存储都不可读时只使用未过期的本机缓存，现有进房和开关播沿用启动资料。重新启动仍须成功读取数据库。
+
+### 房间缓存测试环境
+
+只在隔离的回环实例上运行缓存集成测试。除下方的 `LIVEMESH_TEST_DATABASE_URL` 外，另设 `LIVEMESH_TEST_REDIS_URL`，例如 `redis://127.0.0.1:56192/0`。本机验证使用 PostgreSQL 17.12 和 Redis 7.0.15。测试按用例创建独立 schema 与随机缓存前缀，仅清理本例数据。普通 Go 单测不启动这两个服务。
+
+在仓库根目录运行 `go test -tags cachetest -count=1 -v ./server/...`。`TestProcessReadsAC10AC11AC23` 让两个独立读取进程各查 1001 八次，等两者都未命中后再放行。预期两边各产生一次 SQL，数据库侧计数为 2。第三个进程命中共享记录，新增 SQL 为 0。另查 1002 的计数单列。服务日志可按 `pid`、`room_id`、`flight` 核对读取来源、耗时、合并等待、SQL 尝试和并发。启动和维护访问不计入查询。
+
+准备好下文的两个可执行文件后，可单独验证维护命令和双窗口演示。以下命令也覆盖旧缓存跨重启保留、查询中关播、双故障及停机。
+
+```powershell
+go test -tags 'dbtest,cachetest' -count=1 -v -run TestCommandCache ./server
+go test -tags 'sessiontest,cachetest' -count=1 -v -run 'TestConcurrentWindows|TestFailureAndShutdown|TestStartupNever' ./server
+```
 
 ### 初始化房间资料
 
@@ -90,7 +123,7 @@ $env:LIVEMESH_DATABASE_URL = Read-Host '演示库 PostgreSQL URL' -MaskInput
 - `VERSION_CONFLICT` 表示版本已不匹配。先用 `room show` 核对当前记录，再决定是否重新编辑。
 - `UPDATE_FAILED` 表示更新失败。`UPDATE_UNKNOWN` 或 `INIT_UNKNOWN` 表示未能确认提交结果，恢复连接后先查询，切勿自动覆盖。
 
-**两个窗口复验**　在下方[本机会话演示](#本机会话演示)启动两个 Windows 客户端。首次进房核对「晚间直播」，开播并让 B 上麦。停服改名后可再次执行 `room init`，应返回 `EXISTS`。用同一库重新启动，B 先加入，A 随后加入。核对两端标题「周末直播」、名单版本从 1 到 2、B 开播被拒、A 能开播。旧会话、场次、观看接入和麦位均不恢复。
+**两个窗口复验**　在下方[本机会话演示](#本机会话演示)启动两个 Windows 客户端。进房前用 `get-room 1001` 核对「晚间直播」、主播 A 和版本 1，重复查询后首次进房核对相同标题，开播并让 B 上麦。停服改名后可再次执行 `room init`，应返回 `EXISTS`。用同一库重新启动，两人先查询并核对「周末直播」和版本 2，再由 B 先加入，A 随后加入。核对两端标题「周末直播」、名单版本从 1 到 2、B 开播被拒、A 能开播。旧会话、场次、观看接入和麦位均不恢复。
 
 ### PostgreSQL 测试环境
 
@@ -336,7 +369,7 @@ $env:LIVEMESH_TOKEN_C = Read-Host '临时测试值 C' -MaskInput
 
 若用脚本启动后台并将标准错误重定向到管道，脚本应持续读取日志。管道写满会阻塞同步日志输出，可能导致客户端等不到回复。
 
-在已配置 MinGW 路径的终端按[PostgreSQL 测试环境](#postgresql-测试环境)设置 `LIVEMESH_TEST_DATABASE_URL`。测试自备临时凭据和随机回环端口，启动真实进程及受控对端，普通 Go 测试和 CTest 不启动对端。两个可执行文件都必须存在。`sessiontest` 共 26 组，含 5 组数据库隔离与房间资料测试、7 组会话测试、3 组房间测试、5 组场次测试、2 组观看测试和 4 组麦位及身份测试。三客户端场景按两种地址规则分别验证满席、断开换人、观看恢复和立即重开。观看测试分别用 `path` 和 `query` 核对换发、到期、明确拒绝和未决撤权。覆盖双客户端演示、受控对端、异常断开与单侧心跳超时。
+在已配置 MinGW 路径的终端按[PostgreSQL 测试环境](#postgresql-测试环境)设置 `LIVEMESH_TEST_DATABASE_URL`。测试自备临时凭据和随机回环端口，启动真实进程及受控对端，普通 Go 测试和 CTest 不启动对端。两个可执行文件都必须存在。`sessiontest` 共 29 组，含 8 组数据库隔离、房间资料与只读查询测试、7 组会话测试、3 组房间测试、5 组场次测试、2 组观看测试和 4 组麦位及身份测试。三客户端场景按两种地址规则分别验证满席、断开换人、观看恢复和立即重开。观看测试分别用 `path` 和 `query` 核对换发、到期、明确拒绝和未决撤权。覆盖双客户端演示、受控对端、异常断开与单侧心跳超时。
 
 ```powershell
 go build -o ./out/livemesh.exe ./server

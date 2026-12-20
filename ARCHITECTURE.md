@@ -9,10 +9,10 @@
 - [Go 后台](server/main.go) 和 [Windows 客户端](client/src/main.cpp) 独立构建，通过[本机 WebSocket](README.md#本机会话演示)交换二进制消息。[Go 网关](server/internal/gateway/)在单进程内登记测试身份和连接，拒绝同一身份的第二条连接。释放时核对原会话对象，迟到的清理不会删除新会话。
 - [Windows 会话库](client/libs/session/)用 WinHTTP 收发分片，单独的会话逻辑负责请求关联和计时。认证等待 5 秒，业务心跳每 5 秒一次，连续 15 秒未得到有效保活则断开。网络库独立于 [RTP 包头库](client/libs/protocol/src/rtp.cpp)。
 - [业务信令 v1](shared/protobuf/client/v1/signaling.proto) 在同一个信封内按载荷区分 `Connect`、`Connected`、`Ping`、`Pong` 和 `Error`，建连时无需房间号。登录后用 `JoinRoom` / `Joined` 和 `LeaveRoom` / `Left` 进退房。后台用 `RoomSnapshot` 推送完整名单。原有[离线互通测试](README.md#单独运行离线互通测试)仍独立执行。
-- [房间资料](server/internal/roomstore/store.go)用独立 PostgreSQL 保存 1001 的标题、主播和资料版本。停服维护时按版本改名，后台在监听前一次读取，关闭数据库连接后传给网关与房间。运行期不查库。资料版本与成员、场次、麦位版本分别维护。见[管理命令](README.md#初始化房间资料)。
+- [房间资料](server/internal/roomstore/store.go)用独立 PostgreSQL 保存 1001 的标题、主播和资料版本。停服维护时按版本改名，后台在监听前一次读取，关闭数据库连接后传给网关与房间。运行期进房与权限校验不查库。登录后的 [独立查询](server/internal/roomquery/reader.go)可在缓存未命中时限额查库。资料版本与成员、场次、麦位版本分别维护。见[管理命令](README.md#初始化房间资料)。
 - [预置房间](server/internal/room/actor.go)由一个 Go 协程串行处理。A 为主播，B 和可选的 C 为观众，成员按已认证用户标识及本次会话绑定。仅实际增减成员时递增版本，给本人排入回复后再向其他成员投递快照。普通命令队列容量为 32，关播与连接清理各有容量为 2 的独立队列。本机小房间中，完整名单便于核对同一版本，人数扩展时须重评传输成本。
 - [每条连接的写入协程](server/internal/gateway/outbox.go)从容量为 16 的队列中依次发送回复和通知，写入上限 2 秒。队列满或写入失败会取消该连接。回收成员后才释放登录身份。
-- [Windows 控制台](client/src/console.cpp)读取当前可用的输入并显示结构化事件。[会话层](client/libs/session/src/session.cpp)独立关联心跳和房间请求，进退房、场次、观看和麦位命令共用一个待答位置，5 秒内没收到确认则断开。名单、场次和麦位按各自版本更新。详见 [M1.2 双窗口核对](README.md#双窗口核对)。
+- [Windows 控制台](client/src/console.cpp)读取当前可用的输入并显示结构化事件。[会话层](client/libs/session/src/session.cpp)独立关联心跳和房间请求，进退房、场次、观看和麦位命令共用一个待答位置，5 秒内没收到确认则断开。独立的 `get-room` 查询有自己的 5 秒等待时间，超时后仍可继续操作。名单、场次和麦位按各自版本更新。详见 [M1.2 双窗口核对](README.md#双窗口核对)。
 - [四席位转发练习](docs/baseline.md#旧练习的测试记录)已移出构建。旧版会议方案只作端侧场景参考。
 - [M1.3 本机演示](README.md#开播与关播演示)用[房间内的场次记录](server/internal/room/live.go)保存当前公开状态和历史操作。[模拟适配器](server/internal/adapters/mock.go)独立消费任务，以站内事件通知房间。客户端无权提交这些事件。房间不等待模拟结果，32 个媒体任务位置中为关播预留一位，每个在途或获准的观看和连麦授权另留一位用于个人清理。
 - [M1.5 模拟嘉宾麦位](README.md#模拟嘉宾麦位)由[麦位记录](server/internal/room/mic.go)关联本次进房及观看代次。模拟 RTC 默认关闭。发布、观看和连麦使用独立的待发接入失效标记。
@@ -162,10 +162,19 @@ sequenceDiagram
 
 ## 缓存与榜单
 
-**房间信息**　标题、封面、主播资料等走进程内有界 L1 → Redis L2 → Go 管理的持久房间记录。M2.1 只保存房间基础资料，M2.2 规划增加查询和两级缓存，重启仍需重新开播。开播资格、麦位和权限始终由当前 Actor 校验。
+**房间信息**　登录后的 `GetRoom` 单独读取房间号、标题、主播标识和资料版本。启动和管理命令直接查 PostgreSQL。进房按启动快照显示，权限始终由当前 Actor 校验。重启仍需重新开播。
 
-- L1 未命中后按 `room_id` 用 `singleflight` 合并同进程的并发查询，组内复查缓存。L2 缺失才限并发回源，设置超时和带抖动的 TTL，L1 更短。仅对明确不存在的房间短时负缓存。跨进程仍需总回源预算。
+```text
+GetRoom → 会话校验 → L1（256 项，1～2 秒）
+                       ↓ 未命中
+                同房查询合并 → 复查 L1 → Redis（24～30 秒）
+                                            ↓ 缺失或不可用
+                                  PostgreSQL（并发 2，每秒 8 次）
+```
+
+- `singleflight` 按房号合并同进程的并发读取。每次查询总预算 2 秒，Redis 操作 100 毫秒，读库 1.5 秒。仅对确认无记录的查询缓存至多 1 秒。本机命中不续期，也不能延长共享记录寿命。上图限额按进程独立计算。
 - 修改先提交带版本的源记录，再失效 L2、通知各实例清除 L1。旧版本回填不得覆盖新版本，失效消息丢失由短 TTL 限制陈旧窗口。源查询失败返回明确错误，不把异常缓存成“房间不存在”。
+- 对 1001 保留最低资料版本。Redis 用 19 位十进制串比较版本，失效后至少保护 32 秒。新资料回填保留这个期限，资料本身按更短的独立截止时间停止返回。刚启动的进程还会用数据库核实的版本拒绝共享缓存里的旧值。
 
 **实时榜单**　计分规则由 Go 固定，客户端只上报行为。先实现非结算型近实时榜，展示 `as_of` 和延迟，允许可观测的短时少计。
 
@@ -216,7 +225,8 @@ M2.1 仅房间资料持久化，M1 在线状态仍随进程退出而丢失。下
 | --- | --- | --- | --- |
 | 建连与保活 | `Connect`、`Ping` | `Connected`、`Pong` | 认证凭据、会话 ID、恢复凭据、心跳间隔 |
 | 重连恢复 | `Resume`、`AckEvents` | `Resumed`、`EventBatch`、`RoomSnapshot` | 恢复凭据、最后确认序号、快照基线 |
-| 房间 | `JoinRoom`、`LeaveRoom`、`GetRoom` | `Joined`、`Left`、`RoomSnapshot`、`MemberChanged` | 房间 ID、角色、成员摘要、状态版本 |
+| M2.2 资料查询 | `GetRoom`（33） | `RoomProfile`（34） | 房间 ID、标题、主播标识、资料版本，独立于成员名单 |
+| 房间 | `JoinRoom`、`LeaveRoom` | `Joined`、`Left`、`RoomSnapshot`、`MemberChanged` | 房间 ID、角色、成员摘要、状态版本 |
 | 开关播 | `StartLive`、`StopLive`、`GetOperation` | `LiveSnapshot`、`OperationStatus`、`PublishAccess` | 场次、操作 ID、状态、失败原因 |
 | M1.4 观看授权 | `GetWatchStatus`（50） | `WatchStatus`（51）、`WatchChanged`（52） | 场次、观看编号、代次、私有版本、授权和撤权状态。仅发给本次进房成员的授权成功推送带接入值 |
 | M1.5 麦位协商 | `ApplyMic`、`DecideMic`、`LeaveMic`、`GetMicStatus`（60–63） | `MicStatus`、`MicRequested`、`MicUpdated`、`MicChanged`（64–67） | 申请号、场次、席位、结果和版本。`Joined.mic`（5）携带直播中公开麦位。请求按会话与请求号去重 |
@@ -267,7 +277,8 @@ live-mesh/
 │   └── internal/               后台内部实现
 │       ├── signaling/          客户端请求解码与校验
 │       ├── gateway/            WS、会话、保活、背压和扇出
-│       ├── room/               Actor、开关播、麦位、元数据缓存
+│       ├── room/               Actor、开关播与麦位
+│       ├── roomquery/          公开资料查询、缓存与回源限额
 │       ├── interaction/        消息聚合、计分、榜单
 │       ├── adapters/           外部媒体服务与模拟实现
 │       ├── routing/            跨实例寻址、事件分发

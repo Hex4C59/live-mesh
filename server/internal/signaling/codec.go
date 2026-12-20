@@ -60,7 +60,7 @@ func DecodeRequest(data []byte) (*clientv1.Envelope, error) {
 		if request.GetMicQuery().ApplicationId == "" {
 			return nil, ErrInvalidEnvelope
 		}
-	case *clientv1.Envelope_JoinRoom, *clientv1.Envelope_LeaveRoom,
+	case *clientv1.Envelope_GetRoom, *clientv1.Envelope_JoinRoom, *clientv1.Envelope_LeaveRoom,
 		*clientv1.Envelope_StartLive, *clientv1.Envelope_StopLive, *clientv1.Envelope_GetOperation, *clientv1.Envelope_WatchQuery:
 		// The gateway checks the session binding before the online room ID.
 	default:

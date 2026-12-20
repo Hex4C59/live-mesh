@@ -124,3 +124,15 @@ func TestMicDirectionAC26(t *testing.T) {
 	e.Payload = &clientv1.Envelope_MicUpdated{MicUpdated: &clientv1.MicUpdated{Access: "fake"}}
 	check(ErrUnexpectedPayload)
 }
+func TestGetRoomDirectionAC04(t *testing.T) {
+	req := joinRequest()
+	req.Payload = &clientv1.Envelope_GetRoom{GetRoom: &clientv1.GetRoom{}}
+	data := append(marshal(t, req), 0xa0, 0x06, 0x07)
+	if r, err := DecodeRequest(data); err != nil || r.GetGetRoom() == nil {
+		t.Fatal(err)
+	}
+	req.Payload = &clientv1.Envelope_RoomProfile{RoomProfile: &clientv1.RoomProfile{}}
+	if _, err := DecodeRequest(marshal(t, req)); err != ErrUnexpectedPayload {
+		t.Fatal(err)
+	}
+}

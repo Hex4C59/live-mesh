@@ -97,4 +97,88 @@ TEST(Session, NoReplayAC11) {
     EXPECT_FALSE(client.Poll(start + 15s).empty());
     Reject([&] { client.Poll(start + 29s); }, "HEARTBEAT_TIMEOUT");
 }
-}  // namespace
+
+using livemesh::session::Action;
+using livemesh::session::Kind;
+
+Envelope QueryReply(Session& s, Time now = start) {
+    Envelope e;
+    EXPECT_TRUE(e.ParseFromString(s.Issue({Action::GetRoom, 1001}, now)));
+    EXPECT_TRUE(e.has_get_room());
+    EXPECT_EQ(e.session_id(), "session-A");
+    EXPECT_EQ(e.room_id(), 1001u);
+    auto* p = e.mutable_room_profile();
+    p->set_owner_id("A");
+    p->set_room_title("周末直播");
+    p->set_profile_version(9007199254740993LL);
+    return e;
+}
+
+TEST(Session, ProfileQueryAC01AC04AC05) {
+    Session s(start);
+    s.Receive(Connected().SerializeAsString(), start);
+    auto e = QueryReply(s);
+    auto ok = s.Receive(e.SerializeAsString() + std::string("\xa0\x06\x07", 3), start);
+    EXPECT_EQ(ok.kind, Kind::Profile);
+    EXPECT_EQ(ok.profile.version, 9007199254740993LL);
+    EXPECT_EQ(ok.profile.title, "周末直播");
+    for (int i = 0; i < 10; ++i) {
+        Session client(start);
+        client.Receive(Connected().SerializeAsString(), start);
+        auto bad = QueryReply(client);
+        switch (i) {
+            case 0:
+                bad.set_request_id("profile-2");
+                break;
+            case 1:
+                bad.set_room_id(1002);
+                break;
+            case 2:
+                bad.set_session_id("other");
+                break;
+            case 3:
+                bad.mutable_room_profile()->set_profile_version(0);
+                break;
+            case 4:
+                bad.mutable_room_profile()->set_owner_id("B");
+                break;
+            case 5:
+                bad.mutable_room_profile()->set_room_title("　 ");
+                break;
+            case 6:
+                bad.mutable_room_profile()->set_room_title("x\n");
+                break;
+            case 7:
+                bad.mutable_room_profile()->set_room_title(std::string(129, 'z'));
+                break;
+            case 8:
+                bad.clear_room_id();
+                bad.clear_session_id();
+                bad.mutable_error()->set_code("UNTRUSTED");
+                break;
+            case 9:
+                bad.mutable_room_profile()->set_room_title("a\u2028b");
+                break;
+        }
+        Reject([&] { client.Receive(bad.SerializeAsString(), start); },
+               i < 3 ? "CORRELATION_MISMATCH" : "INVALID_ENVELOPE");
+    }
+}
+TEST(Session, QueryDoesNotBlockAC06) {
+    Session s(start);
+    s.Receive(Connected().SerializeAsString(), start);
+    auto old = QueryReply(s);
+    EXPECT_TRUE(s.Issue({Action::GetRoom, 1001}, start).empty());
+    EXPECT_FALSE(s.Busy());
+    EXPECT_FALSE(s.ExpireQuery(start + 4999ms));
+    EXPECT_TRUE(s.ExpireQuery(start + 5s));
+    EXPECT_FALSE(s.ExpireQuery(start + 5s));
+    auto next = QueryReply(s, start + 5s);
+    Envelope ping;
+    ASSERT_TRUE(ping.ParseFromString(s.Poll(start + 5s)));
+    ping.mutable_pong();
+    EXPECT_EQ(s.Receive(ping.SerializeAsString(), start + 5s).kind, Kind::Pong);
+    EXPECT_EQ(s.Receive(old.SerializeAsString(), start + 5s).kind, Kind::Ignored);
+    EXPECT_EQ(s.Receive(next.SerializeAsString(), start + 5s).kind, Kind::Profile);
+}
+} // namespace

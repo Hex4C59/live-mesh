@@ -1,6 +1,6 @@
 # AGENTS.md
 
-LiveMesh 是分布式实时互动直播应用。`server/` 为 Go 业务后台，`client/` 为独立的 C++20 Windows 客户端。根目录保留 Go 模块定义。M2.1 房间资料持久化已验收。Go 后台启动须先从 PostgreSQL 读取预置房间资料，详见[初始化说明](README.md#初始化房间资料)。M1.5 已验收，支持本机 WebSocket 会话下的进退房、成员名单推送、模拟开关播、观看授权、断线换发、撤权和单个嘉宾麦位的申请与审批。所有服务端媒体能力归外部媒体服务。
+LiveMesh 是分布式实时互动直播应用。`server/` 为 Go 业务后台，`client/` 为独立的 C++20 Windows 客户端。根目录保留 Go 模块定义。M2.2 [房间查询与多级缓存](README.md#查询房间资料)已验收。M2.1 房间资料持久化已验收。Go 后台启动须先从 PostgreSQL 读取预置房间资料，详见[初始化说明](README.md#初始化房间资料)。M1.5 已验收，支持本机 WebSocket 会话下的进退房、成员名单推送、模拟开关播、观看授权、断线换发、撤权和单个嘉宾麦位的申请与审批。所有服务端媒体能力归外部媒体服务。
 
 ---
 
@@ -33,7 +33,7 @@ LiveMesh 是分布式实时互动直播应用。`server/` 为 Go 业务后台，
 | `go.mod` | 文件 | Go 业务后台和后续压测工具共用的模块定义 | Go 1.26 |
 | `go.sum` | 文件 | Go 模块依赖校验和 | 随 go.mod 维护 |
 | `client/` | 目录 | Windows C++20 客户端、RTP、业务信令、会话库与测试，详见其内部 AGENTS.md | CMake + vcpkg |
-| [`server/`](server/AGENTS.md) | 目录 | Go 后台启动入口、内部实现与进程测试，详见其内部 AGENTS.md | 业务逻辑在 `server/internal/` |
+| [`server/`](server/AGENTS.md) | 目录 | Go 后台启动入口、房间资料查询与缓存、内部实现及进程测试，详见其内部 AGENTS.md | 业务逻辑在 `server/internal/` |
 | [`shared/`](shared/AGENTS.md) | 目录 | Go 与 C++ 共用的定义，详见其内部 AGENTS.md | `shared/protobuf/` 存放协议源文件 |
 | [`generated/`](generated/AGENTS.md) | 目录 | 纳入版本管理的生成源码，详见其内部 AGENTS.md | Go 生成类型，禁止手改 |
 | `.gitattributes` | 文件 | Go 源码与模块文件统一使用 LF，防止检出后出现格式差异 | - |

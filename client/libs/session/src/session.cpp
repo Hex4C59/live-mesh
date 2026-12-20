@@ -2,6 +2,7 @@
 #include "livemesh/signaling/codec.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <stdexcept>
 #include <utility>
 
@@ -114,6 +115,15 @@ void Session::CheckDeadline(Time now) const {
 std::string Session::Issue(const Command& cmd, Time now) {
     CheckDeadline(now);
     if (!Connected() || Busy() || cmd.action == Action::Quit) return {};
+    if (cmd.action == Action::GetRoom) {
+        if (query_ || !cmd.room) return {};
+        auto msg = Request("profile-" + std::to_string(++query_sequence_));
+        msg.set_room_id(cmd.room);
+        msg.set_session_id(id_);
+        msg.mutable_get_room();
+        query_ = Operation{cmd.action, msg.request_id(), cmd.room, now + 5s, {}, {}};
+        return msg.SerializeAsString();
+    }
     const bool live =
         IsMicCommand(cmd.action) || IsLiveCommand(cmd.action) || cmd.action == Action::WatchQuery;
     const auto room = live ? view_.room : cmd.room;
@@ -160,6 +170,7 @@ std::string Session::Issue(const Command& cmd, Time now) {
         case Action::Query:
             msg.mutable_get_operation()->set_operation_id(cmd.target);
             break;
+        case Action::GetRoom:
         case Action::Quit:
             return {};
     }
@@ -261,6 +272,39 @@ Event Session::Receive(const std::string& bytes, Time now) {
 
     const auto& msg = std::get<Envelope>(result);
     const auto& request = msg.request_id();
+    if (msg.has_room_profile() || (msg.has_error() && request.starts_with("profile-"))) {
+        if (!query_ || query_->request != request) {
+            // Only a previously issued, already retired request can arrive late.
+            if (request.starts_with("profile-")) {
+                std::uint64_t n{};
+                auto end = request.data() + request.size();
+                auto [ptr, err] = std::from_chars(request.data() + 8, end, n);
+                if (err == std::errc{} && ptr == end && n && n <= query_sequence_ &&
+                    request == "profile-" + std::to_string(n) && (msg.has_error() || msg.session_id() == id_))
+                    return {Kind::Ignored};
+            }
+            throw std::runtime_error("CORRELATION_MISMATCH");
+        }
+        if (ExpireQuery(now)) {
+            return {Kind::Rejected, request, {}, "PROFILE_QUERY_TIMEOUT"};
+        }
+        if (msg.has_error()) {
+            const auto& code = msg.error().code();
+            if (code == "INVALID_SESSION" || code == "UNAUTHENTICATED")
+                throw std::runtime_error(code + " " + request);
+            if (code != "ROOM_NOT_FOUND" && code != "ROOM_BUSY" && code != "PROFILE_UNAVAILABLE")
+                throw std::runtime_error("INVALID_ENVELOPE");
+            query_.reset();
+            return {Kind::Rejected, request, {}, code};
+        }
+        if (msg.session_id() != id_ || msg.room_id() != query_->room)
+            throw std::runtime_error("CORRELATION_MISMATCH");
+        const auto& p = msg.room_profile();
+        Event event{Kind::Profile, request};
+        event.profile = {msg.room_id(), p.room_title(), p.owner_id(), p.profile_version()};
+        query_.reset();
+        return event;
+    }
     if (msg.has_mic_status()) {
         if (msg.session_id() != id_ || msg.room_id() != view_.room)
             throw std::runtime_error("CORRELATION_MISMATCH");
@@ -456,8 +500,15 @@ Event Session::Receive(const std::string& bytes, Time now) {
     return {Kind::Pong, request};
 }
 
+bool Session::ExpireQuery(Time now) {
+    if (!query_ || now < query_->expires) return false;
+    query_.reset();
+    return true;
+}
+
 Time Session::Next() const {
-    const auto next = std::min(next_ping_, expires_);
+    auto next = std::min(next_ping_, expires_);
+    if (query_) next = std::min(next, query_->expires);
     return operation_ ? std::min(next, operation_->expires) : next;
 }
 

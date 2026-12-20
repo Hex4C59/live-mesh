@@ -1,4 +1,4 @@
-//go:build dbtest || sessiontest
+//go:build dbtest || sessiontest || cachetest
 
 package testdb
 

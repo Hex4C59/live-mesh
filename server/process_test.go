@@ -85,9 +85,14 @@ func startTestServer(t *testing.T, ctx context.Context, third bool, options ...s
 
 func startWithProfile(t *testing.T, ctx context.Context, dsn string, third bool, options ...string) (string, func() string) {
 	t.Helper()
+	return startConfigured(t, ctx, dsn, third, nil, options...)
+}
+func startConfigured(t *testing.T, ctx context.Context, dsn string, third bool, env []string, options ...string) (string, func() string) {
+	t.Helper()
 	args := append([]string{"-listen", "127.0.0.1:0", "-stdin-stop"}, options...)
 	cmd := exec.CommandContext(ctx, executable(t, "LIVEMESH_SERVER"), args...)
 	cmd.Env = append(childEnv(), "LIVEMESH_DATABASE_URL="+dsn, "LIVEMESH_TOKEN_A="+testToken, "LIVEMESH_TOKEN_B="+secondToken)
+	cmd.Env = append(cmd.Env, env...)
 	if third {
 		cmd.Env = append(cmd.Env, "LIVEMESH_TOKEN_C="+thirdToken)
 	}

@@ -51,17 +51,19 @@ std::optional<Command> Parse(const std::string& line) {
         return Command{Action::WatchQuery, 0, {}, number};
     if ((verb == "stop" || verb == "op") && (input >> number) && !(input >> tail))
         return Command{verb == "stop" ? Action::Stop : Action::Query, 0, {}, number};
-    if ((verb == "join" || verb == "leave") && input >> number) {
+    if ((verb == "join" || verb == "leave" || verb == "get-room") && input >> number) {
         std::uint64_t id{};
         auto end = number.data() + number.size();
         auto [ptr, err] = std::from_chars(number.data(), end, id);
         std::getline(input >> std::ws, tail);
-        if (err == std::errc{} && ptr == end && id && (verb == "join" || tail.empty()))
-            return Command{verb == "join" ? Action::Join : Action::Leave, id, std::move(tail)};
+        if (err == std::errc{} && ptr == end && id) {
+            if (verb == "join") return Command{Action::Join, id, std::move(tail)};
+            if (tail.empty()) return Command{verb == "get-room" ? Action::GetRoom : Action::Leave, id};
+        }
     }
     Print(
-        "COMMANDS  join <room> [nickname] | leave <room> | start | stop <live_id> | op <operation_id> | "
-        "watch-status <watch_id> | mic-apply <live> | mic-approve <live> <id> | mic-reject <live> <id> | "
+        "COMMANDS  get-room <room> | join <room> [nickname] | leave <room> | start | stop <live_id> | "
+        "op <operation_id> | watch-status <watch_id> | mic-apply <live> | mic-approve <live> <id> | mic-reject <live> <id> | "
         "mic-leave <live> <id> | mic-status <id> | quit");
     return {};
 }
@@ -142,6 +144,9 @@ std::optional<Command> Console::ReadCommand() {
 void Console::Present(const Event& e) {
     std::ostringstream out;
     switch (e.kind) {
+        case Kind::Profile:
+            out << "ROOM_PROFILE";
+            break;
         case Kind::Connected:
             out << "CONNECTED";
             break;
@@ -195,6 +200,9 @@ void Console::Present(const Event& e) {
             return;
     }
     if (!e.request.empty()) out << " " << e.request;
+    if (e.kind == Kind::Profile)
+        out << " room=" << e.profile.room << " title=" << std::quoted(e.profile.title)
+            << " owner=" << e.profile.owner << " profile_version=" << e.profile.version;
     const auto& v = e.view;
     if (v.room) out << " room=" << v.room;
     if (v.room && e.kind != Kind::Live) out << " revision=" << v.revision;

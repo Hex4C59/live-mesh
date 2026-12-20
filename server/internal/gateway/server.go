@@ -15,7 +15,9 @@ import (
 	"github.com/coder/websocket"
 )
 
+type ProfileQuery func(context.Context, uint64) (room.Profile, string)
 type Server struct {
+	query       ProfileQuery
 	profile     room.Profile
 	lobby       *room.Actor
 	identity    map[string]string
@@ -31,7 +33,10 @@ type Server struct {
 // Credentials maps preset user IDs to loopback-only test tokens.
 type Credentials map[string]string
 
-func New(profile room.Profile, tokens Credentials, log *slog.Logger, media room.Media) (*Server, error) {
+func New(profile room.Profile, query ProfileQuery, tokens Credentials, log *slog.Logger, media room.Media) (*Server, error) {
+	if query == nil {
+		return nil, errors.New("missing profile query")
+	}
 	if !profile.Valid() {
 		return nil, errors.New("INVALID_PROFILE")
 	}
@@ -48,7 +53,7 @@ func New(profile room.Profile, tokens Credentials, log *slog.Logger, media room.
 	if media == nil {
 		return nil, errors.New("missing media adapter")
 	}
-	return &Server{profile: profile, lobby: room.New(profile, media), identity: identity, active: make(map[string]*session), log: log}, nil
+	return &Server{query: query, profile: profile, lobby: room.New(profile, media), identity: identity, active: make(map[string]*session), log: log}, nil
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {

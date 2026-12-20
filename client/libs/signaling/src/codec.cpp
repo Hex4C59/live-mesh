@@ -16,6 +16,26 @@ std::string EncodeJoinRoom(std::string request_id, std::uint64_t room_id, std::s
 }
 
 namespace {
+// Protobuf validates UTF-8 on parse. Apply the same Unicode title policy as the Go profile.
+bool ValidTitle(const std::string& title) {
+    if (title.empty() || title.size() > 128) return false;
+    bool visible = false;
+    for (std::size_t i = 0; i < title.size();) {
+        const auto first = static_cast<unsigned char>(title[i++]);
+        int extra = first < 0x80 ? 0 : first < 0xe0 ? 1 : first < 0xf0 ? 2 : 3;
+        unsigned cp = extra ? first & (0x3f >> extra) : first;
+        while (extra-- > 0) {
+            if (i == title.size()) return false;
+            cp = (cp << 6) | (title[i++] & 0x3f);
+        }
+        if (cp < 0x20 || (cp >= 0x7f && cp <= 0x9f) || cp == 0x2028 || cp == 0x2029) return false;
+        if (cp != ' ' && cp != 0xa0 && cp != 0x1680 && !(cp >= 0x2000 && cp <= 0x200a) &&
+            cp != 0x202f && cp != 0x205f && cp != 0x3000)
+            visible = true;
+    }
+    return visible;
+}
+
 bool ValidRoster(const client::v1::Roster& roster, const std::string& self) {
     if (!roster.revision() || roster.members().empty()) return false;
     std::unordered_set<std::string> ids;
@@ -138,6 +158,13 @@ DecodeResult DecodeSession(const std::string& data) {
     auto result = Parse(data);
     const auto* response = std::get_if<Envelope>(&result);
     if (!response) return result;
+    if (response->has_room_profile()) {
+        const auto& p = response->room_profile();
+        if (!response->room_id() || response->session_id().empty() || p.owner_id() != "A" ||
+            p.profile_version() <= 0 || !ValidTitle(p.room_title()))
+            return DecodeError::InvalidEnvelope;
+        return result;
+    }
     if (response->has_mic_changed() || response->has_mic_status() || response->has_mic_updated() ||
         response->has_mic_requested() || response->has_joined() || response->has_left() ||
         response->has_room_snapshot() || response->has_live_snapshot() || response->has_watch_changed() ||

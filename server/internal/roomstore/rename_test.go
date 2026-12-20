@@ -7,6 +7,7 @@ import (
 	"io"
 	"testing"
 
+	"github.com/Hex4C59/live-mesh/server/internal/room"
 	"github.com/Hex4C59/live-mesh/server/internal/testdb"
 	"github.com/jackc/pgx/v5"
 )
@@ -51,7 +52,7 @@ func TestProfileLostCommitAC11(t *testing.T) {
 		if err == nil || err.Error() != want {
 			t.Errorf("wanted %s, got %v", want, err)
 		}
-		p, err := Load(ctx, dsn)
+		p, err := Load(ctx, dsn, room.PresetID, nil)
 		if err != nil || p.Version != version || p.Title != title {
 			t.Fatalf("unexpected persisted profile %+v, %v", p, err)
 		}
@@ -59,7 +60,7 @@ func TestProfileLostCommitAC11(t *testing.T) {
 	if _, err := Rename(ctx, dsn, 1, "周末直播"); err == nil || err.Error() != "VERSION_CONFLICT" {
 		t.Fatalf("replay: %v", err)
 	}
-	p, err := Load(ctx, dsn)
+	p, err := Load(ctx, dsn, room.PresetID, nil)
 	if err != nil || p.Version != 2 {
 		t.Fatal("replay changed record")
 	}
