@@ -104,6 +104,42 @@ func TestConcurrentWindowsAC01AC06AC10AC12AC18AC23(t *testing.T) {
 	}
 }
 
+func TestChatStorageFailureAC26(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	defer cancel()
+	dsn := serviceDatabase(t)
+	_, scope := testdb.Redis(t)
+	url, stop := startConfigured(t, ctx, dsn, false, []string{"LIVEMESH_REDIS_URL=redis://127.0.0.1:1", "LIVEMESH_CACHE_NAMESPACE=" + scope})
+	defer stop()
+	a, b := startConsole(t, ctx, url, testToken), startConsole(t, ctx, url, secondToken)
+	a.send(t, "join 1001")
+	a.expect(t, "JOINED")
+	b.send(t, "join 1001")
+	b.expect(t, "JOINED")
+	a.expect(t, "SNAPSHOT", "count=2")
+	startProfileLive(t, a, b)
+	b.send(t, "get-room 1001")
+	b.expect(t, "ROOM_PROFILE")
+	wait, unlock := lockReads(t, ctx, dsn)
+	defer unlock()
+	time.Sleep(2100 * time.Millisecond)
+	b.send(t, "get-room 1001")
+	wait()
+	b.send(t, "chat 查房期间")
+	b.expect(t, "CHAT_ACCEPTED")
+	for _, p := range []*console{a, b} {
+		p.expect(t, "CHAT live=L1 batch=1 user=B", "查房期间")
+	}
+	b.expect(t, "REJECTED PROFILE_UNAVAILABLE")
+	stopFirst(t, a, b, "revision=3")
+	b.quit(t)
+	a.expect(t, "SNAPSHOT", "count=1")
+	a.quit(t)
+	if strings.Contains(stop(), "查房期间") {
+		t.Fatal("chat text in diagnostics")
+	}
+}
+
 func TestFailureAndShutdownAC19AC21AC22AC23(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 18*time.Second)
 	defer cancel()

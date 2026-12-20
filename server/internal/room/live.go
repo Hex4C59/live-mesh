@@ -128,6 +128,7 @@ func (s *state) control(c command) Result {
 		if code != "" {
 			return Result{Code: code}
 		}
+		s.publishAudience(nil)
 		for _, q := range s.micByUser {
 			if q.live == c.Target {
 				if q == s.seat {

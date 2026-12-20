@@ -73,7 +73,7 @@ M0 的离线交换仅覆盖 `JoinRoom` / `Joined`、请求关联和错误处理�
 
 **目标**　启用可选测试观众 C。主播 A 开播，观众 B、C 在 Windows 客户端发弹幕、点赞、看榜单。即使 C 收得很慢、Redis 暂时不可用或 B 断线，A 仍能关播。单个 Go 进程意外退出后，重启能核对原场次和未完成的操作。
 
-**[M2.1 方案](openspec/changes/archive/2026-12-20-persist-room-profile/proposal.md)已于 2026-12-20 [验收](openspec/changes/archive/2026-12-20-persist-room-profile/tasks.md#开发者验收)。M2.2 已于 2026-12-20 [验收](openspec/changes/archive/2026-12-20-add-room-profile-query-cache/tasks.md#开发者验收)。后续阶段仍在规划。** 建议按下表顺序推进，六个阶段共十份提案。每次只确认和实施一份，表中编号用于排期。涉及新消息时，Go 后台、共享协议、Windows 客户端的操作、显示和错误处理在同一份提案中交付。继续用模拟媒体验收，C2 本机预览可独立进行。
+**[M2.1 方案](openspec/changes/archive/2026-12-20-persist-room-profile/proposal.md)已于 2026-12-20 [验收](openspec/changes/archive/2026-12-20-persist-room-profile/tasks.md#开发者验收)。M2.2 已于 2026-12-20 [验收](openspec/changes/archive/2026-12-20-add-room-profile-query-cache/tasks.md#开发者验收)。[M2.3a 实时弹幕](openspec/changes/archive/2026-12-20-add-live-chat/proposal.md)已于 2026-12-20 [验收](openspec/changes/archive/2026-12-20-add-live-chat/tasks.md#开发者验收)。** 建议按下表顺序推进，六个阶段共十份提案。每次只确认和实施一份，表中编号用于排期。涉及新消息时，Go 后台、共享协议、Windows 客户端的操作、显示和错误处理在同一份提案中交付。继续用模拟媒体验收，C2 本机预览可独立进行。
 
 | 阶段 | 提案 | 完成后能演示什么 |
 | --- | --- | --- |
@@ -105,14 +105,14 @@ M0 的离线交换仅覆盖 `JoinRoom` / `Joined`、请求关联和错误处理�
 
 ### M2.3 弹幕与点赞
 
-M2.3a 只依赖 M1 的身份、成员和场次信息，缓存选型未定时也可独立推进。**从第一条弹幕起就分开控制消息和互动消息**，避免互动占满[目前共用的发送队列](server/internal/gateway/outbox.go)。发送回执只说明后台已受理，房内显示和计分结果分别核对。
+**M2.3a 已验收。** 详见[弹幕场景](openspec/specs/live-chat/spec.md)、[慢连接边界](openspec/specs/room-membership/spec.md)、[关键设计](openspec/changes/archive/2026-12-20-add-live-chat/design.md)和[验证记录](openspec/changes/archive/2026-12-20-add-live-chat/tasks.md#验证记录)。弹幕只依赖本机身份、成员、场次与观看资格，发送和推送无需查库。[每条连接](server/internal/gateway/outbox.go)分开存放控制消息、弹幕回执和弹幕批次，优先写控制消息。发送回执只说明后台已受理，正文显示由批次推送决定。
 
 | 提案 | 交付 | 可独立验收的结果 |
 | --- | --- | --- |
 | M2.3a 弹幕 | 校验身份、房间、场次和文本，按事件编号去重并限流。分批广播，保留批内顺序 | B 发中文弹幕，A、B、C 正常连接各显示一次。重复请求不重发。未进房、旧场次、非法文本或超限均有明确结果。离房者收不到后续消息 |
 | M2.3b 点赞 | 复用互动通道，单独限制点赞频率。按场次和用户保留有效增量，按时间、条数或字节上限合批 | 固定时钟下 B 点 3 次、C 点 2 次，额外重放 B 的一个事件。正常情况下合计增加 5，能核对各自贡献。关播后迟到的点赞不会加到下一场 |
 
-互动是否还要求本场观看授权、主播能否参与、文本上限和限流阈值随对应提案确认。高频互动不逐条占用房间命令队列，离房和换场仍要及时取消旧资格。
+[弹幕](README.md#实时弹幕)允许在房主播和已获本场观看授权的在房观众发言。点赞的参与资格和限流阈值留待 M2.3b 确认。高频互动不逐条占用房间命令队列，离房和换场仍要及时取消旧资格。
 
 ### M2.4 互动榜与热度榜
 

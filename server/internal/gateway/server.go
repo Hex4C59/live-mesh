@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Hex4C59/live-mesh/server/internal/interaction"
 	"github.com/Hex4C59/live-mesh/server/internal/room"
 	"github.com/coder/websocket"
 )
@@ -53,7 +54,11 @@ func New(profile room.Profile, query ProfileQuery, tokens Credentials, log *slog
 	if media == nil {
 		return nil, errors.New("missing media adapter")
 	}
-	return &Server{query: query, profile: profile, lobby: room.New(profile, media), identity: identity, active: make(map[string]*session), log: log}, nil
+	chat := interaction.New(profile.ID)
+	return &Server{
+		query: query, profile: profile, lobby: room.New(profile, media, chat),
+		identity: identity, active: make(map[string]*session), log: log,
+	}, nil
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {

@@ -129,7 +129,7 @@ func TestLiveDeadlinesAC09AC12(t *testing.T) {
 }
 
 func controlledActor() *Actor {
-	a := newActor(testProfile())
+	a := newTestActor()
 	go func() { a.run(); close(a.stopped) }()
 	return a
 }
@@ -384,7 +384,7 @@ func TestLiveReturnAC16AC17AC18(t *testing.T) {
 
 func TestLiveReservedStopAC22(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		a := newActor(testProfile())
+		a := newTestActor()
 		a.commands = make(chan command, 1)
 		a.jobs = make(chan MediaJob, 2)
 		go func() { a.run(); close(a.stopped) }()

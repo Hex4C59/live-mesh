@@ -16,6 +16,7 @@
 | [`mic-seats/`](mic-seats/AGENTS.md) | 目录 | 已验收的模拟嘉宾麦位申请、审批、释放与撤权规格，详见其内部 AGENTS.md |
 | [`room-profile/`](room-profile/AGENTS.md) | 目录 | 已验收的房间资料持久化、离线改名与启动快照规格，详见其内部 AGENTS.md |
 | [`room-profile-query/`](room-profile-query/AGENTS.md) | 目录 | 已验收的登录后房间资料查询与多级缓存规格，详见其内部 AGENTS.md |
+| [`live-chat/`](live-chat/AGENTS.md) | 目录 | 已验收的实时弹幕、分批推送和慢连接隔离规格，详见其内部 AGENTS.md |
 
 ## 模块约束
 

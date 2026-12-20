@@ -18,12 +18,13 @@ import (
 // A virtual socket blocks only snapshot writes. The test clock cannot advance
 // while either connection can still make progress.
 type virtualSocket struct {
-	input    chan *pb.Envelope
-	output   chan *pb.Envelope
-	block    bool
-	failPong bool
-	done     chan string
-	sid      string
+	input     chan *pb.Envelope
+	output    chan *pb.Envelope
+	block     bool
+	holdBatch <-chan struct{}
+	failPong  bool
+	done      chan string
+	sid       string
 }
 
 func (v *virtualSocket) Read(ctx context.Context) (websocket.MessageType, []byte, error) {
@@ -39,6 +40,13 @@ func (v *virtualSocket) Write(ctx context.Context, k websocket.MessageType, data
 	e := &pb.Envelope{}
 	if err := proto.Unmarshal(data, e); err != nil {
 		return err
+	}
+	if v.holdBatch != nil && e.GetInteractionBatch() != nil {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-v.holdBatch:
+		}
 	}
 	if v.failPong && e.GetPong() != nil {
 		return context.DeadlineExceeded

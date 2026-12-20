@@ -16,6 +16,7 @@
 | [`2026-12-19-add-mic-seats/`](2026-12-19-add-mic-seats/AGENTS.md) | 目录 | M1.5 已验收的本机模拟麦位、三窗口演示与 M1 联合验证记录，详见其内部 AGENTS.md |
 | [`2026-12-20-persist-room-profile/`](2026-12-20-persist-room-profile/AGENTS.md) | 目录 | M2.1 已验收的房间资料持久化、离线改名和重启演示记录，详见其内部 AGENTS.md |
 | [`2026-12-20-add-room-profile-query-cache/`](2026-12-20-add-room-profile-query-cache/AGENTS.md) | 目录 | M2.2 已验收的房间查询与多级缓存、并发查库计数和故障验证记录，详见其内部 AGENTS.md |
+| [`2026-12-20-add-live-chat/`](2026-12-20-add-live-chat/AGENTS.md) | 目录 | M2.3a 已验收的实时弹幕、三端演示和故障隔离记录，详见其内部 AGENTS.md |
 
 ## 模块约束
 

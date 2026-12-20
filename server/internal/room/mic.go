@@ -38,8 +38,7 @@ func (s *state) micEligibility(user, live string) string {
 	if s.live.current.GetPhase() != pb.LivePhase_LIVE || s.live.current.LiveId != live {
 		return "LIVE_NOT_ACTIVE"
 	}
-	w := s.activeWatchByUser[user]
-	if w == nil || w.job.LiveID != live || w.joined != s.members[user].joined || w.state != pb.WatchState_WATCH_GRANTED {
+	if !s.hasWatch(user, live) {
 		return "WATCH_REQUIRED"
 	}
 	if s.members[s.profile.Owner].peer == nil {

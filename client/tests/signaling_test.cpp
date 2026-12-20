@@ -9,9 +9,16 @@ using livemesh::signaling::DecodeError;
 TEST(Signaling, PayloadContract) {
     const auto* payload = Envelope::descriptor()->FindOneofByName("payload");
     ASSERT_NE(payload, nullptr);
-    ASSERT_EQ(payload->field_count(), 29);
-    ASSERT_EQ(Envelope::descriptor()->field_count(), 33);
+    ASSERT_EQ(payload->field_count(), 32);
+    ASSERT_EQ(Envelope::descriptor()->field_count(), 36);
     for (int id : {12, 100}) EXPECT_EQ(Envelope::descriptor()->FindFieldByNumber(id), nullptr);
+    int chat_tag = 70;
+    for (const auto* name : {"send_chat", "interaction_ack", "interaction_batch"}) {
+        const auto* f = Envelope::descriptor()->FindFieldByName(name);
+        ASSERT_NE(f, nullptr);
+        EXPECT_EQ(f->number(), chat_tag++);
+        EXPECT_EQ(f->containing_oneof(), payload);
+    }
     int mic_tag = 60;
     for (const auto* name : {"apply_mic", "decide_mic", "leave_mic", "mic_query", "mic_status",
                              "mic_requested", "mic_updated", "mic_changed"}) {
@@ -287,5 +294,56 @@ TEST(Signaling, MicAC26) {
     s->clear_application_id();
     EXPECT_FALSE(valid());
     e.mutable_apply_mic()->set_live_id("L1");
+    EXPECT_FALSE(valid());
+}
+
+TEST(Signaling, ChatAC05AC06AC20) {
+    using namespace livemesh::signaling;
+    Envelope e;
+    e.set_version(1);
+    e.set_session_id("test");
+    e.set_room_id(1001);
+    e.set_request_id("chat-3");
+    auto valid = [&]{ return std::holds_alternative<Envelope>(
+        DecodeSession(e.SerializeAsString() + "\xa0\x06\x01")); };
+    e.mutable_send_chat();
+    EXPECT_FALSE(valid());
+    auto* ack = e.mutable_interaction_ack();
+    ack->set_live_id("L1");
+    ack->set_joined_revision(3);
+    ack->set_event_id(std::string(16, 'x'));
+    EXPECT_TRUE(valid());
+    ack->clear_event_id();
+    EXPECT_FALSE(valid());
+    auto* b = e.mutable_interaction_batch();
+    b->set_batch_id(1);
+    b->set_joined_revision(3);
+    b->set_live_id("L1");
+    EXPECT_FALSE(valid());
+    auto* m = b->add_chats();
+    m->set_user_id("B");
+    m->set_text(std::string(293,'x')+"👋好");
+    EXPECT_TRUE(valid());
+    for (auto text : {"", " \u3000", "A\t", "ok\u2028", "\x1b[0m", "a\n", "\xc2\x80", "x\u2029"}) {
+        m->set_text(text);
+        EXPECT_FALSE(valid());
+    }
+    m->set_text(std::string(301, 'a'));
+    EXPECT_FALSE(valid());
+    m->set_text("go 中文");
+    m->set_user_id("D");
+    EXPECT_FALSE(valid());
+    m->set_user_id("B");
+    b->set_batch_id(0);
+    EXPECT_FALSE(valid());
+    b->set_batch_id(1);
+    for (int i=0; i<3; ++i) *b->add_chats() = *m;
+    EXPECT_TRUE(valid());
+    m->set_text(std::string(300, 'a'));
+    *b->mutable_chats(1) = *m;
+    *b->mutable_chats(2) = *m;
+    EXPECT_FALSE(valid());
+    m->set_text("x");
+    *b->add_chats() = *m;
     EXPECT_FALSE(valid());
 }

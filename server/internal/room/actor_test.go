@@ -6,8 +6,14 @@ import (
 	"testing/synctest"
 
 	pb "github.com/Hex4C59/live-mesh/generated/go/client/v1"
+	"github.com/Hex4C59/live-mesh/server/internal/interaction"
 	"google.golang.org/protobuf/proto"
 )
+
+func newTestActor() *Actor {
+	profile := testProfile()
+	return newActor(profile, interaction.New(profile.ID))
+}
 
 func TestJoinOrderAC07AC08(t *testing.T) {
 	for _, order := range []string{"AB", "BA", "race"} {
@@ -78,7 +84,9 @@ func TestRetiredPeerAC13(t *testing.T) {
 func TestBusyAC18(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		// Hold the consumer until both the regular slot and the cleanup slot are in use.
-		a := &Actor{profile: testProfile(), commands: make(chan command, 1), cleanup: make(chan command, 1), stopped: make(chan struct{})}
+		a := newTestActor()
+		a.commands = make(chan command, 1)
+		a.cleanup = make(chan command, 1)
 		host, viewer := &Peer{User: "A"}, &Peer{User: "B"}
 		var first, removed Result
 		go func() { first = a.Apply(host, Command{RoomID: PresetID, Action: Join, Nickname: ""}, nil) }()

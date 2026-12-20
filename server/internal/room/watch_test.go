@@ -339,7 +339,7 @@ func TestWatchStopAC13AC14(t *testing.T) {
 
 func TestWatchReserveAC21AC22(t *testing.T) {
 	for _, capacity := range []int{2, 3} {
-		a := newActor(testProfile())
+		a := newTestActor()
 		a.jobs = make(chan MediaJob, capacity)
 		go func() { a.run(); close(a.stopped) }()
 		h := &Peer{User: "A"}

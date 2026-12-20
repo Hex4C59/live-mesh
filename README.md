@@ -2,6 +2,8 @@
 
 **分布式实时互动直播应用**　目标是用 Go 处理直播间、场次、权限、长连接和高并发互动，用 C/C++ 开发 Windows 主播端与观众端。客户端直接连接外部媒体服务，音视频数据不经过业务后台。
 
+> **M2.3a [实时弹幕](#实时弹幕)已于 2026-12-20 验收。** 三个窗口可在同一场直播中收发中文弹幕。详见[正式规格](openspec/specs/live-chat/spec.md)和[验证与验收记录](openspec/changes/archive/2026-12-20-add-live-chat/tasks.md#验证记录)。
+
 > **M2.2 [房间查询与多级缓存](openspec/specs/room-profile-query/spec.md)已验收。** 登录后输入 `get-room 1001` 即可[查询房间资料](#查询房间资料)。[验证记录](openspec/changes/archive/2026-12-20-add-room-profile-query-cache/tasks.md#验证记录)包含两端演示、查库次数与故障实测。
 
 > **M2.1 已于 2026-12-20 验收**　后台启动需要 PostgreSQL。请先[初始化房间资料](#初始化房间资料)，再启动服务。[停服改名](#停服改名)后重新进房能看到新标题。详见[正式规格](openspec/specs/room-profile/spec.md)及[验证与验收记录](openspec/changes/archive/2026-12-20-persist-room-profile/tasks.md#验证记录)。
@@ -42,6 +44,7 @@ live-mesh/
 | 谁能开播，场次如何变化 | [server/internal/room/actor.go](server/internal/room/actor.go) 检查身份与权限，[live.go](server/internal/room/live.go) 管理开关播 |
 | 谁能观看，断线后如何换发 | [watch.go](server/internal/room/watch.go) 管理当前观看资格与历史，[mock.go](server/internal/adapters/mock.go) 模拟接入与撤权 |
 | 上麦如何避免超占 | [mic.go](server/internal/room/mic.go) 管理申请、预占、确认和释放，[mic_test.go](server/internal/room/mic_test.go) 核对并发与超时 |
+| 弹幕如何从发送到显示 | [chat.go](server/internal/interaction/chat.go) 核对资格、限流和去重，[batch.go](server/internal/interaction/batch.go) 分批推送，[chat.cpp](client/libs/session/src/chat.cpp) 区分回执和正文 |
 | 连接和心跳怎么处理 | [server/internal/gateway/session.go](server/internal/gateway/session.go) 管理会话并分发请求 |
 | Go 与 C++ 约定了哪些消息 | [shared/protobuf/client/v1/signaling.proto](shared/protobuf/client/v1/signaling.proto) 是双方共用的消息定义 |
 | 消息在 Go 里对应什么类型 | [generated/go/client/v1/signaling.pb.go](generated/go/client/v1/signaling.pb.go) 由工具生成，修改字段时从上面的协议定义入手 |
@@ -89,7 +92,7 @@ Redis 失效时仍可按预算查库。两个存储都不可读时只使用未�
 
 ```powershell
 go test -tags 'dbtest,cachetest' -count=1 -v -run TestCommandCache ./server
-go test -tags 'sessiontest,cachetest' -count=1 -v -run 'TestConcurrentWindows|TestFailureAndShutdown|TestStartupNever' ./server
+go test -tags 'sessiontest,cachetest' -count=1 -v -run 'TestConcurrentWindows|TestFailureAndShutdown|TestStartupNever|TestChatStorage' ./server
 ```
 
 ### 初始化房间资料
@@ -260,7 +263,7 @@ B 主动离房或正常退出立即失去观看资格。异常中断、写失败
 | `ROOM_BUSY` | 房间队列已满，操作未受理，可稍后重新输入 |
 | `ROOM_REQUEST_PENDING` | 已有进退房、场次、观看或麦位请求在等待结果，后续操作没有发出 |
 | `ROOM_REQUEST_TIMEOUT` | 进退房等待满 5 秒仍未确认，客户端断开。重新登录后手动操作 |
-| `SLOW_CONSUMER`、`WRITE_FAILED` | 待发队列已满或写入失败（含 2 秒超时），后台清理该连接 |
+| `SLOW_CONSUMER`、`WRITE_FAILED` | 控制消息待发队列已满或写入失败（含 2 秒超时），后台清理该连接 |
 | `INVALID_ENVELOPE`、`CORRELATION_MISMATCH` | 名单无效或回复与请求不符，客户端断开，不展示异常名单 |
 
 以下为 A 离房时的后台字段节选。两个会话仍在线，一人在房内。跨窗口核对时使用版本和人数，后台不会打印昵称。
@@ -365,11 +368,30 @@ $env:LIVEMESH_TOKEN_C = Read-Host '临时测试值 C' -MaskInput
 
 默认 `-mock-rtc off` 返回 `RTC_UNSUPPORTED`。模拟模式 `deny-grant` 和 `hold-grant` 分别验证拒绝与等满 5 秒释放预占。个人下麦使用 `deny-revoke` 或 `hold-revoke` 验证撤权失败或 5 秒后未决。整场撤权沿用 `-mock-media`。更换为 `-mock-address query` 后重复流程，角色与决策相同。MOCK_MIC 和 MOCK_SEAT 只代表本机模拟结果，真实媒体接入与音视频播放另验。
 
+### 实时弹幕
+
+按[模拟嘉宾麦位](#模拟嘉宾麦位)准备 A、B、C 三个窗口，重启后台并使用同批构建的客户端。只验弹幕时无需申请麦位。以下示例从新后台的 L1 开始，按实际场次号操作。
+
+| 操作 | 窗口里应看到的结果 |
+| --- | --- |
+| A 输入 `join 1001` 和 `start`，等到 LIVE。B、C 分别输入 `join 1001` | 三端看到 3 人。B、C 各自等到本场 `WATCH … GRANTED` |
+| B 输入 `chat 大家好！`，无需再敲键盘 | 只有 B 收到 `CHAT_ACCEPTED chat-1`。A、B、C 各显示一行 `CHAT live=L1 batch=1 user=B text="大家好！"` |
+| C 输入 `leave 1001`，等到 LEFT。B 输入 `chat 第二条` | 只有 A、B 显示第二条。C 再次进房时看不到这条历史消息 |
+| C 重新进房，A 输入 `stop L1`，等到 ENDED。B 再输入 `chat 旧场` | B 收到 `LIVE_NOT_ACTIVE`。A 重新开播，C 获得新场授权后输入 `chat 新场`，三端从 `live=L2 batch=1` 开始 |
+
+**谁能发和收**　直播期间，在房的主播可以直接发言。观众需要本次进房、本场直播的观看授权，否则返回 `WATCH_REQUIRED`。上麦和下麦不影响发言。所有在房者都可收看，包括正在等待观看授权的观众。离房或关播会取消尚未投递的旧批次。
+
+**输入和限额**　输入 `chat <正文>`，正文为 1 至 300 个 UTF-8 字节，100 个「好」恰好到上限。禁止全空白、控制字符和换行，非法输入提示 `INVALID_CHAT_TEXT`。每人每场连续 5 秒内最多受理 3 条，超限提示 `CHAT_RATE_LIMITED`。每次输入都会生成新的 16 字节事件号，相同文字也算新发言。同一用户在同一场内重放已受理事件，60 秒内相同正文只返回 `CHAT_DUPLICATE`，改动正文返回 `CHAT_EVENT_CONFLICT`。重进房不会重置额度和记录。
+
+**回执与显示**　`CHAT_ACCEPTED` 仅表明后台已受理。正文来自批次推送，两者到达顺序不限。最多同时等 4 条回执，第 5 条提示 `CHAT_PENDING_LIMIT`。满 5 秒未收到回执提示 `CHAT_RESULT_UNKNOWN`，不自动重发，迟到回执不再提示。互动入口满时返回 `CHAT_BUSY`，这次发言不会稍后生效。
+
+**核对诊断**　自首条受理起满 50 毫秒、满 4 条或正文共 768 字节即发一批。下一条会超出字节上限时先发送已有内容。后台按连接、场次和批次记录 `chat_batch`，不记录正文。每条连接优先写控制消息，独立保留 16 条控制消息、1 条弹幕回执和 2 个待发批次。慢端批次已满时仅丢该端新批，按连接统计 `chat_dropped`。资格失效的批次计入 `chat_expired`，写前取消可见 `chat_skip`。缺批不阻塞后续显示，也不补发历史。弹幕不能替代心跳。
+
 ### 自动验证本机会话
 
 若用脚本启动后台并将标准错误重定向到管道，脚本应持续读取日志。管道写满会阻塞同步日志输出，可能导致客户端等不到回复。
 
-在已配置 MinGW 路径的终端按[PostgreSQL 测试环境](#postgresql-测试环境)设置 `LIVEMESH_TEST_DATABASE_URL`。测试自备临时凭据和随机回环端口，启动真实进程及受控对端，普通 Go 测试和 CTest 不启动对端。两个可执行文件都必须存在。`sessiontest` 共 29 组，含 8 组数据库隔离、房间资料与只读查询测试、7 组会话测试、3 组房间测试、5 组场次测试、2 组观看测试和 4 组麦位及身份测试。三客户端场景按两种地址规则分别验证满席、断开换人、观看恢复和立即重开。观看测试分别用 `path` 和 `query` 核对换发、到期、明确拒绝和未决撤权。覆盖双客户端演示、受控对端、异常断开与单侧心跳超时。
+在已配置 MinGW 路径的终端按[PostgreSQL 测试环境](#postgresql-测试环境)设置 `LIVEMESH_TEST_DATABASE_URL`。测试自备临时凭据和随机回环端口，启动真实进程及受控对端，普通 Go 测试和 CTest 不启动对端。两个可执行文件都必须存在。`sessiontest` 共 30 组，含 8 组数据库隔离、房间资料与只读查询测试、7 组会话测试、3 组房间测试、5 组场次测试、2 组观看测试、4 组麦位及身份测试和 1 组三端实时弹幕测试。三客户端场景按两种地址规则分别验证满席、断开换人、观看恢复和立即重开。观看测试分别用 `path` 和 `query` 核对换发、到期、明确拒绝和未决撤权。覆盖双客户端演示、受控对端、异常断开与单侧心跳超时。
 
 ```powershell
 go build -o ./out/livemesh.exe ./server

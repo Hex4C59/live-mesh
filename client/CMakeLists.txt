@@ -51,6 +51,7 @@ add_executable(unit_tests
     tests/rtp_test.cpp
     tests/signaling_test.cpp
     tests/session_test.cpp
+    tests/chat_test.cpp
     tests/room_test.cpp
     tests/live_test.cpp
     tests/watch_test.cpp

@@ -34,7 +34,7 @@ func (f *micFixture) events(user string) []Update {
 
 func newMicFixture(t *testing.T, enabled bool) *micFixture {
 	t.Helper()
-	f := &micFixture{a: newActor(testProfile()), updates: map[string][]Update{}}
+	f := &micFixture{a: newTestActor(), updates: map[string][]Update{}}
 	f.rtc.Store(enabled)
 	f.a.supportsRTC = f.rtc.Load
 	go func() { f.a.run(); close(f.a.stopped) }()

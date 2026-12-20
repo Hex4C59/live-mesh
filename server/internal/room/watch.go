@@ -105,6 +105,7 @@ func (s *state) consumeWatch(e MediaEvent) {
 		w.deadline = time.Time{}
 		w.state = pb.WatchState_WATCH_GRANTED
 		w.revision++
+		s.publishAudience(nil)
 		s.notifyWatch(w, e.Access)
 	}
 }

@@ -3,17 +3,23 @@
 #include <chrono>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <optional>
 #include <string>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
+namespace livemesh::client::v1 {
+class Envelope;
+}
+
 namespace livemesh::session {
 using Clock = std::chrono::steady_clock;
 using Time = Clock::time_point;
 
 enum class Action {
+    Chat,
     GetRoom,
     Join,
     Leave,
@@ -31,7 +37,7 @@ enum class Action {
 struct Command {
     Action action;
     std::uint64_t room = 0;
-    std::string nickname{}, target{}, live{};
+    std::string nickname{}, target{}, live{}, text{};
 };
 struct Member {
     std::string id;
@@ -72,7 +78,19 @@ struct Profile {
     std::int64_t version;
 };
 
+struct ChatLine {
+    std::string user, text;
+};
+struct ChatBatch {
+    std::string live;
+    std::uint64_t id = 0;
+    std::vector<ChatLine> lines;
+};
+
 enum class Kind {
+    ChatAccepted,
+    ChatDuplicate,
+    ChatBatch,
     Profile,
     Connected,
     Pong,
@@ -97,11 +115,15 @@ struct Event {
     Watch watch{};
     Mic mic{};
     Profile profile{};
+    ChatBatch chat{};
 };
 
 class Session {
 public:
-    explicit Session(Time start);
+    using EventIdSource = std::function<std::string()>;
+    explicit Session(Time start, EventIdSource event_id = {});
+    std::optional<Event> ExpireChat(Time now);
+    const std::string& ChatError() const { return chat_error_; }
     static std::string Connect(std::string credential);
     Event Receive(const std::string& bytes, Time now);
     std::string Issue(const Command& cmd, Time now);
@@ -113,6 +135,19 @@ public:
     bool Busy() const { return operation_.has_value(); }
 
 private:
+    struct PendingChat {
+        std::string request, event_id;
+        Time expires;
+    };
+    std::string SendChat(const std::string& text, Time now);
+    Event ChatReply(const client::v1::Envelope& msg, Time now);
+    Event DisplayBatch(const client::v1::Envelope& msg);
+    void ClearChat();
+    EventIdSource event_id_;
+    std::deque<PendingChat> chats_;
+    std::string chat_error_;
+    std::uint64_t chat_sequence_ = 0, last_batch_ = 0;
+
     struct Operation {
         Action action;
         std::string request;

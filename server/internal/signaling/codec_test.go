@@ -23,6 +23,36 @@ func joinRequest() *clientv1.Envelope {
 	}
 }
 
+func TestSendChatAC05(t *testing.T) {
+	m := &clientv1.SendChat{LiveId: "L1", JoinedRevision: 4, EventId: make([]byte, 16), Text: "大家好！"}
+	e := &clientv1.Envelope{Version: 1, RequestId: "chat-1", RoomId: 1001, SessionId: "b", Payload: &clientv1.Envelope_SendChat{SendChat: m}}
+	e.ProtoReflect().SetUnknown([]byte{0xa0, 6, 1})
+	check := func(want error) {
+		t.Helper()
+		r, err := DecodeRequest(marshal(t, e))
+		if err != want || err == nil && !proto.Equal(e, r) {
+			t.Errorf("got %v want %v", err, want)
+		}
+	}
+	check(nil)
+	for _, edit := range []func(){func() { m.LiveId = "" }, func() { m.JoinedRevision = 0 }, func() { m.EventId = make([]byte, 15) }, func() { m.EventId = make([]byte, 17) }} {
+		saved := proto.Clone(m).(*clientv1.SendChat)
+		edit()
+		check(ErrInvalidEnvelope)
+		m = saved
+		e.Payload = &clientv1.Envelope_SendChat{SendChat: m}
+	}
+	wire := marshal(t, e)
+	wire[len(wire)-4] = 255
+	if _, err := DecodeRequest(wire); err != ErrMalformedMessage {
+		t.Fatalf("invalid UTF8: %v", err)
+	}
+	e.Payload = &clientv1.Envelope_InteractionBatch{InteractionBatch: &clientv1.InteractionBatch{}}
+	check(ErrUnexpectedPayload)
+	e.Payload = &clientv1.Envelope_InteractionAck{InteractionAck: &clientv1.InteractionAck{}}
+	check(ErrUnexpectedPayload)
+}
+
 func TestDecodeJoinRoom(t *testing.T) {
 	want := joinRequest()
 	got, err := DecodeJoinRoom(marshal(t, want))

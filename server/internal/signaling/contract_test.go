@@ -61,16 +61,23 @@ func TestSignalingContract(t *testing.T) {
 			{"mic_requested", 65, protoreflect.MessageKind, "livemesh.client.v1.MicRequested"},
 			{"mic_updated", 66, protoreflect.MessageKind, "livemesh.client.v1.MicUpdated"},
 			{"mic_changed", 67, protoreflect.MessageKind, "livemesh.client.v1.MicChanged"},
+			{"send_chat", 70, protoreflect.MessageKind, "livemesh.client.v1.SendChat"},
+			{"interaction_ack", 71, protoreflect.MessageKind, "livemesh.client.v1.InteractionAck"},
+			{"interaction_batch", 72, protoreflect.MessageKind, "livemesh.client.v1.InteractionBatch"},
 		},
-		"ApplyMic":       {{"live_id", 1, protoreflect.StringKind, ""}},
-		"DecideMic":      {{"live_id", 1, protoreflect.StringKind, ""}, {"application_id", 2, protoreflect.StringKind, ""}, {"decision", 3, protoreflect.EnumKind, "livemesh.client.v1.MicDecision"}},
-		"LeaveMic":       {{"live_id", 1, protoreflect.StringKind, ""}, {"application_id", 2, protoreflect.StringKind, ""}},
-		"GetMicStatus":   {{"application_id", 1, protoreflect.StringKind, ""}},
-		"MicStatus":      {{"application_id", 1, protoreflect.StringKind, ""}, {"live_id", 2, protoreflect.StringKind, ""}, {"user_id", 3, protoreflect.StringKind, ""}, {"revision", 4, protoreflect.Uint64Kind, ""}, {"state", 5, protoreflect.EnumKind, "livemesh.client.v1.MicState"}, {"reason", 6, protoreflect.StringKind, ""}, {"revoke", 7, protoreflect.EnumKind, "livemesh.client.v1.OperationState"}, {"revoke_reason", 8, protoreflect.StringKind, ""}},
-		"MicRequested":   {{"joined_revision", 1, protoreflect.Uint64Kind, ""}, {"status", 2, protoreflect.MessageKind, "livemesh.client.v1.MicStatus"}},
-		"MicUpdated":     {{"joined_revision", 1, protoreflect.Uint64Kind, ""}, {"status", 2, protoreflect.MessageKind, "livemesh.client.v1.MicStatus"}, {"access", 3, protoreflect.StringKind, ""}},
-		"MicChanged":     {{"live_id", 1, protoreflect.StringKind, ""}, {"revision", 2, protoreflect.Uint64Kind, ""}, {"seat", 3, protoreflect.Uint32Kind, ""}, {"user_id", 4, protoreflect.StringKind, ""}},
-		"GetWatchStatus": {{"watch_id", 1, protoreflect.StringKind, ""}},
+		"SendChat":         {{"live_id", 1, protoreflect.StringKind, ""}, {"joined_revision", 2, protoreflect.Uint64Kind, ""}, {"event_id", 3, protoreflect.BytesKind, ""}, {"text", 4, protoreflect.StringKind, ""}},
+		"InteractionAck":   {{"live_id", 1, protoreflect.StringKind, ""}, {"joined_revision", 2, protoreflect.Uint64Kind, ""}, {"event_id", 3, protoreflect.BytesKind, ""}, {"duplicate", 4, protoreflect.BoolKind, ""}},
+		"InteractionBatch": {{"live_id", 1, protoreflect.StringKind, ""}, {"joined_revision", 2, protoreflect.Uint64Kind, ""}, {"batch_id", 3, protoreflect.Uint64Kind, ""}, {"chats", 4, protoreflect.MessageKind, "livemesh.client.v1.ChatMessage"}},
+		"ChatMessage":      {{"user_id", 1, protoreflect.StringKind, ""}, {"text", 2, protoreflect.StringKind, ""}},
+		"ApplyMic":         {{"live_id", 1, protoreflect.StringKind, ""}},
+		"DecideMic":        {{"live_id", 1, protoreflect.StringKind, ""}, {"application_id", 2, protoreflect.StringKind, ""}, {"decision", 3, protoreflect.EnumKind, "livemesh.client.v1.MicDecision"}},
+		"LeaveMic":         {{"live_id", 1, protoreflect.StringKind, ""}, {"application_id", 2, protoreflect.StringKind, ""}},
+		"GetMicStatus":     {{"application_id", 1, protoreflect.StringKind, ""}},
+		"MicStatus":        {{"application_id", 1, protoreflect.StringKind, ""}, {"live_id", 2, protoreflect.StringKind, ""}, {"user_id", 3, protoreflect.StringKind, ""}, {"revision", 4, protoreflect.Uint64Kind, ""}, {"state", 5, protoreflect.EnumKind, "livemesh.client.v1.MicState"}, {"reason", 6, protoreflect.StringKind, ""}, {"revoke", 7, protoreflect.EnumKind, "livemesh.client.v1.OperationState"}, {"revoke_reason", 8, protoreflect.StringKind, ""}},
+		"MicRequested":     {{"joined_revision", 1, protoreflect.Uint64Kind, ""}, {"status", 2, protoreflect.MessageKind, "livemesh.client.v1.MicStatus"}},
+		"MicUpdated":       {{"joined_revision", 1, protoreflect.Uint64Kind, ""}, {"status", 2, protoreflect.MessageKind, "livemesh.client.v1.MicStatus"}, {"access", 3, protoreflect.StringKind, ""}},
+		"MicChanged":       {{"live_id", 1, protoreflect.StringKind, ""}, {"revision", 2, protoreflect.Uint64Kind, ""}, {"seat", 3, protoreflect.Uint32Kind, ""}, {"user_id", 4, protoreflect.StringKind, ""}},
+		"GetWatchStatus":   {{"watch_id", 1, protoreflect.StringKind, ""}},
 		"WatchStatus": {
 			{"watch_id", 1, protoreflect.StringKind, ""}, {"live_id", 2, protoreflect.StringKind, ""},
 			{"generation", 3, protoreflect.Uint64Kind, ""}, {"revision", 4, protoreflect.Uint64Kind, ""},
@@ -105,7 +112,7 @@ func TestSignalingContract(t *testing.T) {
 		for _, want := range fields {
 			got := desc.Fields().ByName(want.name)
 			cardinality := protoreflect.Optional
-			if message == "Roster" && want.name == "members" {
+			if message == "Roster" && want.name == "members" || message == "InteractionBatch" && want.name == "chats" {
 				cardinality = protoreflect.Repeated
 			}
 			if got == nil || got.Number() != want.number || got.Kind() != want.kind || got.Cardinality() != cardinality {

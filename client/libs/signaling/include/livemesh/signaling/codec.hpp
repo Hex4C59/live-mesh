@@ -11,6 +11,7 @@ enum class DecodeError { MalformedMessage, UnsupportedVersion, InvalidEnvelope, 
 using DecodeResult = std::variant<livemesh::client::v1::Envelope, DecodeError>;
 
 std::string EncodeJoinRoom(std::string request_id, std::uint64_t room_id, std::string nickname);
+bool ValidChatText(const std::string& text);
 DecodeResult DecodeJoined(const std::string& data);
 DecodeResult DecodeSession(const std::string& data);
 }  // namespace livemesh::signaling

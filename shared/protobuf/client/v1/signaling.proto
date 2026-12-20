@@ -41,7 +41,37 @@ message Envelope {
     MicRequested mic_requested = 65;
     MicUpdated mic_updated = 66;
     MicChanged mic_changed = 67;
+    SendChat send_chat = 70;
+    InteractionAck interaction_ack = 71;
+    InteractionBatch interaction_batch = 72;
   }
+}
+
+message SendChat {
+  string live_id = 1;
+  uint64 joined_revision = 2;
+  bytes event_id = 3;
+  string text = 4;
+}
+
+// Sent only to the author. Acceptance does not imply delivery.
+message InteractionAck {
+  string live_id = 1;
+  uint64 joined_revision = 2;
+  bytes event_id = 3;
+  bool duplicate = 4;
+}
+
+message InteractionBatch {
+  string live_id = 1;
+  uint64 joined_revision = 2; // Recipient's original join, not the latest roster.
+  uint64 batch_id = 3;
+  repeated ChatMessage chats = 4;
+}
+
+message ChatMessage {
+  string user_id = 1;
+  string text = 2;
 }
 
 message JoinRoom {

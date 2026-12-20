@@ -8,11 +8,13 @@ import (
 	"unicode"
 
 	pb "github.com/Hex4C59/live-mesh/generated/go/client/v1"
+	"github.com/Hex4C59/live-mesh/server/internal/interaction"
 )
 
 // Peer is created once per authenticated connection. Its address, not the
 // display name or user ID alone, identifies the session that owns a seat.
 type Peer struct {
+	Chat     interaction.Endpoint
 	User     string
 	Notify   func(Update) // nonblocking enqueue, called on the actor
 	requests map[string]receipt
@@ -108,6 +110,7 @@ type command struct {
 }
 
 type Actor struct {
+	chat        *interaction.Hub
 	profile     Profile
 	supportsRTC func() bool
 	commands    chan command
@@ -119,8 +122,9 @@ type Actor struct {
 	remaining   int
 }
 
-func newActor(profile Profile) *Actor {
+func newActor(profile Profile, chat *interaction.Hub) *Actor {
 	return &Actor{
+		chat:     chat,
 		profile:  profile,
 		commands: make(chan command, 32),
 		stops:    make(chan command, 2),
@@ -131,8 +135,8 @@ func newActor(profile Profile) *Actor {
 	}
 }
 
-func New(profile Profile, media Media) *Actor {
-	a := newActor(profile)
+func New(profile Profile, media Media, chat *interaction.Hub) *Actor {
+	a := newActor(profile, chat)
 	a.supportsRTC = media.SupportsRTC
 	go func() {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -190,6 +194,7 @@ type member struct {
 }
 
 type state struct {
+	chat              audiencePublisher
 	profile           Profile
 	seatRevision      uint64
 	seat              *micApplication
@@ -204,9 +209,12 @@ type state struct {
 }
 
 func (a *Actor) run() {
+	go a.chat.Run()
+	defer a.chat.Close()
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	s := state{
+		chat:              a.chat,
 		profile:           a.profile,
 		micByID:           make(map[string]*micApplication),
 		micByUser:         make(map[string]*micApplication),
@@ -239,7 +247,12 @@ func (a *Actor) run() {
 			s.expire(time.Now())
 			s.consume(event)
 			if previous != s.live.current {
+				// Make admission visible before announcing LIVE. Release delivery
+				// only after every peer's control message has been enqueued.
+				ready := make(chan struct{})
+				s.publishAudience(ready)
 				s.announce()
+				close(ready)
 				if s.live.current.Phase == pb.LivePhase_LIVE {
 					s.seatRevision = 1
 					for _, m := range s.members {
@@ -258,6 +271,12 @@ func (a *Actor) run() {
 		if c.reply != nil {
 			c.reply(r)
 		}
+		joined := c.Action == Join && r.Changed && r.Code == "JOINED"
+		// Queue the joiner's reply before enabling delivery, then make the
+		// new audience visible before anyone can react to the roster.
+		if joined {
+			s.publishAudience(nil)
+		}
 		if r.Changed {
 			for _, m := range s.members {
 				if m.peer != c.peer && m.peer.Notify != nil {
@@ -268,7 +287,7 @@ func (a *Actor) run() {
 		if previous != s.live.current {
 			s.announce()
 		}
-		if c.Action == Join && r.Changed && r.Code == "JOINED" {
+		if joined {
 			s.applyWatch(s.members[c.peer.User])
 			if c.peer.User == s.profile.Owner && s.seat != nil && s.seat.phase == pb.MicState_MIC_ACTIVE {
 				s.notifyMic(s.seat, s.profile.Owner, "")
@@ -411,6 +430,7 @@ func (s *state) remove(p *Peer, exit Departure) Result {
 		s.invalidateAll(p.User)
 		delete(s.members, p.User)
 		s.revision++
+		s.publishAudience(nil)
 	}
 	return Result{Code: "LEFT", Roster: s.snapshot()}
 }

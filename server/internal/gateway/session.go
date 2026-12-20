@@ -78,6 +78,10 @@ func (s *Server) claim(x *session, credential string) string {
 		}
 		x.out.enqueue(msg, nil, u.Invalid)
 	}}
+	x.peer.Chat.Deliver = func(b *pb.InteractionBatch, invalid <-chan struct{}) {
+		x.out.push(&pb.Envelope{Version: 1, RequestId: "batch-" + strconv.FormatUint(b.BatchId, 10), SessionId: id, RoomId: s.profile.ID,
+			Payload: &pb.Envelope_InteractionBatch{InteractionBatch: b}}, invalid)
+	}
 	s.active[user] = x
 	return ""
 }
@@ -164,6 +168,31 @@ func (s *Server) dispatch(ctx context.Context, x *session, req *pb.Envelope, now
 		return reply("ALREADY_CONNECTED", true)
 	case req.SessionId != x.id:
 		return reply("INVALID_SESSION", false)
+	case req.GetSendChat() != nil:
+		if req.RoomId == 0 {
+			return disposition{code: "INVALID_ENVELOPE"}
+		}
+		m := req.GetSendChat()
+		code := s.lobby.SendChat(x.peer, req.RoomId, m)
+		fields := []any{"room_id", req.RoomId}
+		switch code {
+		case "CHAT_ACCEPTED", "CHAT_DUPLICATE":
+			res.SessionId, res.RoomId = x.id, req.RoomId
+			res.Payload = &pb.Envelope_InteractionAck{InteractionAck: &pb.InteractionAck{
+				LiveId: m.LiveId, JoinedRevision: m.JoinedRevision,
+				EventId: m.EventId, Duplicate: code == "CHAT_DUPLICATE",
+			}}
+		default:
+			res.Payload = &pb.Envelope_Error{Error: &pb.Error{Code: code}}
+		}
+		// Only an ID already matched against the active broadcast is safe to log.
+		switch code {
+		case "CHAT_ACCEPTED", "CHAT_DUPLICATE", "CHAT_EVENT_CONFLICT", "CHAT_RATE_LIMITED",
+			"CHAT_BUSY", "WATCH_REQUIRED", "INVALID_CHAT_TEXT":
+			fields = append(fields, "live_id", m.LiveId)
+		}
+		x.out.reply(res, sent)
+		return disposition{keep: true, code: code, sent: sent, fields: fields}
 	case req.GetGetRoom() != nil:
 		if req.RoomId == 0 {
 			return disposition{code: "INVALID_ENVELOPE"}
@@ -287,7 +316,7 @@ func (s *Server) roomCommand(x *session, req *pb.Envelope, sent chan struct{}) d
 func (s *Server) run(parent context.Context, c socket) (reason string) {
 	ctx, stop := context.WithCancelCause(parent)
 	x := &session{number: s.serial.Add(1), deadline: time.Now().Add(authWait)}
-	x.out = &outbox{queue: make(chan delivery, 16), cancel: stop, done: make(chan struct{})}
+	x.out = newOutbox(stop, s.log.With("connection", x.number))
 	go x.out.writeLoop(ctx, c)
 	s.event(x, 1, "", "OPEN")
 	last := ""
@@ -308,6 +337,9 @@ func (s *Server) run(parent context.Context, c socket) (reason string) {
 		var detail []any
 		if r.Changed {
 			detail = roomFields(s.profile.ID, r)
+		}
+		if x.peer != nil {
+			detail = append(detail, "chat_dropped", x.out.dropped.Load(), "chat_expired", x.out.expired.Load()+x.peer.Chat.Expired.Load())
 		}
 		s.event(x, -1, last, reason, detail...)
 	}()

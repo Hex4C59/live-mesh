@@ -16,18 +16,22 @@ std::string EncodeJoinRoom(std::string request_id, std::uint64_t room_id, std::s
 }
 
 namespace {
-// Protobuf validates UTF-8 on parse. Apply the same Unicode title policy as the Go profile.
-bool ValidTitle(const std::string& title) {
-    if (title.empty() || title.size() > 128) return false;
+// Console bytes have not yet passed through the Protobuf parser.
+bool ValidLine(const std::string& title, std::size_t limit) {
+    if (title.empty() || title.size() > limit) return false;
     bool visible = false;
     for (std::size_t i = 0; i < title.size();) {
         const auto first = static_cast<unsigned char>(title[i++]);
+        if ((first >= 0x80 && first < 0xc2) || first > 0xf4) return false;
         int extra = first < 0x80 ? 0 : first < 0xe0 ? 1 : first < 0xf0 ? 2 : 3;
         unsigned cp = extra ? first & (0x3f >> extra) : first;
         while (extra-- > 0) {
-            if (i == title.size()) return false;
+            if (i == title.size() || (title[i] & 0xc0) != 0x80) return false;
             cp = (cp << 6) | (title[i++] & 0x3f);
         }
+        if ((first >= 0xe0 && cp < 0x800) || (first >= 0xf0 && cp < 0x10000) ||
+            (cp >= 0xd800 && cp <= 0xdfff) || cp > 0x10ffff)
+            return false;
         if (cp < 0x20 || (cp >= 0x7f && cp <= 0x9f) || cp == 0x2028 || cp == 0x2029) return false;
         if (cp != ' ' && cp != 0xa0 && cp != 0x1680 && !(cp >= 0x2000 && cp <= 0x200a) &&
             cp != 0x202f && cp != 0x205f && cp != 0x3000)
@@ -154,14 +158,38 @@ DecodeResult Parse(const std::string& data) {
 }
 }  // namespace
 
+bool ValidChatText(const std::string& text) { return ValidLine(text, 300); }
+
 DecodeResult DecodeSession(const std::string& data) {
     auto result = Parse(data);
     const auto* response = std::get_if<Envelope>(&result);
     if (!response) return result;
+    if (response->has_interaction_ack() || response->has_interaction_batch()) {
+        if (!response->room_id() || response->session_id().empty()) return DecodeError::InvalidEnvelope;
+        if (response->has_interaction_ack()) {
+            const auto& a = response->interaction_ack();
+            if (a.live_id().empty() || !a.joined_revision() || a.event_id().size() != 16)
+                return DecodeError::InvalidEnvelope;
+        } else {
+            const auto& b = response->interaction_batch();
+            if (b.live_id().empty() || !b.joined_revision() || !b.batch_id() ||
+                !b.chats_size() || b.chats_size() > 4)
+                return DecodeError::InvalidEnvelope;
+            std::size_t size = 0;
+            for (const auto& m : b.chats()) {
+                const auto& user = m.user_id();
+                if ((user != "A" && user != "B" && user != "C") || !ValidChatText(m.text()))
+                    return DecodeError::InvalidEnvelope;
+                size += m.text().size();
+            }
+            if (size > 768) return DecodeError::InvalidEnvelope;
+        }
+        return result;
+    }
     if (response->has_room_profile()) {
         const auto& p = response->room_profile();
         if (!response->room_id() || response->session_id().empty() || p.owner_id() != "A" ||
-            p.profile_version() <= 0 || !ValidTitle(p.room_title()))
+            p.profile_version() <= 0 || !ValidLine(p.room_title(), 128))
             return DecodeError::InvalidEnvelope;
         return result;
     }

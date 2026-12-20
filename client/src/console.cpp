@@ -33,6 +33,11 @@ std::optional<Command> Parse(const std::string& line) {
     std::istringstream input(line);
     std::string verb, number, tail;
     if (!(input >> verb)) return {};
+    if (verb == "chat") {
+        Command command{Action::Chat};
+        if (input.get() == ' ') std::getline(input, command.text);
+        return command;
+    }
     if (verb == "quit" && !(input >> tail)) return Command{Action::Quit};
     if (verb == "start" && !(input >> tail)) return Command{Action::Start};
     if (verb == "mic-apply" && (input >> number) && !(input >> tail))
@@ -62,7 +67,7 @@ std::optional<Command> Parse(const std::string& line) {
         }
     }
     Print(
-        "COMMANDS  get-room <room> | join <room> [nickname] | leave <room> | start | stop <live_id> | "
+        "COMMANDS  chat <text> | get-room <room> | join <room> [nickname] | leave <room> | start | stop <live_id> | "
         "op <operation_id> | watch-status <watch_id> | mic-apply <live> | mic-approve <live> <id> | mic-reject <live> <id> | "
         "mic-leave <live> <id> | mic-status <id> | quit");
     return {};
@@ -144,6 +149,20 @@ std::optional<Command> Console::ReadCommand() {
 void Console::Present(const Event& e) {
     std::ostringstream out;
     switch (e.kind) {
+        case Kind::ChatAccepted:
+            out << "CHAT_ACCEPTED";
+            break;
+        case Kind::ChatDuplicate:
+            out << "CHAT_DUPLICATE";
+            break;
+        case Kind::ChatBatch:
+            for (const auto& line : e.chat.lines) {
+                std::ostringstream text;
+                text << "CHAT live=" << e.chat.live << " batch=" << e.chat.id
+                     << " user=" << line.user << " text=" << std::quoted(line.text);
+                Print(text.str());
+            }
+            return;
         case Kind::Profile:
             out << "ROOM_PROFILE";
             break;
