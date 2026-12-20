@@ -45,7 +45,10 @@ func TestHotJoinedAC17(t *testing.T) {
 		ready := make(chan struct{})
 		got := make(chan *pb.DegradationChanged, 2)
 		late := Member{Endpoint: &Endpoint{NotifyPressure: func(s *pb.DegradationChanged, _ <-chan struct{}) { got <- s }}, Joined: 8, Ready: ready}
-		h.Update("L1", map[string]Member{"B": h.members["B"], "C": late})
+		cut := h.Update("L1", map[string]Member{"B": h.members["B"], "C": late})
+		if cut.Level != 2 || cut.Revision == 0 || h.Current().Revision != cut.Revision {
+			t.Fatal("missing join protection")
+		}
 		synctest.Wait()
 		if len(got) != 0 {
 			t.Fatal("before Joined")

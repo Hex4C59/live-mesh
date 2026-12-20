@@ -13,20 +13,6 @@ using client::v1::Envelope;
 constexpr auto interval = 5s;
 constexpr auto timeout = 15s;
 
-const char* ErrorName(signaling::DecodeError error) {
-    using enum signaling::DecodeError;
-    switch (error) {
-        case UnsupportedVersion:
-            return "UNSUPPORTED_VERSION";
-        case InvalidEnvelope:
-            return "INVALID_ENVELOPE";
-        case UnexpectedPayload:
-            return "UNEXPECTED_PAYLOAD";
-        case MalformedMessage:
-            return "MALFORMED_MESSAGE";
-    }
-    return "INVALID_ENVELOPE";
-}
 
 Envelope Request(const std::string& id) {
     Envelope value;
@@ -114,6 +100,7 @@ std::string Session::Connect(std::string credential) {
 }
 
 void Session::CheckDeadline(Time now) const {
+    if (!refresh_.empty() && now >= refresh_deadline_) throw std::runtime_error("RESYNC_TIMEOUT");
     if (operation_ && operation_->expires < expires_ && now >= operation_->expires)
         throw std::runtime_error(IsMicCommand(operation_->action)           ? "MIC_REQUEST_TIMEOUT"
                                  : operation_->action == Action::WatchQuery ? "WATCH_REQUEST_TIMEOUT"
@@ -124,7 +111,7 @@ void Session::CheckDeadline(Time now) const {
 
 std::string Session::Issue(const Command& cmd, Time now) {
     CheckDeadline(now);
-    if (!Connected() || cmd.action == Action::Quit) return {};
+    if (!Connected() || Recovering() || cmd.action == Action::Quit) return {};
     if (cmd.action == Action::Chat || cmd.action == Action::Like) return SendInteraction(cmd, now);
     if (cmd.action == Action::Hot) {
         heat_error_.clear();
@@ -382,13 +369,7 @@ Event Session::RankReply(const Envelope& msg, Time now) {
     return event;
 }
 
-Event Session::Receive(const std::string& bytes, Time now) {
-    CheckDeadline(now);
-    const auto result = signaling::DecodeSession(bytes);
-    if (const auto* error = std::get_if<signaling::DecodeError>(&result))
-        throw std::runtime_error(ErrorName(*error));
-
-    const auto& msg = std::get<Envelope>(result);
+Event Session::Handle(const Envelope& msg, Time now) {
     const auto& request = msg.request_id();
     if (msg.has_degradation_changed()) return Protection(msg);
     if (msg.has_error() && msg.error().has_retry_after_ms() && !request.starts_with("hot-") &&
@@ -542,7 +523,11 @@ Event Session::Receive(const std::string& bytes, Time now) {
         return {Kind::Snapshot, "room-event-" + std::to_string(view_.revision), view_};
     }
     if (msg.has_joined() || msg.has_left()) {
-        if (!operation_ || request != operation_->request || id_ != msg.session_id() ||
+        const bool refresh = !refresh_.empty() && request == refresh_;
+        if (refresh) {
+            if (!msg.has_joined() || msg.session_id()!=id_ || msg.room_id()!=view_.room)
+                throw std::runtime_error("CORRELATION_MISMATCH");
+        } else if (!operation_ || request != operation_->request || id_ != msg.session_id() ||
             msg.room_id() != operation_->room ||
             operation_->action != (msg.has_joined() ? Action::Join : Action::Leave))
             throw std::runtime_error("CORRELATION_MISMATCH");
@@ -588,7 +573,7 @@ Event Session::Receive(const std::string& bytes, Time now) {
                 view_.like_total = std::max(view_.like_total, j.like_total());
         }
         view_.live = std::move(live);
-        operation_.reset();
+        if (!refresh) operation_.reset();
         return {Kind::Joined, request, view_};
     }
     if (msg.has_error() && operation_ && request == operation_->request) {
@@ -612,9 +597,10 @@ Event Session::Receive(const std::string& bytes, Time now) {
     const auto pending = std::find_if(pending_.begin(), pending_.end(), [&](const auto& item) {
         return item.first == request && now < item.second;
     });
-    if (id_.empty() ? request != "connect-1" : pending == pending_.end())
+    if (id_.empty() ? request != (frozen_ ? "resume-1" : "connect-1") : pending == pending_.end())
         throw std::runtime_error("CORRELATION_MISMATCH");
     if (msg.has_error()) {
+        if (id_.empty() && frozen_) throw std::runtime_error("REAUTH_REQUIRED");
         // Only report known codes. Never echo arbitrary server payloads.
         const auto& code = msg.error().code();
         for (const char* known :
@@ -624,10 +610,23 @@ Event Session::Receive(const std::string& bytes, Time now) {
         throw std::runtime_error("INVALID_ENVELOPE");
     }
     if (id_.empty()) {
-        if (!msg.has_connected()) throw std::runtime_error("UNEXPECTED_PAYLOAD");
+        if (frozen_) {
+            if (!msg.has_resumed() || msg.session_id() == frozen_->previous ||
+                msg.resumed().resume_credential() == frozen_->key)
+                throw std::runtime_error("CORRELATION_MISMATCH");
+            credential_ = msg.resumed().resume_credential();
+            frozen_->key.clear();
+        } else {
+            if (!msg.has_connected()) throw std::runtime_error("UNEXPECTED_PAYLOAD");
+            credential_ = msg.connected().resume_credential();
+        }
         id_ = msg.session_id();
         expires_ = now + timeout;
         next_ping_ = now + interval;
+        if (frozen_) {
+            if (!frozen_->view.room) frozen_.reset();
+            return {Kind::Resumed};
+        }
         return {Kind::Connected, request};
     }
     if (!msg.has_pong()) throw std::runtime_error("UNEXPECTED_PAYLOAD");
@@ -647,6 +646,7 @@ bool Session::ExpireQuery(Time now) {
 
 Time Session::Next() const {
     auto next = std::min(next_ping_, expires_);
+    if (!refresh_.empty()) next = std::min(next, refresh_deadline_);
     for (const auto* stream : {&chats_, &likes_})
         if (!stream->pending.empty()) next = std::min(next, stream->pending.front().expires);
     if (heat_) next = std::min(next, heat_->expires);

@@ -100,7 +100,7 @@ func (s *state) applyMic(user, live string) Result {
 	q := &micApplication{
 		id: "Q" + strconv.Itoa(len(s.micByID)+1), user: user, live: live,
 		watch: w.job.WatchID, joined: w.joined, generation: w.job.Generation,
-		revision: 1, phase: pb.MicState_MIC_WAITING, deadline: time.Now().Add(30 * time.Second),
+		revision: 1, phase: pb.MicState_MIC_WAITING, deadline: s.now().Add(30 * time.Second),
 	}
 	s.micByID[q.id], s.micByUser[user] = q, q
 	if h := s.members[s.profile.Owner]; h.peer.Notify != nil {
@@ -138,7 +138,7 @@ func (s *state) reserveMic(q *micApplication) {
 	s.seat = q
 	q.phase = pb.MicState_MIC_RESERVED
 	q.revision++
-	q.deadline = time.Now().Add(operationWait)
+	q.deadline = s.now().Add(operationWait)
 	watch := s.activeWatchByUser[q.user].job
 	q.job = MediaJob{
 		RoomID: s.profile.ID, LiveID: q.live, OperationID: q.id, ApplicationID: q.id,
@@ -205,9 +205,10 @@ func (s *state) seatView() *pb.MicChanged {
 func (s *state) announceSeat() {
 	s.seatRevision++
 	seat := s.seatView()
+	seq := s.history.record(s.now(), &pb.ControlEvent{Change: &pb.ControlEvent_Mic{Mic: seat}})
 	for _, m := range s.members {
 		if m.peer.Notify != nil {
-			m.peer.Notify(Update{Seat: seat})
+			m.peer.Notify(Update{Seq: seq, Seat: seat})
 		}
 	}
 }

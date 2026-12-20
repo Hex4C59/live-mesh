@@ -93,6 +93,7 @@ func ended(invalid <-chan struct{}) bool {
 }
 
 type outbox struct {
+	progress                              *subscription
 	mu                                    sync.Mutex
 	control, receipt, chat, likes, notice deliveryQueue
 	noticeSub                             <-chan struct{}
@@ -105,7 +106,7 @@ type outbox struct {
 }
 
 func newOutbox(cancel context.CancelCauseFunc, log *slog.Logger) *outbox {
-	return &outbox{
+	return &outbox{progress: &subscription{},
 		notice: newQueue(1, 0), control: newQueue(16, 0), receipt: newQueue(1, 0),
 		chat: newQueue(2, 4096), likes: newQueue(2, 1024), wake: make(chan struct{}, 1),
 		cancel: cancel, done: make(chan struct{}), log: log,
@@ -238,9 +239,11 @@ func (o *outbox) writeLoop(ctx context.Context, c socket) {
 		default:
 		}
 		write, finish := context.WithTimeout(ctx, writeWait)
+		o.progress.begin(d.message.EventSeq)
 		err = c.Write(write, websocket.MessageBinary, data)
 		timedOut := errors.Is(write.Err(), context.DeadlineExceeded)
 		finish()
+		o.progress.finish(d.message, err == nil && !timedOut)
 		if err != nil || timedOut {
 			o.cancel(transportLoss{"WRITE_FAILED", time.Now()})
 			if timedOut {

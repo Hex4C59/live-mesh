@@ -30,6 +30,9 @@ type Server struct {
 	serial      atomic.Uint64
 	mu          sync.Mutex
 	active      map[string]*session
+	owners      map[string]*ownership
+	issued      map[string]*ownership // guarded by mu, at most one per preset identity
+	now         func() time.Time
 	connections int
 	upgrades    admission.Window
 	pendingAuth int
@@ -41,6 +44,10 @@ type Server struct {
 type Credentials map[string]string
 
 func New(profile room.Profile, query ProfileQuery, tokens Credentials, log *slog.Logger, media room.Media, ranks *ranking.Service) (*Server, error) {
+	return newServer(profile, query, tokens, log, media, ranks, time.Now)
+}
+
+func newServer(profile room.Profile, query ProfileQuery, tokens Credentials, log *slog.Logger, media room.Media, ranks *ranking.Service, now func() time.Time) (*Server, error) {
 	if query == nil {
 		return nil, errors.New("missing profile query")
 	}
@@ -60,9 +67,14 @@ func New(profile room.Profile, query ProfileQuery, tokens Credentials, log *slog
 	if media == nil {
 		return nil, errors.New("missing media adapter")
 	}
+	owners := make(map[string]*ownership)
+	for _, user := range identity {
+		owners[user] = &ownership{user: user}
+	}
 	interactions := interaction.New(profile.ID, ranks)
 	return &Server{
-		ranks: ranks, hub: interactions, query: query, profile: profile, lobby: room.New(profile, media, interactions),
+		ranks: ranks, hub: interactions, query: query, profile: profile, lobby: room.New(profile, media, interactions, now),
+		owners: owners, issued: make(map[string]*ownership), now: now,
 		identity: identity, active: make(map[string]*session), log: log,
 	}, nil
 }
@@ -140,6 +152,7 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 	go func() {
 		h.Close()
 		s.workers.Wait()
+		s.clearCredentials()
 		done <- s.lobby.Close()
 	}()
 	select {

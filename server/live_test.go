@@ -273,8 +273,14 @@ func TestLivePeerAC20AC21AC24(t *testing.T) {
 					}
 					res := &pb.Envelope{Version: 1, SessionId: hello.SessionId, RequestId: req.RequestId, RoomId: req.RoomId}
 					switch {
+					case req.GetAckEvents() != nil:
+						if req.GetAckEvents().JoinedRevision != 1 {
+							t.Error("wrong subscription")
+						}
+						continue
 					case req.GetJoinRoom() != nil && !started:
 						host := &pb.Member{UserId: "A", Nickname: "host", Role: pb.Role_HOST}
+						res.EventSeq = 1
 						res.Payload = &pb.Envelope_Joined{Joined: &pb.Joined{
 							SelfUserId: "A", RoomTitle: "晚间直播", Roster: &pb.Roster{Revision: 1, Members: []*pb.Member{host}},
 						}}
@@ -299,6 +305,7 @@ func TestLivePeerAC20AC21AC24(t *testing.T) {
 								phase = pb.LivePhase_LIVE
 							}
 							res.RequestId = "live-event"
+							res.EventSeq = revision + 1
 							res.RoomId = 1001
 							res.Payload = &pb.Envelope_LiveSnapshot{LiveSnapshot: &pb.LiveSnapshot{LiveId: "L1", Revision: revision, Phase: phase}}
 						} else {
@@ -331,6 +338,14 @@ func TestLivePeerAC20AC21AC24(t *testing.T) {
 				p.expect(t, "OP start L1 P1 PROCESSING")
 				p.expect(t, "LIVE id=L1 phase=PREPARING")
 				p.expect(t, "LIVE id=L1 phase=LIVE")
+				p.expect(t, "RECONNECTING", "HEARTBEAT_TIMEOUT", "attempt=1")
+				p.quit(t)
+				select {
+				case <-done:
+				case <-ctx.Done():
+					t.Fatal("controlled peer still running")
+				}
+				return
 			}
 			for range p.lines {
 				t.Error("unexpected client output")

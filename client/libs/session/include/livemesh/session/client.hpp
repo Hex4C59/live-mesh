@@ -5,6 +5,19 @@
 #include <string>
 
 namespace livemesh::session {
+// One budget per interruption. Only a confirmed join or heartbeat resets it.
+class ReconnectBudget {
+public:
+    explicit ReconnectBudget(Time lost) : deadline_(lost + std::chrono::seconds(20)) {}
+    Time Next(Time now, std::chrono::milliseconds jitter);
+    Time Deadline() const { return deadline_; }
+    unsigned Attempts() const { return attempts_; }
+
+private:
+    Time deadline_;
+    unsigned attempts_{};
+};
+
 class Interface {
 public:
     virtual ~Interface() = default;

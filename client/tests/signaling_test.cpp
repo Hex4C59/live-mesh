@@ -64,7 +64,14 @@ TEST(Signaling, HotRetryAC03AC19) {
 TEST(Signaling, PayloadContract) {
     const auto* payload = Envelope::descriptor()->FindOneofByName("payload");
     ASSERT_NE(payload, nullptr);
-    ASSERT_EQ(payload->field_count(), 38);
+    ASSERT_EQ(payload->field_count(), 41);
+    for (auto [number, name] : {std::pair{25,"resume"}, {26,"resumed"}, {27,"ack_events"},
+                                {5,"event_seq"}}) {
+        const auto* f = Envelope::descriptor()->FindFieldByNumber(number);
+        ASSERT_NE(f, nullptr);
+        EXPECT_EQ(f->name(), name);
+        EXPECT_EQ(f->containing_oneof(), number == 5 ? nullptr : payload);
+    }
     auto* level = Envelope::descriptor()->FindFieldByNumber(84);
     ASSERT_NE(level, nullptr);
     EXPECT_EQ(level->name(), "degradation_changed");
@@ -100,7 +107,7 @@ TEST(Signaling, PayloadContract) {
     EXPECT_TRUE(snapshot->message_type()->field(3)->is_repeated());
     EXPECT_EQ(snapshot->message_type()->field(4)->message_type()->name(), "RankEntry");
     EXPECT_EQ(snapshot->message_type()->field(5)->name(), "as_of_ms");
-    ASSERT_EQ(Envelope::descriptor()->field_count(), 42);
+    ASSERT_EQ(Envelope::descriptor()->field_count(), 46);
     for (int id : {12, 100}) EXPECT_EQ(Envelope::descriptor()->FindFieldByNumber(id), nullptr);
     int chat_tag = 70;
     for (const auto* name : {"send_chat", "interaction_ack", "interaction_batch", "like"}) {
@@ -208,6 +215,11 @@ TEST(Signaling, SessionResponseAC01) {
     reply.set_request_id("login");
     reply.set_session_id("session");
     reply.mutable_connected()->set_heartbeat_interval_ms(5000);
+    EXPECT_TRUE(std::holds_alternative<livemesh::signaling::DecodeError>(
+        livemesh::signaling::DecodeSession(reply.SerializeAsString())));
+    auto* token = reply.connected().GetDescriptor()->FindFieldByNumber(2);
+    ASSERT_NE(token, nullptr);
+    reply.connected().GetReflection()->SetString(reply.mutable_connected(), token, std::string(32,'x'));
     const auto result = livemesh::signaling::DecodeSession(reply.SerializeAsString());
     const auto* got = std::get_if<Envelope>(&result);
     ASSERT_NE(got, nullptr);
@@ -313,6 +325,7 @@ TEST(Signaling, OnlineRosterAC01AC20) {
     e.set_request_id("room-1");
     e.set_session_id("current");
     e.set_room_id(1001);
+    e.set_event_seq(1);
     auto* j = e.mutable_joined();
     j->set_self_user_id("B");
     j->set_room_title("晚间直播");
@@ -378,6 +391,7 @@ TEST(Signaling, MicAC26) {
     auto valid = [&] {
         return std::holds_alternative<Envelope>(livemesh::signaling::DecodeSession(e.SerializeAsString()));
     };
+    e.set_event_seq(2);
     auto* m = e.mutable_mic_changed();
     m->set_live_id("L1");
     m->set_revision(1);
@@ -385,6 +399,7 @@ TEST(Signaling, MicAC26) {
     EXPECT_TRUE(valid());
     m->set_seat(2);
     EXPECT_FALSE(valid());
+    e.clear_event_seq();
     auto* u = e.mutable_mic_updated();
     u->set_joined_revision(2);
     auto* s = u->mutable_status();
@@ -444,6 +459,7 @@ TEST(Signaling, LikesAC06AC07AC16) {
     c->set_text("hello");
     c->set_user_id("B");
     EXPECT_FALSE(valid());
+    e.set_event_seq(1);
     auto* j = e.mutable_joined();
     j->set_self_user_id("A");
     j->set_room_title("room");

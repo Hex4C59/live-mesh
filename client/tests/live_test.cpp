@@ -22,6 +22,7 @@ Envelope Message(std::string id) {
 }
 Envelope Snapshot(std::uint64_t revision = 1, pb::LivePhase phase = pb::PREPARING, std::string id = "L1") {
     auto e = Message("live-event-" + std::to_string(revision));
+    e.set_event_seq(revision);
     auto* live = e.mutable_live_snapshot();
     live->set_revision(revision);
     live->set_phase(phase);
@@ -90,7 +91,14 @@ TEST(Live, DecodeAC03AC06AC20) {
 
 struct BroadcastTest : testing::Test {
     Session s{base};
-    Event feed(const Envelope& e, Time now = base) { return s.Receive(e.SerializeAsString(), now); }
+    std::uint64_t public_seq = 0;
+    Event feed(Envelope e, Time now = base) {
+        if (e.has_joined() || e.has_room_snapshot() || e.has_live_snapshot() || e.has_mic_changed())
+            e.set_event_seq(public_seq + 1);
+        auto event = s.Receive(e.SerializeAsString(), now);
+        if (e.event_seq()) ++public_seq;
+        return event;
+    }
     Envelope command(Action a, std::string target = {}) {
         Envelope e;
         EXPECT_TRUE(e.ParseFromString(s.Issue({a, 0, {}, std::move(target)}, base)));
@@ -101,6 +109,7 @@ struct BroadcastTest : testing::Test {
         auto hello = Message("connect-1");
         hello.clear_room_id();
         hello.mutable_connected()->set_heartbeat_interval_ms(5000);
+        hello.mutable_connected()->set_resume_credential(std::string(32, 'x'));
         feed(hello);
         joined = Message("room-1");
         auto* j = joined.mutable_joined();

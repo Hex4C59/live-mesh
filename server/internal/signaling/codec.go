@@ -34,7 +34,20 @@ func DecodeRequest(data []byte) (*clientv1.Envelope, error) {
 	if err != nil {
 		return nil, err
 	}
+	if request.EventSeq != 0 {
+		return nil, ErrInvalidEnvelope
+	}
 	switch request.Payload.(type) {
+	case *clientv1.Envelope_Resume:
+		r := request.GetResume()
+		if request.SessionId != "" || request.RoomId != 0 || r.PreviousSessionId == "" || len(r.ResumeCredential) == 0 {
+			return nil, ErrInvalidEnvelope
+		}
+	case *clientv1.Envelope_AckEvents:
+		a := request.GetAckEvents()
+		if request.SessionId == "" || request.RoomId == 0 || a.EventSeq == 0 || a.JoinedRevision == 0 {
+			return nil, ErrInvalidEnvelope
+		}
 	case *clientv1.Envelope_Connect:
 		if request.SessionId != "" || request.RoomId != 0 {
 			return nil, ErrInvalidEnvelope

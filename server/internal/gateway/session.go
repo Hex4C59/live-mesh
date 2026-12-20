@@ -2,7 +2,7 @@ package gateway
 
 import (
 	"context"
-	"crypto/rand"
+
 	"errors"
 	"regexp"
 	"strconv"
@@ -27,6 +27,7 @@ const (
 
 // Each connection owns its state. Only the registry and counters are shared.
 type session struct {
+	rejoin      *rejoin
 	querying    atomic.Bool
 	heatPending atomic.Bool
 	rank        atomic.Pointer[interaction.Access]
@@ -38,20 +39,10 @@ type session struct {
 	deadline    time.Time
 }
 
-func (s *Server) claim(x *session, credential string) string {
-	user, ok := s.identity[credential]
-	if !ok {
-		return "AUTH_FAILED"
-	}
-	id := rand.Text()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.active[user] != nil {
-		return "SESSION_IN_USE"
-	}
+func (s *Server) bind(x *session, user, id string) {
 	x.user, x.id = user, id
 	x.peer = &room.Peer{User: user, Notify: func(u room.Update) {
-		msg := &pb.Envelope{Version: 1, SessionId: id, RoomId: s.profile.ID}
+		msg := &pb.Envelope{Version: 1, EventSeq: u.Seq, SessionId: id, RoomId: s.profile.ID}
 		switch {
 		case u.Roster != nil:
 			msg.RequestId = "room-event-" + strconv.FormatUint(u.Roster.Revision, 10)
@@ -93,26 +84,6 @@ func (s *Server) claim(x *session, credential string) string {
 		x.out.push(&pb.Envelope{Version: 1, RequestId: prefix + strconv.FormatUint(b.BatchId, 10), SessionId: id, RoomId: s.profile.ID,
 			Payload: &pb.Envelope_InteractionBatch{InteractionBatch: b}}, invalid)
 	}
-	s.active[user] = x
-	return ""
-}
-
-func (s *Server) release(x *session, reason string, at time.Time) (r room.Result) {
-	if x.peer != nil {
-		var exit room.Departure
-		switch reason {
-		case "HEARTBEAT_TIMEOUT", "DISCONNECTED", "SLOW_CONSUMER", "WRITE_FAILED":
-			exit.LostAt = at
-		}
-		r = s.lobby.Detach(x.peer, exit)
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	// A stale callback must never evict a later login of the same user.
-	if s.active[x.user] == x {
-		delete(s.active, x.user)
-	}
-	return r
 }
 
 // Wire IDs are opaque. Only short labels and optional one-part suffixes are
@@ -154,6 +125,15 @@ type disposition struct {
 // A terminal protocol violation has no reply. Other rejections must be
 // written before the connection is closed or reused.
 func (s *Server) dispatch(ctx context.Context, x *session, req *pb.Envelope, now time.Time) disposition {
+	if x.id != "" {
+		// Hold only this user's lock through the synchronous admission point.
+		owner := s.owners[x.user]
+		owner.mu.Lock()
+		defer owner.mu.Unlock()
+		if owner.active != x || ctx.Err() != nil {
+			return disposition{code: "SUPERSEDED"}
+		}
+	}
 	res := &pb.Envelope{Version: 1, RequestId: req.RequestId}
 	sent := make(chan struct{})
 	reply := func(code string, keep bool) disposition {
@@ -165,20 +145,33 @@ func (s *Server) dispatch(ctx context.Context, x *session, req *pb.Envelope, now
 	}
 	switch {
 	case x.id == "":
-		if req.GetConnect() == nil {
+		if req.GetConnect() == nil && req.GetResume() == nil {
 			return reply("UNAUTHENTICATED", false)
 		}
-		if code := s.claim(x, req.GetConnect().Credential); code != "" {
+		key, code := s.authenticate(x, req)
+		if code != "" {
 			return reply(code, false)
 		}
 		x.deadline = now.Add(idle)
 		res.SessionId = x.id
-		res.Payload = &pb.Envelope_Connected{Connected: &pb.Connected{HeartbeatIntervalMs: uint32(heartbeat.Milliseconds())}}
+		if req.GetResume() != nil {
+			res.Payload = &pb.Envelope_Resumed{Resumed: &pb.Resumed{HeartbeatIntervalMs: uint32(heartbeat.Milliseconds()), ResumeCredential: key}}
+			return reply("RESUMED", true)
+		}
+		res.Payload = &pb.Envelope_Connected{Connected: &pb.Connected{HeartbeatIntervalMs: uint32(heartbeat.Milliseconds()), ResumeCredential: key}}
 		return reply("CONNECTED", true)
-	case req.GetConnect() != nil:
+	case req.GetConnect() != nil || req.GetResume() != nil:
 		return reply("ALREADY_CONNECTED", true)
 	case req.SessionId != x.id:
 		return reply("INVALID_SESSION", false)
+	case req.GetAckEvents() != nil:
+		if !x.out.progress.confirm(req.RoomId, req.GetAckEvents()) {
+			return disposition{code: "INVALID_RESUME_CURSOR"}
+		}
+		return disposition{code: "ACK_EVENTS", keep: true}
+	case req.GetJoinRoom().GetRecover() && (x.rejoin == nil || req.RoomId != x.rejoin.room):
+		x.rejoin = nil
+		return reply("INVALID_RESUME_CURSOR", true)
 	case req.GetSendChat() != nil || req.GetLike() != nil:
 		if req.RoomId == 0 {
 			return disposition{code: "INVALID_ENVELOPE"}
@@ -314,8 +307,13 @@ func (s *Server) roomCommand(x *session, req *pb.Envelope, sent chan struct{}) d
 	switch v := req.Payload.(type) {
 	case *pb.Envelope_JoinRoom:
 		cmd.Action, cmd.Nickname = room.Join, v.JoinRoom.Nickname
+		if v.JoinRoom.Recover {
+			cmd.Recover, cmd.Cursor = true, x.rejoin.cursor
+		}
+		x.rejoin = nil
 	case *pb.Envelope_LeaveRoom:
 		cmd.Action = room.Leave
+		x.rejoin = nil
 	case *pb.Envelope_StartLive:
 		cmd.Action = room.Start
 	case *pb.Envelope_StopLive:
@@ -341,6 +339,7 @@ func (s *Server) roomCommand(x *session, req *pb.Envelope, sent chan struct{}) d
 	if req.RoomId == 0 || (cmd.Action == room.Stop || cmd.Action == room.Query || cmd.Action == room.QueryWatch) && cmd.Target == "" {
 		return disposition{code: "INVALID_ENVELOPE"}
 	}
+	var recoveryFields []any
 	result := s.lobby.Apply(x.peer, cmd, func(r room.Result) {
 		res := &pb.Envelope{Version: 1, RequestId: req.RequestId}
 		if r.Mic != nil {
@@ -357,11 +356,24 @@ func (s *Server) roomCommand(x *session, req *pb.Envelope, sent chan struct{}) d
 		} else {
 			res.SessionId, res.RoomId = x.id, req.RoomId
 			if cmd.Action == room.Join {
+				res.EventSeq = r.Seq
 				res.Payload = &pb.Envelope_Joined{Joined: &pb.Joined{
+					Recovery: r.Recovery, Protection: r.Protection,
 					LikeTotal: r.LikeTotal, RoomTitle: s.profile.Title, SelfUserId: x.user, Roster: r.Roster, Live: r.Live, Mic: r.Seat,
 				}}
 			} else {
 				res.Payload = &pb.Envelope_Left{Left: &pb.Left{Revision: r.Roster.Revision}}
+			}
+		}
+		if res.GetJoined() != nil && !fitJoin(res) {
+			x.out.cancel(errors.New("MESSAGE_TOO_LARGE"))
+			return
+		}
+		if recovery := res.GetJoined().GetRecovery(); recovery != nil {
+			events := recovery.GetBatch().GetEvents()
+			recoveryFields = []any{"recovery_mode", recovery.Mode.String(), "event_seq", res.EventSeq, "replay_count", len(events)}
+			if len(events) > 0 {
+				recoveryFields = append(recoveryFields, "replay_from", events[0].EventSeq)
 			}
 		}
 		x.out.enqueue(res, sent, nil)
@@ -373,7 +385,7 @@ func (s *Server) roomCommand(x *session, req *pb.Envelope, sent chan struct{}) d
 		}
 		log.Info("like_summary", "total", summary.Total)
 	}
-	return disposition{code: result.Code, keep: result.Code != "INVALID_SESSION", sent: sent, fields: roomFields(req.RoomId, result)}
+	return disposition{code: result.Code, keep: result.Code != "INVALID_SESSION", sent: sent, fields: append(roomFields(req.RoomId, result), recoveryFields...)}
 }
 
 func businessError(code string, delay time.Duration) *pb.Error {
@@ -402,9 +414,9 @@ func (s *Server) run(parent context.Context, c socket, releaseSlot func()) (reas
 			}
 		}
 		stop(nil)
+		r := s.release(x, reason, at)
 		x.reads.Wait()
 		<-x.out.done
-		r := s.release(x, reason, at)
 		x.out.report()
 		var detail []any
 		if r.Changed {
@@ -447,6 +459,9 @@ func (s *Server) run(parent context.Context, c socket, releaseSlot func()) (reas
 			return err.Error()
 		}
 		last = req.RequestId
+		if req.GetResume() != nil {
+			last = ""
+		}
 		for _, secret := range []string{req.GetConnect().GetCredential(), req.SessionId} {
 			if secret != "" && strings.Contains(last, secret) {
 				last = ""

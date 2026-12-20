@@ -8,6 +8,7 @@
 | :--- | :--- | :--- |
 | `AGENTS.md` | 文件 | 目录索引与维护约定 |
 | [`archive/`](archive/AGENTS.md) | 目录 | 已验收的历史变更，详见其内部 AGENTS.md |
+| [`add-client-session-recovery/`](add-client-session-recovery/AGENTS.md) | 目录 | M2.6a 客户端断线恢复（待验收），详见其内部 AGENTS.md |
 
 ## 模块约束
 

@@ -116,7 +116,7 @@ func TestLivePrivateAC06AC07AC23(t *testing.T) {
 	roomRead(t, a)
 	for i, phase := range []pb.LivePhase{pb.LivePhase_PREPARING, pb.LivePhase_LIVE} {
 		want := &pb.Envelope{
-			Version: 1, SessionId: bs, RoomId: 1001,
+			Version: 1, SessionId: bs, RoomId: 1001, EventSeq: uint64(3 + i),
 			RequestId: []string{"live-event-1", "live-event-2"}[i],
 			Payload: &pb.Envelope_LiveSnapshot{LiveSnapshot: &pb.LiveSnapshot{
 				LiveId: op.LiveId, Phase: phase, Revision: uint64(i + 1),

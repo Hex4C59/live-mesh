@@ -233,12 +233,17 @@ func TestRoomPeerAC14AC15AC18AC19(t *testing.T) {
 					}
 					res := &pb.Envelope{Version: 1, SessionId: hello.SessionId, RequestId: req.RequestId, RoomId: req.RoomId}
 					switch {
+					case req.GetAckEvents() != nil:
+						if req.GetAckEvents().EventSeq != 2 {
+							t.Error("wrong ack")
+						}
+						continue
 					case req.GetPing() != nil:
 						if waiting != nil {
 							send(ctx, c, waiting)
 							roster := waiting.GetJoined().Roster
 							// A duplicate snapshot ahead of Pong must produce no extra output.
-							send(ctx, c, &pb.Envelope{Version: 1, RequestId: "room-event-2", RoomId: 1001, SessionId: hello.SessionId, Payload: &pb.Envelope_RoomSnapshot{RoomSnapshot: &pb.RoomSnapshot{Roster: roster}}})
+							send(ctx, c, &pb.Envelope{Version: 1, RequestId: "room-event-2", EventSeq: 2, RoomId: 1001, SessionId: hello.SessionId, Payload: &pb.Envelope_RoomSnapshot{RoomSnapshot: &pb.RoomSnapshot{Roster: roster}}})
 							waiting = nil
 						}
 						res.Payload = &pb.Envelope_Pong{Pong: &pb.Pong{}}
@@ -251,6 +256,7 @@ func TestRoomPeerAC14AC15AC18AC19(t *testing.T) {
 						if mode == "pending" && joins == 1 {
 							continue
 						}
+						res.EventSeq = 2
 						res.Payload = &pb.Envelope_Joined{Joined: &pb.Joined{SelfUserId: "A", RoomTitle: "晚间直播", Roster: &pb.Roster{Revision: 2, Members: []*pb.Member{{UserId: "A", Role: pb.Role_HOST, Nickname: "host"}}}}}
 						switch mode {
 						case "mismatch":

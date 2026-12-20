@@ -211,6 +211,9 @@ DecodeResult DecodeSession(const std::string& data) {
     auto result = Parse(data);
     const auto* response = std::get_if<Envelope>(&result);
     if (!response) return result;
+    const bool sequenced = response->has_joined() || response->has_room_snapshot() ||
+                           response->has_live_snapshot() || response->has_mic_changed();
+    if (sequenced != (response->event_seq() != 0)) return DecodeError::InvalidEnvelope;
     if (response->has_degradation_changed()) {
         const auto& status = response->degradation_changed();
         if (!response->room_id() || response->session_id().empty() || status.live_id().empty() ||
@@ -289,6 +292,34 @@ DecodeResult DecodeSession(const std::string& data) {
         if (response->has_joined()) {
             const auto& j = response->joined();
             const bool live = j.live().phase() == client::v1::LIVE;
+            if (j.has_protection()) {
+                const auto& p=j.protection();
+                if (!live || p.live_id()!=j.live().live_id() || !p.joined_revision() || !p.revision() ||
+                    !p.has_level() || p.level()==0 || p.level()>3) return DecodeError::InvalidEnvelope;
+            }
+            if (j.has_recovery()) {
+                const auto& r=j.recovery();
+                if (r.mode()==client::v1::Recovery::SNAPSHOT) {
+                    if (r.has_batch()) return DecodeError::InvalidEnvelope;
+                } else if (r.mode()==client::v1::Recovery::REPLAY) {
+                    const auto& entries=r.batch().events();
+                    if (!live || entries.empty() || entries.size()>128) return DecodeError::InvalidEnvelope;
+                    auto seq=entries.Get(0).event_seq();
+                    for (const auto& e:entries) {
+                        if (!seq || e.event_seq()!=seq++) return DecodeError::InvalidEnvelope;
+                        if (e.has_room()) {
+                            const auto& roster=e.room().roster();
+                            if (!roster.revision() || (!roster.members().empty() && !ValidRoster(roster,{})))
+                                return DecodeError::InvalidEnvelope;
+                        } else if (e.has_live()) {
+                            if (!ValidLive(e.live()) || e.live().live_id()!=j.live().live_id())
+                                return DecodeError::InvalidEnvelope;
+                        } else if (!e.has_mic() || !ValidSeat(e.mic()) || e.mic().live_id()!=j.live().live_id())
+                            return DecodeError::InvalidEnvelope;
+                    }
+                    if (seq-1!=response->event_seq()) return DecodeError::InvalidEnvelope;
+                } else return DecodeError::InvalidEnvelope;
+            }
             if (j.has_like_total() != live || j.has_mic() != live) return DecodeError::InvalidEnvelope;
             if (j.has_mic() && (!ValidSeat(j.mic()) || j.live().phase() != client::v1::LIVE ||
                                 j.mic().live_id() != j.live().live_id()))
@@ -318,7 +349,7 @@ DecodeResult DecodeSession(const std::string& data) {
             return DecodeError::InvalidEnvelope;
         return result;
     }
-    if (!response->has_connected() && !response->has_pong() && !response->has_error())
+    if (!response->has_connected() && !response->has_resumed() && !response->has_pong() && !response->has_error())
         return DecodeError::UnexpectedPayload;
     if (response->room_id() != 0) return DecodeError::InvalidEnvelope;
     if (response->has_error()) {
@@ -329,7 +360,10 @@ DecodeResult DecodeSession(const std::string& data) {
         if (!response->session_id().empty() || error.code().empty())
             return DecodeError::InvalidEnvelope;
     } else if (response->session_id().empty() ||
-               (response->has_connected() && response->connected().heartbeat_interval_ms() != 5000)) {
+               (response->has_connected() && (response->connected().heartbeat_interval_ms() != 5000 ||
+                                              response->connected().resume_credential().size() != 32)) ||
+               (response->has_resumed() && (response->resumed().heartbeat_interval_ms() != 5000 ||
+                                            response->resumed().resume_credential().size() != 32))) {
         return DecodeError::InvalidEnvelope;
     }
     return result;

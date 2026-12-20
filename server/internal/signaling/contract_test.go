@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	clientv1 "github.com/Hex4C59/live-mesh/generated/go/client/v1"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/descriptorpb"
 )
@@ -48,6 +49,10 @@ func TestSignalingContract(t *testing.T) {
 			{"ping", 22, protoreflect.MessageKind, "livemesh.client.v1.Ping"},
 			{"pong", 23, protoreflect.MessageKind, "livemesh.client.v1.Pong"},
 			{"error", 24, protoreflect.MessageKind, "livemesh.client.v1.Error"},
+			{"resume", 25, protoreflect.MessageKind, "livemesh.client.v1.Resume"},
+			{"resumed", 26, protoreflect.MessageKind, "livemesh.client.v1.Resumed"},
+			{"ack_events", 27, protoreflect.MessageKind, "livemesh.client.v1.AckEvents"},
+			{"event_seq", 5, protoreflect.Uint64Kind, ""},
 			{"leave_room", 30, protoreflect.MessageKind, "livemesh.client.v1.LeaveRoom"},
 			{"left", 31, protoreflect.MessageKind, "livemesh.client.v1.Left"},
 			{"room_snapshot", 32, protoreflect.MessageKind, "livemesh.client.v1.RoomSnapshot"},
@@ -110,11 +115,15 @@ func TestSignalingContract(t *testing.T) {
 		},
 		"WatchChanged": {{"joined_revision", 1, protoreflect.Uint64Kind, ""}, {"status", 2, protoreflect.MessageKind, "livemesh.client.v1.WatchStatus"}, {"access", 3, protoreflect.StringKind, ""}},
 		"Connect":      {{"credential", 1, protoreflect.StringKind, ""}},
-		"Connected":    {{"heartbeat_interval_ms", 1, protoreflect.Uint32Kind, ""}},
+		"Connected":    {{"heartbeat_interval_ms", 1, protoreflect.Uint32Kind, ""}, {"resume_credential", 2, protoreflect.BytesKind, ""}},
+		"Resumed":      {{"heartbeat_interval_ms", 1, protoreflect.Uint32Kind, ""}, {"resume_credential", 2, protoreflect.BytesKind, ""}},
+		"Resume":       {{"previous_session_id", 1, protoreflect.StringKind, ""}, {"resume_credential", 2, protoreflect.BytesKind, ""}, {"cursor", 3, protoreflect.MessageKind, "livemesh.client.v1.ResumeCursor"}},
+		"ResumeCursor": {{"room_id", 1, protoreflect.Uint64Kind, ""}, {"joined_revision", 2, protoreflect.Uint64Kind, ""}, {"live_id", 3, protoreflect.StringKind, ""}, {"event_seq", 4, protoreflect.Uint64Kind, ""}},
+		"AckEvents":    {{"joined_revision", 1, protoreflect.Uint64Kind, ""}, {"event_seq", 2, protoreflect.Uint64Kind, ""}},
 		"Ping":         {}, "Pong": {},
 		"Error":           {{"code", 1, protoreflect.StringKind, ""}, {"retry_after_ms", 2, protoreflect.Uint32Kind, ""}},
-		"JoinRoom":        {{"nickname", 1, protoreflect.StringKind, ""}},
-		"Joined":          {{"room_title", 1, protoreflect.StringKind, ""}, {"self_user_id", 2, protoreflect.StringKind, ""}, {"roster", 3, protoreflect.MessageKind, "livemesh.client.v1.Roster"}, {"live", 4, protoreflect.MessageKind, "livemesh.client.v1.LiveSnapshot"}, {"mic", 5, protoreflect.MessageKind, "livemesh.client.v1.MicChanged"}, {"like_total", 6, protoreflect.Uint64Kind, ""}},
+		"JoinRoom":        {{"nickname", 1, protoreflect.StringKind, ""}, {"recover", 2, protoreflect.BoolKind, ""}},
+		"Joined":          {{"room_title", 1, protoreflect.StringKind, ""}, {"self_user_id", 2, protoreflect.StringKind, ""}, {"roster", 3, protoreflect.MessageKind, "livemesh.client.v1.Roster"}, {"live", 4, protoreflect.MessageKind, "livemesh.client.v1.LiveSnapshot"}, {"mic", 5, protoreflect.MessageKind, "livemesh.client.v1.MicChanged"}, {"like_total", 6, protoreflect.Uint64Kind, ""}, {"recovery", 7, protoreflect.MessageKind, "livemesh.client.v1.Recovery"}, {"protection", 8, protoreflect.MessageKind, "livemesh.client.v1.DegradationChanged"}},
 		"LeaveRoom":       {},
 		"StartLive":       {},
 		"StopLive":        {{"live_id", 1, protoreflect.StringKind, ""}},
@@ -160,4 +169,33 @@ func TestSignalingContract(t *testing.T) {
 			}
 		}
 	}
+}
+func TestRecoveryDirectionAC40(t *testing.T) {
+	r := &clientv1.Resume{PreviousSessionId: "one", ResumeCredential: []byte("token")}
+	m := &clientv1.Envelope{Version: 1, RequestId: "r", Payload: &clientv1.Envelope_Resume{Resume: r}}
+	check := func(want error) {
+		t.Helper()
+		data, _ := proto.Marshal(m)
+		if _, err := DecodeRequest(data); err != want {
+			t.Fatalf("got %v want %v", err, want)
+		}
+	}
+	check(nil)
+	m.RoomId = 1
+	check(ErrInvalidEnvelope)
+	m.RoomId = 0
+	m.SessionId = "x"
+	check(ErrInvalidEnvelope)
+	m.SessionId = ""
+	r.ResumeCredential = nil
+	check(ErrInvalidEnvelope)
+	m.Payload = &clientv1.Envelope_Resumed{Resumed: &clientv1.Resumed{}}
+	check(ErrUnexpectedPayload)
+	m.Payload = &clientv1.Envelope_AckEvents{AckEvents: &clientv1.AckEvents{JoinedRevision: 1, EventSeq: 1}}
+	check(ErrInvalidEnvelope)
+	m.RoomId = 1
+	m.SessionId = "s"
+	check(nil)
+	m.EventSeq = 3
+	check(ErrInvalidEnvelope)
 }

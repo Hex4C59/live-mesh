@@ -162,12 +162,13 @@ func (s *state) control(c command) Result {
 }
 
 func (s *state) announce() {
+	seq := s.history.record(s.now(), &pb.ControlEvent{Change: &pb.ControlEvent_Live{Live: s.live.current}})
 	for user, m := range s.members {
 		if s.live.current.Phase == pb.LivePhase_ENDED {
 			s.invalidateAll(user)
 		}
 		if m.peer.Notify != nil {
-			m.peer.Notify(Update{Live: s.live.current})
+			m.peer.Notify(Update{Seq: seq, Live: s.live.current})
 		}
 	}
 }

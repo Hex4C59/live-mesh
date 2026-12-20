@@ -10,6 +10,7 @@ message Envelope {
   string request_id = 2;
   string session_id = 3;
   uint64 room_id = 4;
+  uint64 event_seq = 5; // Online Joined baseline or public control event only.
 
   oneof payload {
     JoinRoom join_room = 10;
@@ -19,6 +20,9 @@ message Envelope {
     Ping ping = 22;
     Pong pong = 23;
     Error error = 24;
+    Resume resume = 25;
+    Resumed resumed = 26;
+    AckEvents ack_events = 27;
     LeaveRoom leave_room = 30;
     Left left = 31;
     RoomSnapshot room_snapshot = 32;
@@ -154,6 +158,7 @@ message ChatMessage {
 
 message JoinRoom {
   string nickname = 1;
+  bool recover = 2;
 }
 
 message Joined {
@@ -163,6 +168,32 @@ message Joined {
   LiveSnapshot live = 4;  // Absent before the first broadcast.
   MicChanged mic = 5;  // Present while live.
   optional uint64 like_total = 6;  // Present while live, including zero.
+  Recovery recovery = 7;
+  DegradationChanged protection = 8;
+}
+
+message Recovery {
+  enum Mode {
+    UNSPECIFIED = 0;
+    SNAPSHOT = 1;
+    REPLAY = 2;
+  }
+  Mode mode = 1;
+  EventBatch batch = 2;
+}
+
+message EventBatch {
+  repeated ControlEvent events = 1;
+}
+
+// No generic envelopes or private results in replay history.
+message ControlEvent {
+  uint64 event_seq = 1;
+  oneof change {
+    RoomSnapshot room = 2;
+    LiveSnapshot live = 3;
+    MicChanged mic = 4;
+  }
 }
 
 message LeaveRoom {}
@@ -359,6 +390,30 @@ message Connect {
 
 message Connected {
   uint32 heartbeat_interval_ms = 1;
+  bytes resume_credential = 2;
+}
+
+message Resume {
+  string previous_session_id = 1;
+  bytes resume_credential = 2;
+  ResumeCursor cursor = 3;
+}
+
+message Resumed {
+  uint32 heartbeat_interval_ms = 1;
+  bytes resume_credential = 2;
+}
+
+message ResumeCursor {
+  uint64 room_id = 1;
+  uint64 joined_revision = 2;
+  string live_id = 3;
+  uint64 event_seq = 4;
+}
+
+message AckEvents {
+  uint64 joined_revision = 1;
+  uint64 event_seq = 2;
 }
 
 message Ping {}

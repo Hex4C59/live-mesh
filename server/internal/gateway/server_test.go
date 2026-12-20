@@ -191,7 +191,7 @@ func TestConnectAC01(t *testing.T) {
 	_, url := serve(t)
 	c := dial(t, url)
 	got := exchange(t, c, login("alpha"))
-	if got.GetConnected().GetHeartbeatIntervalMs() != 5000 || got.SessionId == "" {
+	if len(got.GetConnected().GetResumeCredential()) != 32 || got.GetConnected().GetHeartbeatIntervalMs() != 5000 || got.SessionId == "" {
 		t.Fatal("session not registered")
 	}
 }

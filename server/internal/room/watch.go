@@ -64,7 +64,7 @@ func (s *state) applyWatch(m member) {
 		prior.job.Action = RenewWatch
 		prior.job.Generation++
 		prior.revision++
-		prior.deadline = time.Now().Add(operationWait)
+		prior.deadline = s.now().Add(operationWait)
 		s.notifyWatch(prior, "")
 		s.live.jobs <- prior.job
 		return
@@ -81,7 +81,7 @@ func (s *state) applyWatch(m member) {
 		return
 	}
 	s.activeWatchByUser[m.peer.User] = w
-	w.deadline = time.Now().Add(operationWait)
+	w.deadline = s.now().Add(operationWait)
 	s.notifyWatch(w, "")
 	s.live.jobs <- job
 }

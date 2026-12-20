@@ -11,8 +11,8 @@
 | `test_main.cpp` | 文件 | 构建骨架冒烟测试，验证 GTest 链接与用例发现链路可用 |
 | `rtp_test.cpp` | 文件 | `livemesh_protocol` 的 RTP 头解析与序列化测试，含往返一致性与截断路径 |
 | `signaling_test.cpp` | 文件 | 业务信令的字段契约、查询、弹幕、点赞、双榜与麦位载荷和单元测试 |
-| `session_test.cpp` | 文件 | 认证、心跳与往返计时、资料查询、响应关联和超时测试 |
-| `room_test.cpp` | 文件 | 房间请求、成员快照、心跳交错、迟到消息和操作超时 |
+| `session_test.cpp` | 文件 | 认证、重连次数和时限、心跳与往返计时、资料查询、响应关联和超时测试 |
+| `room_test.cpp` | 文件 | 断线恢复、补发校验、快照修复、房间请求、成员快照、心跳交错、迟到消息和操作超时 |
 | `signaling_interop.cpp` | 文件 | Go 互通测试单独调用的二进制样例辅助程序，独立目标 `signaling_interop` |
 | [`live_test.cpp`](live_test.cpp) | 文件 | 场次回执、成员与心跳交错、重复推送、私有接入、非法消息及超时验证 |
 | [`interaction_test.cpp`](interaction_test.cpp) | 文件 | 弹幕与点赞的事件号、独立回执、并发等待、批次过滤与总数校正，保护状态、重试提示、双榜命令和热度窗口、并发超时与关联失效 |

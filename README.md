@@ -2,6 +2,8 @@
 
 **分布式实时互动直播应用**　目标是用 Go 处理直播间、场次、权限、长连接和高并发互动，用 C/C++ 开发 Windows 主播端与观众端。客户端直接连接外部媒体服务，音视频数据不经过业务后台。
 
+> **M2.6a [客户端断线恢复](#客户端断线恢复)待验收。** 原交互窗口可恢复登录、重新进房并追上公开变化。详见[验证记录](openspec/changes/add-client-session-recovery/tasks.md#验证记录)。
+
 > **M2.4b [场次热度榜](#场次热度榜)与 M2.5 [热点房间保护](#热点房间保护)已于 2026-12-20 验收。** 登录后输入 `hot 10` 查看当前自然分钟的直播热度。过载时先限制重复查榜，再暂停新点赞，最后暂停新弹幕。见[热度榜验证记录](openspec/changes/archive/2026-12-20-add-live-heat-rank/tasks.md#验证记录)和[热点房间验证记录](openspec/changes/archive/2026-12-20-protect-hot-rooms/tasks.md#验证记录)。
 
 > **M2.4a [本场互动榜](#本场互动榜)已于 2026-12-20 验收。** 在房成员输入 `rank` 或 `rank 1` 可看本场排名和本人名次。见[正式规格](openspec/specs/live-interaction-rank/spec.md)。[验证记录](openspec/changes/archive/2026-12-20-add-live-interaction-rank/tasks.md#验证记录)包含双端重启、三端反超与存储中断演练。
@@ -61,7 +63,7 @@ live-mesh/
 
 ## Go 后台
 
-本机预置主播 A、观众 B，可选增加观众 C。使用同一身份再次连接会收到 `SESSION_IN_USE`，原连接保留。已认证的连接再次发出建连请求会收到 `ALREADY_CONNECTED`，身份不变。用户退出或心跳超时后才可重新登录。
+本机预置主播 A、观众 B，可选增加观众 C。使用同一身份再次普通登录会收到 `SESSION_IN_USE`，原连接保留。已认证的连接再次发出建连请求会收到 `ALREADY_CONNECTED`，身份不变。原会话释放后可重新登录。有效凭据接管见[客户端断线恢复](#客户端断线恢复)。
 
 使用 Go 1.26 或更高版本，从仓库根目录执行以下命令。`go.mod` 保留在根目录，后台入口为 `./server`。单独构建 Go 后台无需 CMake、MinGW 或 StreamRelay。
 
@@ -280,11 +282,44 @@ $env:LIVEMESH_TOKEN = Read-Host '临时测试值 A' -MaskInput
 | 结果 | 触发条件与处理 |
 | --- | --- |
 | `AUTH_FAILED`、`UNAUTHENTICATED` | 凭据无效或认证前请求其他操作，拒绝后断开 |
-| `SESSION_IN_USE`、`ALREADY_CONNECTED` | 新连接争用身份则拒绝新连接。原连接再次认证只返回错误，不切换身份或续期 |
+| `SESSION_IN_USE`、`ALREADY_CONNECTED` | 普通登录争用身份时拒绝新连接。原连接再次认证只返回错误，不切换身份或续期 |
 | `AUTH_TIMEOUT`、`HEARTBEAT_TIMEOUT` | 认证等待满 5 秒或已登录后 15 秒没有有效业务保活，关闭连接。客户端每 5 秒发一次 Ping，传输层控制帧不续期 |
 | `INVALID_SESSION`、`CORRELATION_MISMATCH` | 心跳缺少或串用会话，或回复与待答请求不匹配，断开后需重新登录 |
 | `UNSUPPORTED_DATA`、`MESSAGE_TOO_LARGE`、`MALFORMED_MESSAGE` | 只接收完整的二进制消息，含全部分片最多 65,536 字节，拒绝文本、超限或损坏的消息 |
 | `UNSUPPORTED_VERSION`、`INVALID_ENVELOPE`、`UNEXPECTED_PAYLOAD` | 拒绝非 v1、空请求 ID、会话消息携带房间号、首次请求自带会话、载荷缺失或方向错误，只关闭出错连接 |
+
+### 客户端断线恢复
+
+使用同一批构建的客户端和后台。启动时用普通凭据登录。后台发给当前连接一份只在内存使用的恢复凭据。只有持有匹配凭据的新连接能接管尚未超时的旧连接。接管先终止旧会话并移除旧成员，认证成功就换发凭据。后台日志以连接号和结果核对恢复认证，省略客户端提供的恢复请求标签。
+
+交互窗口在传输中断或心跳超时后显示 `RECONNECTING`。最多尝试 3 次，从本地发现故障起共用 20 秒。仅在恢复请求还没发出的临时连接失败时继续重试。输入 `quit` 可以取消。主动退出、业务命令超时、协议错误和 `--heartbeats` 探测不自动恢复。
+
+| 看到的结果 | 含义和后续操作 |
+| --- | --- |
+| `SESSION_RESUMED` | 身份已恢复。此前已确认进房且没有主动离开的用户会用原昵称重新申请一次进房，另有 5 秒请求时限 |
+| `RECOVERED mode=REPLAY from=7 to=10 count=4` | 同场公开变化已按顺序核对至第 10 号。只显示最终名单、场次、麦位与总赞 |
+| `RECOVERED mode=SNAPSHOT seq=6` | 已用完整快照恢复至第 6 号。随后从第 7 号开始接收增量 |
+| `REJECTED RESULT_UNKNOWN` | 断线时写操作尚未收到回执，结果不明。不会自动重发。已知操作号可用 `op` 查询 |
+| `REJECTED ROOM_BUSY` | 自动回房受限，登录保留。按提示等待后手动执行 `join 1001` |
+| `UPGRADE_RATE_LIMITED` | 握手受限，按提示等待后重新登录 |
+| `DISCONNECTED REAUTH_REQUIRED` | 恢复凭据失效、已用、恢复结果无法确认或重试耗尽。待旧会话释放后重新启动客户端登录 |
+
+后台判定掉线后，**10 秒**内受理同场回房才保留观看资格并换发接入，满 10 秒重新申请。嘉宾掉线立即释放麦位，回房需重新申请。**60 秒**是恢复凭据的有效期。房间内每条公开变化从产生起满 **30 秒**过期，每房最多保留 128 条。事件不全、切场、缺少基线或补发超出消息上限时用完整快照。私有接入、审批、弹幕、点赞增量及榜单不补发。后台重启或客户端退出后都需重新登录。
+
+#### 复验断线恢复
+
+完成[构建与测试](#构建与测试)、[测试库配置](#postgresql-测试环境)和[本机会话测试准备](#自动验证本机会话)后运行以下命令。最后一行还需要[隔离 Redis](#房间缓存测试环境)。
+
+```powershell
+go test -count=1 -run TestRecover ./server/internal/gateway ./server/internal/room ./server/internal/signaling
+ctest --test-dir client/build -R 'Recover|Resume|Reconnect|GapDuringLeave|LeaveIntent' --output-on-failure
+go test -tags sessiontest -count=1 -v -run '^TestRecovery' ./server
+go test -tags 'sessiontest,cachetest' -count=1 -v -run '^TestRecoveryRank' ./server
+```
+
+[回环代理](server/recovery_test.go)只切断 B 的传输，保留窗口进程。真实时钟下让 B 上麦后断开，C 接替，B 回来看到 C 仍在麦。另一次只断客户端一侧，验证旧连接尚在时也能安全接管。对照后台 `recovery_mode`、`event_seq`、`replay_count` 和客户端的恢复行。
+
+12、35、60 秒场景在测试装配中推进后台业务时钟，分别验证重新申请观看、快照和凭据过期。网络与业务心跳都走真实时间。测试时钟和代理不进入正式构建。所有观看和麦位演练仅使用模拟媒体。
 
 ### 进入预置房间
 
@@ -311,7 +346,7 @@ JOINED room-1 room=1001 revision=1 count=1 title="晚间直播" self=B [B VIEWER
 | A 再输入 `leave 1001`，随后 B 输入 `leave 1001` | 重复离房仍为版本 3，之后收不到名单 | `LEFT`，版本 4 |
 | A 输入 `join 1001`，随后输入 `quit` | 版本 5，昵称 A，随后关闭连接 | 保持登录，可输入 `quit` 关闭 |
 
-B 主动离房或正常退出立即失去观看资格。异常中断、写失败、慢连接清理或心跳超时时，已获准的 B 可以从后台判定断开起 10 秒内重新登录并进同一场。客户端不会自动登录。
+B 主动离房或正常退出立即失去观看资格。异常中断、写失败、慢连接清理或心跳超时时，已获准的 B 可以从后台判定断开起 10 秒内重新登录并进同一场。交互窗口会尝试恢复登录并按原意愿回房。
 
 离房保留登录。直接退出、断线或超时会释放在线身份并退出房间。重新启动客户端后需重新登录、手动进房。版本从后台进程启动起累计，房间变空后继续递增。
 
@@ -482,7 +517,7 @@ Redis 不可读时提示 `RANK_UNAVAILABLE`。互动不等写榜，短时故障�
 
 若用脚本启动后台并将标准错误重定向到管道，脚本应持续读取日志。管道写满会阻塞同步日志输出，可能导致客户端等不到回复。
 
-在已配置 MinGW 路径的终端按[PostgreSQL 测试环境](#postgresql-测试环境)设置 `LIVEMESH_TEST_DATABASE_URL`。测试自备临时凭据和随机回环端口，启动真实进程及受控对端，普通 Go 测试和 CTest 不启动对端。两个可执行文件都必须存在。`sessiontest` 共 33 组，含 8 组数据库隔离、房间资料与只读查询测试、7 组会话测试、2 组升级限速与手动重试测试、3 组房间测试、5 组场次测试、2 组观看测试、4 组麦位及身份测试、1 组三端实时弹幕测试和 1 组三端点赞测试。三客户端场景按两种地址规则分别验证满席、断开换人、观看恢复和立即重开。观看测试分别用 `path` 和 `query` 核对换发、到期、明确拒绝和未决撤权。覆盖双客户端演示、受控对端、异常断开与单侧心跳超时。
+在已配置 MinGW 路径的终端按[PostgreSQL 测试环境](#postgresql-测试环境)设置 `LIVEMESH_TEST_DATABASE_URL`。测试自备临时凭据和随机回环端口，启动真实进程及受控对端，普通 Go 测试和 CTest 不启动对端。两个可执行文件都必须存在。`sessiontest` 覆盖登录、房间资料、升级限速、场次、观看、麦位、互动及断线恢复。三客户端场景按两种地址规则分别验证满席、断开换人、观看恢复和立即重开。观看测试分别用 `path` 和 `query` 核对换发、到期、明确拒绝和未决撤权。覆盖双客户端演示、受控对端、异常断开与单侧心跳超时。
 
 ```powershell
 go build -o ./out/livemesh.exe ./server
@@ -491,7 +526,7 @@ cmake --build client/build
 if ($LASTEXITCODE) { throw '客户端构建失败' }
 $env:LIVEMESH_SERVER = (Resolve-Path './out/livemesh.exe' -ErrorAction Stop).Path
 $env:LIVEMESH_CLIENT = (Resolve-Path './client/build/live_mesh_client.exe' -ErrorAction Stop).Path
-go test -tags sessiontest -count=1 -timeout 180s -v ./server
+go test -tags sessiontest -count=1 -timeout 240s -v ./server
 if ($LASTEXITCODE) { throw '本机会话验证失败' }
 ```
 

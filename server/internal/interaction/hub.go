@@ -98,8 +98,10 @@ type Summary struct {
 }
 
 type Snapshot struct {
-	Total uint64
-	Ended *Summary
+	Level    uint32
+	Revision uint64
+	Total    uint64
+	Ended    *Summary
 }
 
 // Update takes ownership of next. Watch changes affect sending only.
@@ -154,7 +156,13 @@ func (h *Hub) Update(live string, next map[string]Member) Snapshot {
 		h.total = 0
 	}
 	h.live, h.members = live, next
-	return Snapshot{Total: h.total, Ended: ended}
+	return Snapshot{Total: h.total, Ended: ended, Level: h.pressure.level, Revision: h.pressure.revision}
+}
+
+func (h *Hub) Current() Snapshot {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return Snapshot{Total: h.total, Level: h.pressure.level, Revision: h.pressure.revision}
 }
 
 const retention = time.Minute

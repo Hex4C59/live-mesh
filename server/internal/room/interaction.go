@@ -7,7 +7,7 @@ import (
 
 type audiencePublisher interface {
 	Update(string, map[string]interaction.Member) interaction.Snapshot
-	Total() uint64
+	Current() interaction.Snapshot
 }
 
 // SendChat never waits for a turn on the room command queue.

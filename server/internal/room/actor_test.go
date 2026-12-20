@@ -72,6 +72,40 @@ func TestHotJoinAC03AC04(t *testing.T) {
 		}
 	})
 }
+func TestRecoveryHistoryAC30AC34AC35(t *testing.T) {
+	now := time.Unix(10, 0)
+	h := history{}
+	for range 130 {
+		h.record(now, &pb.ControlEvent{Change: &pb.ControlEvent_Room{Room: &pb.RoomSnapshot{}}})
+	}
+	live := &pb.LiveSnapshot{Phase: pb.LivePhase_LIVE, LiveId: "L1"}
+	cursor := &pb.ResumeCursor{LiveId: "L1", EventSeq: 2}
+	events := h.recovery(now, cursor, live).GetBatch().GetEvents()
+	if len(events) != 128 || events[0].EventSeq != 3 || events[127].EventSeq != 130 {
+		t.Fatal("missing full ring")
+	}
+	cursor.EventSeq = 1
+	if h.recovery(now, cursor, live).Mode != pb.Recovery_SNAPSHOT {
+		t.Fatal("partial tail")
+	}
+	cursor.EventSeq = 2
+	live.LiveId = "L2"
+	if h.recovery(now, cursor, live).Mode != pb.Recovery_SNAPSHOT {
+		t.Fatal("cross live")
+	}
+	h.expire(now.Add(30 * time.Second))
+	if h.count != 0 || !h.nextExpiry().IsZero() {
+		t.Fatal("idle history retained")
+	}
+	for _, entry := range h.ring {
+		if entry.event != nil {
+			t.Fatal("payload retained")
+		}
+	}
+	if h.record(now.Add(time.Minute), &pb.ControlEvent{}) != 131 {
+		t.Fatal("sequence reused")
+	}
+}
 
 func TestJoinOrderAC07AC08(t *testing.T) {
 	for _, order := range []string{"AB", "BA", "race"} {

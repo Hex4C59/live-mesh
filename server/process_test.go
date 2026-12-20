@@ -282,7 +282,7 @@ func peerServer(t *testing.T, ctx context.Context, respond func(context.Context,
 			t.Error("invalid Connect")
 			return
 		}
-		reply := &pb.Envelope{Version: 1, RequestId: req.RequestId, SessionId: "mock-secret", Payload: &pb.Envelope_Connected{Connected: &pb.Connected{HeartbeatIntervalMs: 5000}}}
+		reply := &pb.Envelope{Version: 1, RequestId: req.RequestId, SessionId: "mock-secret", Payload: &pb.Envelope_Connected{Connected: &pb.Connected{HeartbeatIntervalMs: 5000, ResumeCredential: []byte(strings.Repeat("x", 32))}}}
 		respond(ctx, c, reply)
 	}))
 	t.Cleanup(server.Close)

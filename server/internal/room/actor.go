@@ -24,6 +24,7 @@ type Peer struct {
 
 // All payloads are immutable after a room turn. The gateway adds per-peer headers.
 type Update struct {
+	Seq       uint64
 	Requested *pb.MicRequested
 	Updated   *pb.MicUpdated
 	Seat      *pb.MicChanged
@@ -51,6 +52,8 @@ const (
 )
 
 type Command struct {
+	Recover   bool
+	Cursor    *pb.ResumeCursor
 	LiveID    string
 	Action    Action
 	RoomID    uint64
@@ -60,6 +63,9 @@ type Command struct {
 }
 
 type Result struct {
+	Seq         uint64
+	Recovery    *pb.Recovery
+	Protection  *pb.DegradationChanged
 	RetryAfter  time.Duration
 	LikeTotal   *uint64
 	LikeSummary *interaction.Summary
@@ -114,6 +120,7 @@ type command struct {
 }
 
 type Actor struct {
+	now          func() time.Time
 	interactions *interaction.Hub
 	profile      Profile
 	supportsRTC  func() bool
@@ -127,7 +134,7 @@ type Actor struct {
 }
 
 func newActor(profile Profile, interactions *interaction.Hub) *Actor {
-	return &Actor{
+	return &Actor{now: time.Now,
 		interactions: interactions,
 		profile:      profile,
 		commands:     make(chan command, 32),
@@ -139,8 +146,9 @@ func newActor(profile Profile, interactions *interaction.Hub) *Actor {
 	}
 }
 
-func New(profile Profile, media Media, interactions *interaction.Hub) *Actor {
+func New(profile Profile, media Media, interactions *interaction.Hub, now func() time.Time) *Actor {
 	a := newActor(profile, interactions)
+	a.now = now
 	a.supportsRTC = media.SupportsRTC
 	go func() {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -198,6 +206,8 @@ type member struct {
 }
 
 type state struct {
+	now               func() time.Time
+	history           history
 	joins             admission.Window
 	joinsByUser       map[string]*admission.Window
 	interactions      audiencePublisher
@@ -219,7 +229,7 @@ func (a *Actor) run() {
 	defer a.interactions.Close()
 	timer := time.NewTimer(0)
 	defer timer.Stop()
-	s := state{
+	s := state{now: a.now,
 		joinsByUser:       make(map[string]*admission.Window),
 		interactions:      a.interactions,
 		profile:           a.profile,
@@ -236,8 +246,8 @@ func (a *Actor) run() {
 		var r Result
 		before, previous := s.revision, s.live.current
 		select {
-		case now := <-s.wake(timer):
-			s.expire(now)
+		case <-s.wake(timer):
+			s.expire(s.now())
 			continue
 		case next, ok := <-a.commands:
 			if !ok {
@@ -245,13 +255,13 @@ func (a *Actor) run() {
 				return
 			}
 			c = next
-			s.expire(time.Now())
+			s.expire(s.now())
 			r = s.apply(c)
 		case c = <-a.stops:
-			s.expire(time.Now())
+			s.expire(s.now())
 			r = s.apply(c)
 		case event := <-a.events:
-			s.expire(time.Now())
+			s.expire(s.now())
 			s.consume(event)
 			if previous != s.live.current {
 				// Make admission visible before announcing LIVE. Release delivery
@@ -269,26 +279,36 @@ func (a *Actor) run() {
 			}
 			continue
 		case c = <-a.cleanup:
-			s.expire(time.Now())
+			s.expire(s.now())
 			c.peer.retired = true
 			c.peer.requests = nil
 			r = s.remove(c.peer, c.departure)
 		}
 		r.Changed = before != s.revision
+		if r.Changed {
+			s.history.record(s.now(), &pb.ControlEvent{Change: &pb.ControlEvent_Room{Room: &pb.RoomSnapshot{Roster: r.Roster}}})
+		}
 		joined := c.Action == Join && r.Changed && r.Code == "JOINED"
 		var ready chan struct{}
 		if c.Action == Join && r.Code == "JOINED" {
 			// Snapshot and subscription share a cut. Delay only the new member's
 			// batches until the join reply has entered its control queue.
-			var total uint64
+			var cut interaction.Snapshot
 			if joined {
 				ready = make(chan struct{})
-				total = s.publishAudience(ready).Total
+				cut = s.publishAudience(ready)
 			} else {
-				total = s.interactions.Total()
+				cut = s.interactions.Current()
+			}
+			r.Seq = s.history.seq
+			if c.Recover {
+				r.Recovery = s.history.recovery(s.now(), c.Cursor, r.Live)
 			}
 			if r.Live.GetPhase() == pb.LivePhase_LIVE {
-				r.LikeTotal = &total
+				r.LikeTotal = &cut.Total
+				if cut.Level != 0 {
+					r.Protection = &pb.DegradationChanged{LiveId: r.Live.LiveId, JoinedRevision: s.members[c.peer.User].joined, Revision: cut.Revision, Level: &cut.Level}
+				}
 			}
 		}
 		if c.reply != nil {
@@ -300,7 +320,7 @@ func (a *Actor) run() {
 		if r.Changed {
 			for _, m := range s.members {
 				if m.peer != c.peer && m.peer.Notify != nil {
-					m.peer.Notify(Update{Roster: r.Roster})
+					m.peer.Notify(Update{Seq: s.history.seq, Roster: r.Roster})
 				}
 			}
 		}
@@ -392,7 +412,7 @@ func (s *state) join(c command) Result {
 			return Result{Code: "INVALID_SESSION"}
 		}
 	} else {
-		now := time.Now()
+		now := s.now()
 		user := s.joinsByUser[p.User]
 		if user == nil {
 			user = &admission.Window{}
@@ -469,6 +489,7 @@ func (s *state) remove(p *Peer, exit Departure) Result {
 // Recheck deadlines before consuming an event even if the timer and input
 // were ready together. The timer also wakes an otherwise idle room.
 func (s *state) expire(now time.Time) {
+	s.history.expire(now)
 	for _, q := range s.micByUser {
 		if !q.deadline.IsZero() && !now.Before(q.deadline) {
 			if q.phase == pb.MicState_MIC_RESERVED {
@@ -490,7 +511,7 @@ func (s *state) expire(now time.Time) {
 }
 
 func (s *state) wake(timer *time.Timer) <-chan time.Time {
-	var next time.Time
+	next := s.history.nextExpiry()
 	for _, q := range s.micByUser {
 		if !q.deadline.IsZero() && (next.IsZero() || q.deadline.Before(next)) {
 			next = q.deadline
@@ -505,6 +526,6 @@ func (s *state) wake(timer *time.Timer) <-chan time.Time {
 		timer.Stop()
 		return nil
 	}
-	timer.Reset(time.Until(next))
+	timer.Reset(next.Sub(s.now()))
 	return timer.C
 }

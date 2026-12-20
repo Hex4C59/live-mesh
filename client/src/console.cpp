@@ -132,13 +132,14 @@ std::optional<std::string> Console::ReadLine() {
         DWORD available = 512;
         const auto type = GetFileType(input_);
         if (type == FILE_TYPE_PIPE) {
-            if (!PeekNamedPipe(input_, nullptr, 0, nullptr, &available, nullptr) || !available) return {};
+            if (!PeekNamedPipe(input_, nullptr, 0, nullptr, &available, nullptr)) return "quit";
+            if (!available) return {};
         } else if (type != FILE_TYPE_DISK)
             return {};
         char data[512];
         DWORD count{};
         if (!ReadFile(input_, data, std::min<DWORD>(available, sizeof(data)), &count, nullptr) || !count)
-            return {};
+            return "quit";
         buffered_.append(data, count);
         if (buffered_.size() > 16384) throw std::runtime_error("INPUT_TOO_LONG");
     }
@@ -214,6 +215,12 @@ void Console::Present(const Event& e) {
         case Kind::Profile:
             out << "ROOM_PROFILE";
             break;
+        case Kind::Reconnecting:
+            out << "RECONNECTING " << e.error;
+            break;
+        case Kind::Resumed:
+            out << "SESSION_RESUMED";
+            break;
         case Kind::Connected:
             out << "CONNECTED";
             break;
@@ -224,7 +231,8 @@ void Console::Present(const Event& e) {
             out << "LEFT";
             break;
         case Kind::Joined:
-            out << "JOINED";
+            if (!e.recovery.empty()) out << "RECOVERED mode=" << e.recovery;
+            else out << "JOINED";
             break;
         case Kind::Snapshot:
             out << "SNAPSHOT";

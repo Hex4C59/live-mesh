@@ -47,6 +47,7 @@ struct Member {
     std::string id;
     std::string nickname;
     bool host;
+    bool operator==(const Member&) const = default;
 };
 struct Broadcast {
     std::string id, phase;
@@ -135,6 +136,8 @@ enum class Kind {
     ChatBatch,
     Profile,
     Connected,
+    Reconnecting,
+    Resumed,
     Pong,
     Joined,
     Left,
@@ -163,6 +166,7 @@ struct Event {
     HeatSnapshot heat{};
     std::uint32_t level = 0, retry_after_ms = 0;
     std::chrono::microseconds round_trip{};
+    std::string recovery{};
 };
 
 class Session {
@@ -172,6 +176,10 @@ public:
     std::optional<Event> ExpireInteraction(Time now);
     const std::string& InteractionError() const { return interaction_error_; }
     static std::string Connect(std::string credential);
+    std::string BeginResume(Time now);
+    std::string Control(Time now);
+    bool Recovering() const { return frozen_.has_value() || gap_; }
+    bool Uncertain() const;
     Event Receive(const std::string& bytes, Time now);
     std::string Issue(const Command& cmd, Time now);
     std::string Poll(Time now);
@@ -187,6 +195,18 @@ public:
     bool Busy() const { return operation_.has_value(); }
 
 private:
+    struct Frozen {
+        View view;
+        std::uint64_t joined, seq;
+        std::string previous, key;
+    };
+    std::optional<Frozen> frozen_;
+    std::string credential_, last_change_, last_recovery_, refresh_;
+    std::uint64_t control_seq_ = 0, control_request_ = 0;
+    bool gap_ = false, ack_ = false;
+    Time refresh_deadline_{};
+    Event Handle(const client::v1::Envelope& msg, Time now);
+    void ValidateRecovery(const client::v1::Envelope& msg) const;
     struct PendingInteraction {
         std::string request, event_id;
         Time expires;

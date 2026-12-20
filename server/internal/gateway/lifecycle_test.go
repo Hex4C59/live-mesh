@@ -72,8 +72,8 @@ func TestDeadlinesAC04AC11(t *testing.T) {
 			}
 			got := s.run(ctx, sock, func() {})
 			checkActive(t, s, 0)
-			fresh := &session{}
-			if s.claim(fresh, "alpha") != "" || fresh.id == sid {
+			fresh := &session{out: newOutbox(func(error) {}, s.log)}
+			if _, code := s.authenticate(fresh, login("alpha")); code != "" || fresh.id == sid {
 				t.Fatal("could not reconnect after timeout")
 			}
 			s.release(fresh, "CLOSED", time.Now())
@@ -122,8 +122,8 @@ func TestRedactionAC16(t *testing.T) {
 	var log bytes.Buffer
 	s, _ := testGateway("alpha", "bravo", slog.New(slog.NewJSONHandler(&log, nil)))
 	defer s.lobby.Close()
-	x := &session{number: 1}
-	s.claim(x, "alpha")
+	x := &session{number: 1, out: newOutbox(func(error) {}, s.log)}
+	s.authenticate(x, login("alpha"))
 	defer s.release(x, "CLOSED", time.Now())
 	for _, id := range []string{"ref-alpha", "ref-bravo", "ref-" + x.id, strings.Repeat("x", 81), "req-123"} {
 		s.event(x, 0, id, "PONG")

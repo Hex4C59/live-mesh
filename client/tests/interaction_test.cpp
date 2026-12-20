@@ -29,13 +29,19 @@ struct InteractionTest : testing::Test {
                   if (fail) return std::string{};
                   return std::string(16, static_cast<char>(++seq));
               }};
-    Event receive(const pb::Envelope& e, Time now = base) {
-        return s.Receive(e.SerializeAsString(), now);
+    std::uint64_t public_seq = 0;
+    Event receive(pb::Envelope e, Time now = base) {
+        if (e.has_joined() || e.has_room_snapshot() || e.has_live_snapshot() || e.has_mic_changed())
+            e.set_event_seq(public_seq + 1);
+        auto event = s.Receive(e.SerializeAsString(), now);
+        if (e.event_seq()) ++public_seq;
+        return event;
     }
     void SetUp() override {
         auto hello = frame("connect-1");
         hello.clear_room_id();
         hello.mutable_connected()->set_heartbeat_interval_ms(5000);
+        hello.mutable_connected()->set_resume_credential(std::string(32, 'x'));
         receive(hello);
     }
     void enter(int n = 1, int revision = 2, bool live = true, std::uint64_t total = 0) {

@@ -281,7 +281,13 @@ func TestRankLateReplyAC08AC14AC15AC17(t *testing.T) {
 				return
 			}
 			switch {
+			case e.GetAckEvents() != nil:
+				if e.GetAckEvents().EventSeq != 1 {
+					t.Error("unexpected ack")
+				}
+				continue
 			case e.GetJoinRoom() != nil:
+				e.EventSeq = 1
 				e.Payload = &pb.Envelope_Joined{Joined: &pb.Joined{
 					RoomTitle: "room", SelfUserId: "A",
 					Roster: &pb.Roster{Revision: 1, Members: []*pb.Member{{UserId: "A", Role: pb.Role_HOST, Nickname: "A"}}},
@@ -635,4 +641,62 @@ func TestRankOutageAC20AC21AC22(t *testing.T) {
 		t.Fatal("unreconciled heat")
 	}
 	t.Log("recovered first like once, missing 3 points after retry budget, second like persisted")
+}
+func TestRecoveryRankAC29AC35AC39AC42(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	_, ns := testdb.Redis(t)
+	url, stop := startConfigured(t, ctx, serviceDatabase(t), true, rankEnv(ns))
+	defer stop()
+	a := startConsole(t, ctx, url, testToken)
+	via, links := proxyRecovery(t, ctx, url)
+	b := startConsole(t, ctx, via, secondToken)
+	a.send(t, "join 1001")
+	a.expect(t, "JOINED")
+	b.send(t, "join 1001")
+	b.expect(t, "JOINED")
+	a.expect(t, "SNAPSHOT")
+	startProfileLive(t, a, b)
+	if remaining := time.Until(time.Now().Truncate(time.Minute).Add(time.Minute)); remaining < 5*time.Second {
+		time.Sleep(remaining + 10*time.Millisecond)
+	}
+	at := rankLike(t, "L1", 1, b, a, b)
+	checkRank(t, b, "rank", "L1", at, "1 B 1", "1 B 1")
+	checkHeat(t, b, "L1", 1, time.Time{})
+	link := <-links
+	link.up.Close()
+	a.expect(t, "SNAPSHOT", "count=1")
+	link.down.Close()
+	b.expect(t, "RECONNECTING")
+	b.expect(t, "SESSION_RESUMED")
+	b.expect(t, "RECOVERED mode=REPLAY", "total=1")
+	a.expect(t, "SNAPSHOT", "count=2")
+	expectGrant(t, b, "W1", "L1", "2")
+	checkRank(t, b, "rank", "L1", time.Time{}, "1 B 1", "1 B 1")
+	checkHeat(t, b, "L1", 1, time.Time{})
+	link = <-links
+	link.up.Close()
+	a.expect(t, "SNAPSHOT", "count=1")
+	a.send(t, "stop L1")
+	a.expect(t, "OP stop")
+	a.expect(t, "LIVE id=L1 phase=ENDED")
+	a.send(t, "start")
+	a.expect(t, "OP start L2")
+	a.expect(t, "LIVE id=L2 phase=PREPARING")
+	a.expect(t, "MOCK_ACCESS_GRANTED")
+	a.expect(t, "LIVE id=L2 phase=LIVE")
+	link.down.Close()
+	b.expect(t, "RECONNECTING")
+	b.expect(t, "SESSION_RESUMED")
+	b.expect(t, "RECOVERED mode=SNAPSHOT", "id=L2", "total=0")
+	a.expect(t, "SNAPSHOT", "count=2")
+	expectGrant(t, b, "W2", "L2", "1")
+	checkRank(t, b, "rank", "L2", time.Time{}, "", "UNRANKED")
+	b.quit(t)
+	a.expect(t, "SNAPSHOT", "count=1")
+	a.quit(t)
+	logs := stop()
+	if !strings.Contains(logs, "\"recovery_mode\":\"REPLAY\"") || !strings.Contains(logs, "\"recovery_mode\":\"SNAPSHOT\"") || !strings.Contains(logs, "\"event_seq\":6") {
+		t.Fatal("missing recovery diagnostics")
+	}
 }

@@ -1,4 +1,5 @@
 #include "livemesh/session/session.hpp"
+#include "livemesh/session/client.hpp"
 #include "livemesh/signaling/codec.hpp"
 #include <gtest/gtest.h>
 
@@ -15,6 +16,7 @@ Envelope Connected() {
     env.set_request_id("connect-1");
     env.set_session_id("session-A");
     env.mutable_connected()->set_heartbeat_interval_ms(5000);
+    env.mutable_connected()->set_resume_credential(std::string(32, 'x'));
     return env;
 }
 
@@ -26,6 +28,26 @@ void Reject(F call, const std::string& code) {
     } catch (const std::runtime_error& ex) {
         EXPECT_EQ(ex.what(), code);
     }
+}
+
+TEST(Session, ReconnectBudgetAC24) {
+    using livemesh::session::ReconnectBudget;
+    ReconnectBudget retries(start);
+    EXPECT_EQ(retries.Next(start,0ms),start+250ms);
+    EXPECT_EQ(retries.Next(start+1s,250ms),start+2250ms);
+    EXPECT_EQ(retries.Next(start+3s,1ms),start+5001ms);
+    Reject([&]{retries.Next(start+6s,0ms);},"REAUTH_REQUIRED");
+    ReconnectBudget late(start);
+    EXPECT_EQ(late.Next(start+19999ms,0ms),start+20s);
+    Reject([&]{late.Next(start+20s,0ms);},"REAUTH_REQUIRED");
+}
+
+TEST(Session, RecoveryLoginDeadlineAC24) {
+    Session s(start);
+    s.Receive(Connected().SerializeAsString(),start);
+    s.BeginResume(start+15s);
+    EXPECT_EQ(s.Next(),start+20s);
+    Reject([&]{s.Poll(start+20s);},"AUTH_TIMEOUT");
 }
 
 TEST(Session, LoginAC01) {
