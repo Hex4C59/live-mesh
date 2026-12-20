@@ -395,6 +395,168 @@ TEST_F(InteractionTest, LikeTotalsAC14AC15AC16AC17) {
     fresh.mutable_interaction_batch()->set_live_id("L2");
     EXPECT_EQ(receive(fresh).likes.total, 1u);
 }
+TEST_F(InteractionTest, PressureAC17AC18) {
+    enter();
+    auto status = [](std::uint64_t rev, unsigned level) {
+        auto e = frame("degradation-" + std::to_string(rev));
+        auto* m = e.mutable_degradation_changed();
+        m->set_live_id("L1");
+        m->set_joined_revision(2);
+        m->set_revision(rev);
+        m->set_level(level);
+        return e;
+    };
+    ASSERT_FALSE(s.Issue({Action::Rank}, base).empty());
+    ASSERT_FALSE(s.Issue({Action::Leave, 1001}, base).empty());
+    EXPECT_EQ(receive(status(1, 1)).kind, Kind::Protection);
+    EXPECT_TRUE(s.Busy());
+    EXPECT_TRUE(s.RankPending());
+    EXPECT_EQ(receive(status(1, 1)).kind, Kind::Ignored);
+    EXPECT_THROW(receive(status(1, 2)), std::runtime_error);
+    auto next = status(4, 3);
+    next.set_session_id("bad");
+    EXPECT_THROW(receive(next), std::runtime_error);
+    next = status(4, 3);
+    next.set_room_id(4);
+    EXPECT_THROW(receive(next), std::runtime_error);
+    next = status(4, 3);
+    next.mutable_degradation_changed()->set_joined_revision(1);
+    EXPECT_EQ(receive(next).kind, Kind::Ignored);
+    next.mutable_degradation_changed()->set_joined_revision(3);
+    EXPECT_THROW(receive(next), std::runtime_error);
+    next = status(4, 3);
+    next.mutable_degradation_changed()->set_live_id("L0");
+    EXPECT_EQ(receive(next).kind, Kind::Ignored);
+    EXPECT_EQ(receive(status(3, 2)).level, 2u);
+    EXPECT_EQ(receive(status(2, 3)).kind, Kind::Ignored);
+    next = status(2, 3);
+    next.mutable_degradation_changed()->set_joined_revision(3);
+    EXPECT_THROW(receive(next), std::runtime_error);
+    EXPECT_EQ(receive(status(6, 0)).kind, Kind::Protection);
+    EXPECT_EQ(receive(status(6, 0)).kind, Kind::Ignored);
+    auto left = frame("room-2");
+    left.mutable_left()->set_revision(3);
+    EXPECT_EQ(receive(left).kind, Kind::Left);
+    EXPECT_EQ(receive(status(7, 1)).kind, Kind::Ignored);
+}
+
+TEST_F(InteractionTest, RetryAdviceAC19) {
+    enter();
+    for (auto action : {Action::Rank, Action::Hot, Action::Join}) {
+        pb::Envelope request;
+        ASSERT_TRUE(request.ParseFromString(s.Issue({action, 1001}, base)));
+        pb::Envelope rejected;
+        rejected.set_request_id(request.request_id());
+        rejected.set_version(1);
+        rejected.mutable_error()->set_code("ROOM_BUSY");
+        rejected.mutable_error()->set_retry_after_ms(521);
+        EXPECT_EQ(receive(rejected).retry_after_ms, 521u);
+        EXPECT_TRUE(s.Poll(base).empty());
+    }
+}
+
+TEST_F(InteractionTest, RetryAssociationAC19) {
+    auto bad = frame("room-1");
+    bad.clear_room_id();
+    bad.clear_session_id();
+    bad.mutable_error()->set_code("ROOM_BUSY");
+    bad.mutable_error()->set_retry_after_ms(500);
+    ASSERT_FALSE(s.Issue({Action::Leave, 1001}, base).empty());
+    EXPECT_THROW(receive(bad), std::runtime_error);
+}
+
+pb::Envelope heatReply(int n) {
+    auto e = frame("hot-" + std::to_string(n));
+    e.clear_room_id();
+    auto* h = e.mutable_heat_snapshot();
+    h->set_limit(10);
+    h->set_window_start_ms(60000);
+    h->set_window_end_ms(120000);
+    h->set_as_of_ms(60100);
+    for (auto room : {2u, 10u}) {
+        auto* row = h->add_entries();
+        row->set_room_id(room);
+        row->set_live_id("L1");
+        row->set_position(h->entries_size());
+        row->set_score(8);
+    }
+    return e;
+}
+
+TEST(Heat, SnapshotAC13AC14AC15) {
+    using namespace livemesh::signaling;
+    auto valid = heatReply(1);
+    EXPECT_TRUE(std::holds_alternative<pb::Envelope>(DecodeSession(valid.SerializeAsString())));
+    for (int n = 0; n < 14; ++n) {
+        auto bad = valid;
+        auto* h = bad.mutable_heat_snapshot();
+        auto* row = h->mutable_entries(1);
+        switch (n) {
+            case 0: h->set_window_start_ms(60001); break;
+            case 1: h->set_window_end_ms(180000); break;
+            case 2: h->set_as_of_ms(120000); break;
+            case 3: h->set_limit(1); break;
+            case 4: row->set_room_id(2); break;
+            case 5: row->clear_live_id(); break;
+            case 6: row->set_position(3); break;
+            case 7: row->set_score(0); break;
+            case 8: row->set_score(9); break;
+            case 9: row->set_room_id(1); break;
+            case 10: bad.set_room_id(1001); break;
+            case 11: bad.clear_session_id(); break;
+            case 12: h->mutable_entries(0)->set_score(1ull << 53); break;
+            case 13: row->set_room_id(0); break;
+        }
+        auto result = DecodeSession(bad.SerializeAsString());
+        ASSERT_TRUE(std::holds_alternative<DecodeError>(result));
+        EXPECT_EQ(std::get<DecodeError>(result), DecodeError::InvalidEnvelope) << n;
+    }
+}
+
+TEST_F(InteractionTest, HeatIndependentAC09AC10AC11AC12AC14AC15) {
+    Command cmd{Action::Hot};
+    for (auto k : {0u, 51u}) {
+        cmd.limit = k;
+        EXPECT_TRUE(s.Issue(cmd, base).empty());
+    }
+    cmd.limit = 10;
+    pb::Envelope query;
+    ASSERT_TRUE(query.ParseFromString(s.Issue(cmd, base)));
+    EXPECT_EQ(query.request_id(), "hot-1");
+    EXPECT_EQ(query.room_id(), 0u);
+    EXPECT_EQ(query.get_hot_rooms().limit(), 10u);
+    EXPECT_TRUE(s.Issue(cmd, base).empty());
+    EXPECT_EQ(s.HeatError(), "HEAT_QUERY_PENDING");
+    enter();
+    EXPECT_FALSE(s.Issue({Action::Rank}, base).empty());
+    EXPECT_FALSE(s.ExpireHeat(base + 4999ms));
+    EXPECT_TRUE(s.ExpireHeat(base + 5s));
+    EXPECT_FALSE(s.ExpireHeat(base + 5s));
+    ASSERT_FALSE(s.Issue(cmd, base + 5s).empty());
+    EXPECT_EQ(receive(heatReply(1), base + 5s).kind, Kind::Ignored);
+    for (int n = 0; n < 4; ++n) {
+        auto bad = heatReply(2);
+        if (n == 0) bad.set_request_id("hot-3");
+        if (n == 1) bad.set_session_id("wrong");
+        if (n == 2) bad.mutable_heat_snapshot()->set_limit(50);
+        if (n == 3) {
+            bad.clear_session_id();
+            bad.mutable_error()->set_code("UNKNOWN");
+        }
+        try {
+            receive(bad, base + 5s);
+            FAIL() << n;
+        } catch (const std::runtime_error& e) {
+            EXPECT_STREQ(e.what(), n == 3 ? "INVALID_ENVELOPE" : "CORRELATION_MISMATCH");
+        }
+    }
+    auto got = receive(heatReply(2), base + 5s);
+    ASSERT_EQ(got.kind, Kind::Heat);
+    ASSERT_EQ(got.heat.entries.size(), 2u);
+    EXPECT_EQ(got.heat.entries.back().room, 10u);
+    EXPECT_TRUE(s.RankPending());
+}
+
 pb::Envelope rankReply(int n, int revision = 2) {
     auto e = frame("rank-" + std::to_string(n));
     auto* r = e.mutable_rank_snapshot();

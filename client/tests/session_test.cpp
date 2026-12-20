@@ -65,6 +65,16 @@ TEST(Session, HeartbeatAC08) {
         EXPECT_EQ(result.request, req.request_id());
     }
 }
+TEST(Session, HeartbeatTimingAC20) {
+    Session client(start);
+    client.Receive(Connected().SerializeAsString(), start);
+    Envelope req;
+    ASSERT_TRUE(req.ParseFromString(client.Poll(start + 5s)));
+    req.mutable_pong();
+    const auto pong = client.Receive(req.SerializeAsString(), start + 5s + 1234us);
+    EXPECT_EQ(pong.round_trip, 1234us);
+}
+
 TEST(Session, MismatchAC10) {
     Session client(start);
     auto reply = Connected();

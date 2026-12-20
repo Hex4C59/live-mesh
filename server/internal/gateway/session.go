@@ -27,14 +27,15 @@ const (
 
 // Each connection owns its state. Only the registry and counters are shared.
 type session struct {
-	querying atomic.Bool
-	rank     atomic.Pointer[interaction.Access]
-	reads    sync.WaitGroup
-	out      *outbox
-	peer     *room.Peer
-	number   uint64
-	user, id string
-	deadline time.Time
+	querying    atomic.Bool
+	heatPending atomic.Bool
+	rank        atomic.Pointer[interaction.Access]
+	reads       sync.WaitGroup
+	out         *outbox
+	peer        *room.Peer
+	number      uint64
+	user, id    string
+	deadline    time.Time
 }
 
 func (s *Server) claim(x *session, credential string) string {
@@ -80,6 +81,10 @@ func (s *Server) claim(x *session, credential string) string {
 		}
 		x.out.enqueue(msg, nil, u.Invalid)
 	}}
+	x.peer.Interactions.NotifyPressure = func(status *pb.DegradationChanged, invalid <-chan struct{}) {
+		x.out.status(&pb.Envelope{Version: 1, RequestId: "degradation-" + strconv.FormatUint(status.Revision, 10), SessionId: id, RoomId: s.profile.ID,
+			Payload: &pb.Envelope_DegradationChanged{DegradationChanged: status}}, invalid)
+	}
 	x.peer.Interactions.Deliver = func(b *pb.InteractionBatch, invalid <-chan struct{}) {
 		prefix := "batch-"
 		if b.Likes != nil {
@@ -205,6 +210,21 @@ func (s *Server) dispatch(ctx context.Context, x *session, req *pb.Envelope, now
 		}
 		x.out.reply(res, sent)
 		return disposition{keep: true, code: code, sent: sent, fields: fields}
+	case req.GetGetHotRooms() != nil:
+		if k := req.GetGetHotRooms().Limit; k < 1 || k > 50 {
+			return reply("INVALID_HEAT_LIMIT", true)
+		}
+		if !x.heatPending.CompareAndSwap(false, true) {
+			return reply("ROOM_BUSY", true)
+		}
+		if wait := s.hub.ReadDelay(x.user, interaction.Heat, nil); wait > 0 {
+			x.heatPending.Store(false)
+			res.Payload = &pb.Envelope_Error{Error: businessError("ROOM_BUSY", wait)}
+			return reply("ROOM_BUSY", true)
+		}
+		x.reads.Add(1)
+		go s.readHeat(ctx, x, req)
+		return disposition{keep: true, code: "HEAT_STARTED"}
 	case req.GetGetRoomRank() != nil:
 		m := req.GetGetRoomRank()
 		access, code := s.lobby.Rank(x.peer, req.RoomId, m)
@@ -220,6 +240,10 @@ func (s *Server) dispatch(ctx context.Context, x *session, req *pb.Envelope, now
 			default:
 				return reply("ROOM_BUSY", true)
 			}
+		}
+		if wait := s.hub.ReadDelay(x.user, interaction.Personal, access.Invalid); wait > 0 {
+			res.Payload = &pb.Envelope_Error{Error: businessError("ROOM_BUSY", wait)}
+			return reply("ROOM_BUSY", true)
 		}
 		x.rank.Store(&access)
 		x.reads.Add(1)
@@ -329,7 +353,7 @@ func (s *Server) roomCommand(x *session, req *pb.Envelope, sent chan struct{}) d
 			res.SessionId, res.RoomId = x.id, req.RoomId
 			res.Payload = &pb.Envelope_OperationStatus{OperationStatus: r.Operation}
 		} else if r.Roster == nil {
-			res.Payload = &pb.Envelope_Error{Error: &pb.Error{Code: r.Code}}
+			res.Payload = &pb.Envelope_Error{Error: businessError(r.Code, r.RetryAfter)}
 		} else {
 			res.SessionId, res.RoomId = x.id, req.RoomId
 			if cmd.Action == room.Join {
@@ -352,7 +376,15 @@ func (s *Server) roomCommand(x *session, req *pb.Envelope, sent chan struct{}) d
 	return disposition{code: result.Code, keep: result.Code != "INVALID_SESSION", sent: sent, fields: roomFields(req.RoomId, result)}
 }
 
-func (s *Server) run(parent context.Context, c socket) (reason string) {
+func businessError(code string, delay time.Duration) *pb.Error {
+	e := &pb.Error{Code: code}
+	if delay > 0 {
+		e.RetryAfterMs = new(uint32((delay + time.Millisecond - 1) / time.Millisecond))
+	}
+	return e
+}
+
+func (s *Server) run(parent context.Context, c socket, releaseSlot func()) (reason string) {
 	ctx, stop := context.WithCancelCause(parent)
 	x := &session{number: s.serial.Add(1), deadline: time.Now().Add(authWait)}
 	x.out = newOutbox(stop, s.log.With("connection", x.number))
@@ -373,6 +405,7 @@ func (s *Server) run(parent context.Context, c socket) (reason string) {
 		x.reads.Wait()
 		<-x.out.done
 		r := s.release(x, reason, at)
+		x.out.report()
 		var detail []any
 		if r.Changed {
 			detail = roomFields(s.profile.ID, r)
@@ -419,7 +452,11 @@ func (s *Server) run(parent context.Context, c socket) (reason string) {
 				last = ""
 			}
 		}
+		authenticating := x.id == ""
 		response := s.dispatch(ctx, x, req, now)
+		if authenticating {
+			releaseSlot()
+		}
 		// A successful admission survives a lost reply. Account for it even
 		// when the writer times out before the private receipt reaches its peer.
 		if response.keep {

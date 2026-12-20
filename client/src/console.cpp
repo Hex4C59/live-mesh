@@ -38,8 +38,8 @@ std::optional<Command> Parse(const std::string& line) {
         if (input.get() == ' ') std::getline(input, command.text);
         return command;
     }
-    if (verb == "rank") {
-        Command cmd{Action::Rank};
+    if (verb == "rank" || verb == "hot") {
+        Command cmd{verb == "hot" ? Action::Hot : Action::Rank};
         if (!(input >> number)) return cmd;
         auto* end = number.data() + number.size();
         auto [ptr, err] = std::from_chars(number.data(), end, cmd.limit);
@@ -76,7 +76,7 @@ std::optional<Command> Parse(const std::string& line) {
         }
     }
     Print(
-        "COMMANDS  chat <text> | like | rank [K] | get-room <room> | join <room> [nickname] | leave <room> | start | stop <live_id> | "
+        "COMMANDS  chat <text> | like | rank [K] | hot [K] | get-room <room> | join <room> [nickname] | leave <room> | start | stop <live_id> | "
         "op <operation_id> | watch-status <watch_id> | mic-apply <live> | mic-approve <live> <id> | mic-reject <live> <id> | "
         "mic-leave <live> <id> | mic-status <id> | quit");
     return {};
@@ -158,6 +158,24 @@ std::optional<Command> Console::ReadCommand() {
 void Console::Present(const Event& e) {
     std::ostringstream out;
     switch (e.kind) {
+        case Kind::Protection:
+            if (e.level == 0) {
+                out << "RESUMED level=0";
+            } else {
+                out << "DEGRADED level=" << e.level << " rank_interval_ms=1000 hot_interval_ms=1000";
+                if (e.level >= 2) out << " like=paused";
+                if (e.level >= 3) out << " chat=paused";
+            }
+            break;
+        case Kind::Heat: {
+            const auto& h = e.heat;
+            out << "HOT start_ms=" << h.start << " end_ms=" << h.end << " as_of_ms=" << h.as_of_ms
+                << " count=" << h.entries.size();
+            for (const auto& row : h.entries)
+                out << "\n" << row.position << " room=" << row.room << " live=" << row.live
+                    << " score=" << row.score;
+            break;
+        }
         case Kind::Rank: {
             const auto& r = e.rank;
             out << "RANK live=" << r.live << " version=" << r.version << " as_of_ms=" << r.as_of_ms
@@ -213,6 +231,11 @@ void Console::Present(const Event& e) {
             break;
         case Kind::Rejected:
             out << "REJECTED " << e.error;
+            if (e.retry_after_ms) {
+                const auto operation = e.request.starts_with("hot-") ? "hot" :
+                                       e.request.starts_with("rank-") ? "rank" : "join";
+                out << " action=" << operation << " retry_after_ms=" << e.retry_after_ms;
+            }
             break;
         case Kind::Live:
             out << "LIVE id=" << e.view.live.id << " phase=" << e.view.live.phase
@@ -248,7 +271,8 @@ void Console::Present(const Event& e) {
         case Kind::Ignored:
             return;
     }
-    if (e.kind != Kind::Rank && !e.request.empty()) out << " " << e.request;
+    if (e.kind != Kind::Rank && e.kind != Kind::Heat && !e.request.empty()) out << " " << e.request;
+    if (e.kind == Kind::Pong) out << " rtt_us=" << e.round_trip.count();
     if (e.kind == Kind::Profile)
         out << " room=" << e.profile.room << " title=" << std::quoted(e.profile.title)
             << " owner=" << e.profile.owner << " profile_version=" << e.profile.version;

@@ -83,8 +83,8 @@ func TestReplayAC07AC08AC09(t *testing.T) {
 		check("CHAT_DUPLICATE", 1, "好")
 		time.Sleep(time.Nanosecond)
 		check("CHAT_ACCEPTED", 1, "好")
-		if len(h.events) != 6 {
-			t.Fatal("wrong accepted count", len(h.events))
+		if len(h.events.items) != 6 {
+			t.Fatal("wrong accepted count", len(h.events.items))
 		}
 	})
 }
@@ -102,25 +102,57 @@ func TestConcurrentReplayAC08(t *testing.T) {
 	for c := range ch {
 		counts[c]++
 	}
-	if counts["CHAT_ACCEPTED"] != 1 || counts["CHAT_DUPLICATE"] != 9 || len(h.events) != 1 {
+	if counts["CHAT_ACCEPTED"] != 1 || counts["CHAT_DUPLICATE"] != 9 || len(h.events.items) != 1 {
 		t.Fatal(counts)
+	}
+}
+
+func TestHotIngressIsolationAC09AC12(t *testing.T) {
+	h := fixture()
+	send(h, "B", 1, "old")
+	like(h, "B", 1)
+	h.Update("", nil)
+	if len(h.events.items) != 0 || len(h.likes.items) != 0 {
+		t.Fatal("closed live still occupies new ingress capacity")
+	}
+}
+
+func TestIngressAgeAC09(t *testing.T) {
+	q := newIngress(32)
+	start := time.Now()
+	for n := range 32 {
+		if !q.push(event{at: start.Add(time.Duration(n) * time.Millisecond), size: 3}) {
+			t.Fatal(n)
+		}
+	}
+	now := start.Add(200 * time.Millisecond)
+	if q.push(event{}) || q.bytes != 96 || q.full != 1 || q.age(now) != 200*time.Millisecond {
+		t.Fatal("bad full queue")
+	}
+	q.pop(now)
+	if q.bytes != 93 || q.age(now) != 199*time.Millisecond {
+		t.Fatal("incorrect head")
+	}
+	q.reset(now)
+	if q.bytes != 0 || q.age(now) != 0 || q.peakCount != 32 || q.peakBytes != 96 || q.maxWait != 200*time.Millisecond {
+		t.Fatal("bad summary")
 	}
 }
 
 func TestBusyAC22(t *testing.T) {
 	h := fixture()
-	if cap(h.events) != 32 {
-		t.Fatal(cap(h.events))
+	if cap(h.events.items) != 32 {
+		t.Fatal(cap(h.events.items))
 	}
-	h.events = make(chan event, 1)
+	h.events = newIngress(1)
 	if send(h, "B", 1, "a") != "CHAT_ACCEPTED" || send(h, "B", 2, "b") != "CHAT_BUSY" {
 		t.Fatal("admission")
 	}
-	<-h.events
+	h.events.pop(time.Now())
 	if send(h, "B", 2, "b") != "CHAT_ACCEPTED" {
 		t.Fatal("retry")
 	}
-	<-h.events
+	h.events.pop(time.Now())
 	if send(h, "B", 3, "c") != "CHAT_ACCEPTED" {
 		t.Fatal("busy charged")
 	}

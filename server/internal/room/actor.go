@@ -8,6 +8,7 @@ import (
 	"unicode"
 
 	pb "github.com/Hex4C59/live-mesh/generated/go/client/v1"
+	"github.com/Hex4C59/live-mesh/server/internal/admission"
 	"github.com/Hex4C59/live-mesh/server/internal/interaction"
 )
 
@@ -59,6 +60,7 @@ type Command struct {
 }
 
 type Result struct {
+	RetryAfter  time.Duration
 	LikeTotal   *uint64
 	LikeSummary *interaction.Summary
 	Seat        *pb.MicChanged
@@ -196,6 +198,8 @@ type member struct {
 }
 
 type state struct {
+	joins             admission.Window
+	joinsByUser       map[string]*admission.Window
 	interactions      audiencePublisher
 	profile           Profile
 	seatRevision      uint64
@@ -216,6 +220,7 @@ func (a *Actor) run() {
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	s := state{
+		joinsByUser:       make(map[string]*admission.Window),
 		interactions:      a.interactions,
 		profile:           a.profile,
 		micByID:           make(map[string]*micApplication),
@@ -387,6 +392,17 @@ func (s *state) join(c command) Result {
 			return Result{Code: "INVALID_SESSION"}
 		}
 	} else {
+		now := time.Now()
+		user := s.joinsByUser[p.User]
+		if user == nil {
+			user = &admission.Window{}
+		}
+		if delay := max(user.Delay(now, 10), s.joins.Delay(now, 20)); delay > 0 {
+			return Result{Code: "ROOM_BUSY", RetryAfter: delay}
+		}
+		s.joinsByUser[p.User] = user
+		user.Record(now)
+		s.joins.Record(now)
 		role := pb.Role_VIEWER
 		if p.User == s.profile.Owner {
 			role = pb.Role_HOST

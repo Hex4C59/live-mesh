@@ -6,10 +6,87 @@ namespace {
 using livemesh::client::v1::Envelope;
 using livemesh::signaling::DecodeError;
 
+TEST(Signaling, HotStatusAC17AC18) {
+    using namespace livemesh::signaling;
+    Envelope e;
+    e.set_version(1);
+    e.set_request_id("degradation-1");
+    e.set_room_id(1001);
+    e.set_session_id("s");
+    auto* m = e.mutable_degradation_changed();
+    m->set_live_id("L1");
+    m->set_joined_revision(2);
+    m->set_revision(1);
+    const auto valid = [&] {
+        return std::holds_alternative<Envelope>(DecodeSession(e.SerializeAsString() + "\xa0\x06\x01"));
+    };
+    EXPECT_FALSE(valid());
+    for (auto n : {0u, 1u, 2u, 3u, 4u}) {
+        m->set_level(n);
+        EXPECT_EQ(valid(), n <= 3);
+    }
+    m->set_level(1);
+    m->clear_revision();
+    EXPECT_FALSE(valid());
+    m->set_revision(1);
+    m->clear_joined_revision();
+    EXPECT_FALSE(valid());
+    m->set_joined_revision(2);
+    m->clear_live_id();
+    EXPECT_FALSE(valid());
+}
+
+TEST(Signaling, HotRetryAC03AC19) {
+    Envelope e;
+    e.set_version(1);
+    e.set_request_id("join-1");
+    auto* err = e.mutable_error();
+    err->set_code("ROOM_BUSY");
+    const auto accepted = [&] {
+        return std::holds_alternative<Envelope>(livemesh::signaling::DecodeSession(e.SerializeAsString()));
+    };
+    EXPECT_TRUE(accepted());
+    for (const auto ms : {0, 1, 1000, 1001}) {
+        err->DiscardUnknownFields();
+        err->GetReflection()->MutableUnknownFields(err)->AddVarint(2, ms);
+        EXPECT_EQ(accepted(), ms == 1 || ms == 1000) << ms;
+    }
+    err->DiscardUnknownFields();
+    err->GetReflection()->MutableUnknownFields(err)->AddVarint(2, 100);
+    err->set_code("CHAT_BUSY");
+    EXPECT_FALSE(accepted());
+    const auto* retry = err->GetDescriptor()->FindFieldByNumber(2);
+    ASSERT_NE(retry, nullptr);
+    EXPECT_EQ(retry->name(), "retry_after_ms");
+    EXPECT_TRUE(retry->has_presence());
+}
+
 TEST(Signaling, PayloadContract) {
     const auto* payload = Envelope::descriptor()->FindOneofByName("payload");
     ASSERT_NE(payload, nullptr);
-    ASSERT_EQ(payload->field_count(), 35);
+    ASSERT_EQ(payload->field_count(), 38);
+    auto* level = Envelope::descriptor()->FindFieldByNumber(84);
+    ASSERT_NE(level, nullptr);
+    EXPECT_EQ(level->name(), "degradation_changed");
+    EXPECT_EQ(level->containing_oneof(), payload);
+    ASSERT_EQ(level->message_type()->field_count(), 4);
+    EXPECT_TRUE(level->message_type()->field(3)->has_presence());
+    auto* hot = Envelope::descriptor()->FindFieldByNumber(82);
+    auto* heat = Envelope::descriptor()->FindFieldByNumber(83);
+    ASSERT_NE(hot, nullptr);
+    ASSERT_NE(heat, nullptr);
+    EXPECT_EQ(hot->name(), "get_hot_rooms");
+    EXPECT_EQ(heat->name(), "heat_snapshot");
+    EXPECT_EQ(hot->containing_oneof(), payload);
+    EXPECT_EQ(heat->containing_oneof(), payload);
+    ASSERT_EQ(hot->message_type()->field_count(), 1);
+    EXPECT_EQ(hot->message_type()->field(0)->type_name(), std::string("uint32"));
+    ASSERT_EQ(heat->message_type()->field_count(), 5);
+    auto* entries = heat->message_type()->FindFieldByNumber(5);
+    ASSERT_TRUE(entries && entries->is_repeated());
+    EXPECT_EQ(entries->message_type()->name(), "HeatEntry");
+    ASSERT_EQ(entries->message_type()->field_count(), 4);
+    EXPECT_EQ(entries->message_type()->field(3)->type_name(), std::string("uint64"));
     auto* rank = Envelope::descriptor()->FindFieldByNumber(80);
     auto* snapshot = Envelope::descriptor()->FindFieldByNumber(81);
     ASSERT_NE(rank, nullptr);
@@ -23,7 +100,7 @@ TEST(Signaling, PayloadContract) {
     EXPECT_TRUE(snapshot->message_type()->field(3)->is_repeated());
     EXPECT_EQ(snapshot->message_type()->field(4)->message_type()->name(), "RankEntry");
     EXPECT_EQ(snapshot->message_type()->field(5)->name(), "as_of_ms");
-    ASSERT_EQ(Envelope::descriptor()->field_count(), 39);
+    ASSERT_EQ(Envelope::descriptor()->field_count(), 42);
     for (int id : {12, 100}) EXPECT_EQ(Envelope::descriptor()->FindFieldByNumber(id), nullptr);
     int chat_tag = 70;
     for (const auto* name : {"send_chat", "interaction_ack", "interaction_batch", "like"}) {

@@ -4,6 +4,7 @@ import (
 	"sync"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	pb "github.com/Hex4C59/live-mesh/generated/go/client/v1"
 	"github.com/Hex4C59/live-mesh/server/internal/interaction"
@@ -13,6 +14,63 @@ import (
 func newTestActor() *Actor {
 	profile := testProfile()
 	return newActor(profile, interaction.New(profile.ID, nil))
+}
+
+func TestHotJoinAC03AC04(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := controlledActor()
+		defer a.Close()
+		join, leave := Command{RoomID: PresetID, Action: Join}, Command{RoomID: PresetID, Action: Leave}
+		visit := func(p *Peer, n int) {
+			t.Helper()
+			for range n {
+				if r := a.Apply(p, join, nil); !r.Changed {
+					t.Fatal(r.Code)
+				}
+				if r := a.Apply(p, leave, nil); !r.Changed {
+					t.Fatal(r.Code)
+				}
+			}
+		}
+		b := &Peer{User: "B"}
+		visit(b, 9)
+		tenth := a.Apply(b, join, nil)
+		if !tenth.Changed || !proto.Equal(a.Apply(b, join, nil).Roster, tenth.Roster) {
+			t.Fatal("duplicate join changed roster")
+		}
+		a.Detach(b, Departure{})
+		b = &Peer{User: "B"}
+		if r := a.Apply(b, join, nil); r.Code != "ROOM_BUSY" || r.Changed || r.Roster != nil {
+			t.Fatalf("identity budget reset: %s", r.Code)
+		}
+		bad := join
+		bad.Nickname = "\n"
+		if r := a.Apply(b, bad, nil); r.Code != "INVALID_NICKNAME" {
+			t.Fatal(r.Code)
+		}
+		p, q := &Peer{User: "A"}, &Peer{User: "C"}
+		visit(p, 8)
+		visit(q, 1)
+		replies := make(chan Result, 2)
+		for _, peer := range []*Peer{p, q} {
+			go func() { replies <- a.Apply(peer, join, nil) }()
+		}
+		winner, other := <-replies, <-replies
+		if other.Changed {
+			winner, other = other, winner
+		}
+		if !winner.Changed || winner.Roster.Revision != 39 || other.Code != "ROOM_BUSY" || other.Changed {
+			t.Fatal("last room admission not exclusive")
+		}
+		time.Sleep(999 * time.Millisecond)
+		if a.Apply(b, join, nil).Code != "ROOM_BUSY" {
+			t.Fatal("early admission")
+		}
+		time.Sleep(time.Millisecond)
+		if r := a.Apply(b, join, nil); !r.Changed || r.Roster.Revision != 40 {
+			t.Fatal("one-second expiry")
+		}
+	})
 }
 
 func TestJoinOrderAC07AC08(t *testing.T) {

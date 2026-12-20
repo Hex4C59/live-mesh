@@ -126,6 +126,17 @@ std::string Session::Issue(const Command& cmd, Time now) {
     CheckDeadline(now);
     if (!Connected() || cmd.action == Action::Quit) return {};
     if (cmd.action == Action::Chat || cmd.action == Action::Like) return SendInteraction(cmd, now);
+    if (cmd.action == Action::Hot) {
+        heat_error_.clear();
+        if (!cmd.limit || cmd.limit > 50) heat_error_ = "INVALID_HEAT_LIMIT";
+        else if (heat_) heat_error_ = "HEAT_QUERY_PENDING";
+        if (!heat_error_.empty()) return {};
+        auto msg = Request("hot-" + std::to_string(++heat_sequence_));
+        msg.set_session_id(id_);
+        msg.mutable_get_hot_rooms()->set_limit(cmd.limit);
+        heat_ = RankRequest{msg.request_id(), cmd.limit, now + 5s};
+        return msg.SerializeAsString();
+    }
     if (cmd.action == Action::Rank) {
         rank_error_.clear();
         if (!view_.room) rank_error_ = "NOT_IN_ROOM";
@@ -201,6 +212,7 @@ std::string Session::Issue(const Command& cmd, Time now) {
             break;
         case Action::Chat:
         case Action::Like:
+        case Action::Hot:
         case Action::Rank:
         case Action::GetRoom:
         case Action::Quit:
@@ -296,6 +308,39 @@ Event Session::MicUpdate(Mic next, bool requested, bool access) {
     return e;
 }
 
+bool Session::ExpireHeat(Time now) {
+    if (!heat_ || now < heat_->expires) return false;
+    heat_.reset();
+    return true;
+}
+
+Event Session::HeatReply(const Envelope& msg, Time now) {
+    const auto& request = msg.request_id();
+    if (!WasIssued(request, "hot-", heat_sequence_) || (!msg.has_error() && msg.session_id() != id_))
+        throw std::runtime_error("CORRELATION_MISMATCH");
+    if (!heat_ || heat_->request != request) return {Kind::Ignored};
+    if (ExpireHeat(now)) return {Kind::Rejected, request, {}, "HEAT_QUERY_TIMEOUT"};
+    if (msg.has_error()) {
+        const auto& code = msg.error().code();
+        if (code == "INVALID_SESSION" || code == "UNAUTHENTICATED")
+            throw std::runtime_error(code + " " + request);
+        if (code != "ROOM_BUSY" && code != "INVALID_HEAT_LIMIT" && code != "RANK_UNAVAILABLE")
+            throw std::runtime_error("INVALID_ENVELOPE");
+        heat_.reset();
+        Event rejection{Kind::Rejected, request, {}, code};
+        rejection.retry_after_ms = msg.error().retry_after_ms();
+        return rejection;
+    }
+    const auto& h = msg.heat_snapshot();
+    if (h.limit() != heat_->limit) throw std::runtime_error("CORRELATION_MISMATCH");
+    Event event{Kind::Heat, request};
+    event.heat = {h.window_start_ms(), h.window_end_ms(), h.as_of_ms(), {}};
+    for (const auto& row : h.entries())
+        event.heat.entries.push_back({row.position(), row.room_id(), row.live_id(), row.score()});
+    heat_.reset();
+    return event;
+}
+
 bool Session::ExpireRank(Time now) {
     if (!rank_ || now < rank_->expires) return false;
     rank_.reset();
@@ -317,7 +362,9 @@ Event Session::RankReply(const Envelope& msg, Time now) {
             code != "RANK_UNAVAILABLE")
             throw std::runtime_error("INVALID_ENVELOPE");
         rank_.reset();
-        return {Kind::Rejected, request, {}, code};
+        Event rejection{Kind::Rejected, request, {}, code};
+        rejection.retry_after_ms = msg.error().retry_after_ms();
+        return rejection;
     }
     const auto& r = msg.rank_snapshot();
     if (msg.room_id() != view_.room || r.live_id() != view_.live.id || r.joined_revision() != joined_ ||
@@ -343,10 +390,17 @@ Event Session::Receive(const std::string& bytes, Time now) {
 
     const auto& msg = std::get<Envelope>(result);
     const auto& request = msg.request_id();
+    if (msg.has_degradation_changed()) return Protection(msg);
+    if (msg.has_error() && msg.error().has_retry_after_ms() && !request.starts_with("hot-") &&
+        !request.starts_with("rank-") &&
+        (!operation_ || operation_->action != Action::Join || request != operation_->request))
+        throw std::runtime_error("INVALID_ENVELOPE");
     if (msg.has_interaction_batch()) return DisplayBatch(msg);
     if (msg.has_interaction_ack() ||
         (msg.has_error() && (request.starts_with("chat-") || request.starts_with("like-"))))
         return InteractionReply(msg, now);
+    if (msg.has_heat_snapshot() || (msg.has_error() && request.starts_with("hot-")))
+        return HeatReply(msg, now);
     if (msg.has_rank_snapshot() || (msg.has_error() && request.starts_with("rank-")))
         return RankReply(msg, now);
     if (msg.has_room_profile() || (msg.has_error() && request.starts_with("profile-"))) {
@@ -551,7 +605,9 @@ Event Session::Receive(const std::string& bytes, Time now) {
             !watchError && !(IsMicCommand(operation_->action) && MicError(code)))
             throw std::runtime_error("INVALID_ENVELOPE");
         operation_.reset();
-        return {Kind::Rejected, request, {}, code};
+        Event rejection{Kind::Rejected, request, {}, code};
+        rejection.retry_after_ms = msg.error().retry_after_ms();
+        return rejection;
     }
     const auto pending = std::find_if(pending_.begin(), pending_.end(), [&](const auto& item) {
         return item.first == request && now < item.second;
@@ -576,9 +632,11 @@ Event Session::Receive(const std::string& bytes, Time now) {
     }
     if (!msg.has_pong()) throw std::runtime_error("UNEXPECTED_PAYLOAD");
     if (msg.session_id() != id_) throw std::runtime_error("CORRELATION_MISMATCH");
+    Event pong{Kind::Pong, request};
+    pong.round_trip = std::chrono::duration_cast<std::chrono::microseconds>(now - (pending->second - timeout));
     pending_.erase(pending);
     expires_ = now + timeout;
-    return {Kind::Pong, request};
+    return pong;
 }
 
 bool Session::ExpireQuery(Time now) {
@@ -591,6 +649,7 @@ Time Session::Next() const {
     auto next = std::min(next_ping_, expires_);
     for (const auto* stream : {&chats_, &likes_})
         if (!stream->pending.empty()) next = std::min(next, stream->pending.front().expires);
+    if (heat_) next = std::min(next, heat_->expires);
     if (rank_) next = std::min(next, rank_->expires);
     if (query_) next = std::min(next, query_->expires);
     return operation_ ? std::min(next, operation_->expires) : next;

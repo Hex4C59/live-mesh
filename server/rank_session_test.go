@@ -88,6 +88,164 @@ func rankLike(t *testing.T, live string, total int, who *console, all ...*consol
 	return start
 }
 
+// This peer deliberately withholds the first reply while still answering pings.
+func TestHeatLateReplyAC09AC10AC11AC12AC14(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	ws, done := peerServer(t, ctx, func(ctx context.Context, c *websocket.Conn, hello *pb.Envelope) {
+		if err := send(ctx, c, hello); err != nil {
+			t.Error(err)
+			return
+		}
+		var old *pb.Envelope
+		var ping bool
+		for {
+			_, data, err := c.Read(ctx)
+			if err != nil {
+				return
+			}
+			var e pb.Envelope
+			if proto.Unmarshal(data, &e) != nil || e.SessionId != hello.SessionId || e.RoomId != 0 {
+				t.Error("invalid heat framing")
+				return
+			}
+			switch {
+			case e.GetPing() != nil:
+				ping = true
+				e.Payload = &pb.Envelope_Pong{Pong: &pb.Pong{}}
+			case e.GetGetHotRooms() != nil:
+				k := e.GetGetHotRooms().Limit
+				e.Payload = &pb.Envelope_HeatSnapshot{HeatSnapshot: &pb.HeatSnapshot{Limit: k, WindowStartMs: 60000, WindowEndMs: 120000, AsOfMs: 61000}}
+				if old == nil {
+					if k != 10 || e.RequestId != "hot-1" {
+						t.Error("first K")
+					}
+					old = &e
+					continue
+				}
+				if !ping || k != 50 || e.RequestId != "hot-2" {
+					t.Error("lost heartbeat or repeated request")
+					return
+				}
+				if err := send(ctx, c, old); err != nil {
+					t.Error(err)
+					return
+				}
+				old.SessionId = ""
+				old.Payload = &pb.Envelope_Error{Error: &pb.Error{Code: "RANK_UNAVAILABLE"}}
+				if err := send(ctx, c, old); err != nil {
+					t.Error(err)
+					return
+				}
+				e.GetHeatSnapshot().Entries = []*pb.HeatEntry{{Position: 1, RoomId: 2, LiveId: "L2", Score: 8}, {Position: 2, RoomId: 10, LiveId: "L1", Score: 8}}
+			default:
+				t.Error("unexpected command")
+				return
+			}
+			if err := send(ctx, c, &e); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	})
+	c := startConsole(t, ctx, ws, testToken)
+	for _, arg := range []string{"0", "51", "-1", "2 3", "4294967297", "x"} {
+		c.send(t, "hot "+arg)
+		c.expect(t, "COMMANDS", "hot [K]")
+	}
+	start := time.Now()
+	c.send(t, "hot")
+	c.send(t, "hot 1")
+	c.expect(t, "REJECTED HEAT_QUERY_PENDING")
+	c.expect(t, "REJECTED HEAT_QUERY_TIMEOUT")
+	if time.Since(start) < 5*time.Second {
+		t.Fatal("early timeout")
+	}
+	c.send(t, "hot 50")
+	c.expect(t, "HOT start_ms=60000", "count=2")
+	c.expect(t, "1 room=2 live=L2 score=8")
+	c.expect(t, "2 room=10 live=L1 score=8")
+	c.quit(t)
+	<-done
+}
+
+func checkHeat(t *testing.T, p *console, live string, score uint64, since time.Time) int64 {
+	t.Helper()
+	for {
+		p.send(t, "hot 1")
+		line := p.expect(t, "HOT start_ms=")
+		var start, end, at int64
+		var n int
+		if _, err := fmt.Sscanf(line, "HOT start_ms=%d end_ms=%d as_of_ms=%d count=%d", &start, &end, &at, &n); err != nil || start%60000 != 0 || end-start != 60000 || at < start || at >= end || n < 0 || n > 1 {
+			t.Fatal("window", line)
+		}
+		var got uint64
+		if n == 1 {
+			row := p.expect(t, "1 room=1001 live="+live+" score=")
+			if _, err := fmt.Sscanf(row, "1 room=1001 live="+live+" score=%d", &got); err != nil || got == 0 {
+				t.Fatal("row", row)
+			}
+		}
+		if !since.IsZero() && time.Since(since) >= time.Second {
+			t.Fatal("visibility deadline", score)
+		}
+		if score == got {
+			if !since.IsZero() {
+				t.Log("heat visible", score, time.Since(since))
+			}
+			return start
+		}
+		if since.IsZero() {
+			t.Fatalf("expected %d got %d", score, got)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// Run in one real minute across two independent processes sharing the same namespace.
+func TestHeatWindowsAC01AC03AC07AC08AC18AC19(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 105*time.Second)
+	defer cancel()
+	dsn := serviceDatabase(t)
+	r, ns := testdb.Redis(t)
+	if left := time.Until(time.Now().Truncate(time.Minute).Add(time.Minute)); left < 10*time.Second {
+		time.Sleep(left + 50*time.Millisecond)
+	}
+	url, a, b, stop := rankRoom(t, ctx, dsn, ns, true)
+	c := startConsole(t, ctx, url, thirdToken)
+	first := checkHeat(t, c, "", 0, time.Time{})
+	at := rankLike(t, "L1", 1, b, a, b)
+	checkHeat(t, c, "L1", 1, at)
+	checkRank(t, b, "rank", "L1", at, "1 B 1", "1 B 1")
+	stopFirst(t, a, b, "revision=3")
+	checkHeat(t, c, "", 0, time.Time{})
+	c.quit(t)
+	b.quit(t)
+	a.expect(t, "SNAPSHOT")
+	a.quit(t)
+	stop()
+	_, a, b, stop = rankRoom(t, ctx, dsn, ns, false)
+	defer stop()
+	if checkHeat(t, a, "", 0, time.Time{}) != first {
+		t.Fatal("restart crossed minute")
+	}
+	at = rankLike(t, "L1", 1, b, a, b)
+	checkHeat(t, b, "L1", 1, at)
+	if n := len(r.Keys(ctx, ns+":heat:v1:*:scores").Val()); n != 2 {
+		t.Fatalf("expected preserved window keys, got %d", n)
+	}
+	time.Sleep(time.Until(time.UnixMilli(first+60000)) + 40*time.Millisecond)
+	if checkHeat(t, b, "", 0, time.Time{}) != first+60000 {
+		t.Fatal("missing cut")
+	}
+	checkRank(t, b, "rank", "L1", time.Time{}, "1 B 1", "1 B 1")
+	at = rankLike(t, "L1", 2, b, a, b)
+	checkHeat(t, b, "L1", 1, at)
+	checkRank(t, b, "rank", "L1", at, "1 B 2", "1 B 2")
+	stopFirst(t, a, b, "revision=3")
+	checkHeat(t, b, "", 0, time.Time{})
+}
+
 func TestRankDisabledAC20(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 	defer cancel()
@@ -305,8 +463,10 @@ func TestRankWindowsAC01AC04AC05AC08AC11AC19AC23(t *testing.T) {
 		p.expect(t, "WATCH ", "L2 GRANTED")
 	}
 	checkRank(t, b, "rank", "L2", time.Time{}, "", "UNRANKED")
+	checkHeat(t, b, "", 0, time.Time{})
 	start = rankLike(t, "L2", 1, b, all...)
 	checkRank(t, b, "rank", "L2", start, "1 B 1", "1 B 1")
+	checkHeat(t, b, "L2", 1, start)
 	c.quit(t)
 	for _, p := range []*console{a, b} {
 		p.expect(t, "SNAPSHOT", "count=2")
@@ -379,6 +539,9 @@ func rankSwitch(t *testing.T, ns string) ([]string, func(bool)) {
 }
 
 func TestRankOutageAC20AC21AC22(t *testing.T) {
+	if left := time.Until(time.Now().Truncate(time.Minute).Add(time.Minute)); left < 10*time.Second {
+		time.Sleep(left + 100*time.Millisecond)
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 	defer cancel()
 	r, ns := testdb.Redis(t)
@@ -395,6 +558,8 @@ func TestRankOutageAC20AC21AC22(t *testing.T) {
 	checkRank(t, b, "rank", "L1", time.Time{}, "", "UNRANKED")
 	outage := func() {
 		set(false)
+		b.send(t, "hot")
+		b.expect(t, "REJECTED RANK_UNAVAILABLE")
 		b.send(t, "rank")
 		b.expect(t, "REJECTED RANK_UNAVAILABLE")
 	}
@@ -415,6 +580,7 @@ func TestRankOutageAC20AC21AC22(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	checkRank(t, b, "rank", "L1", time.Time{}, "1 B 1", "1 B 1")
+	checkHeat(t, b, "L1", 1, time.Now())
 	outage()
 	b.send(t, "chat 不保存正文")
 	b.expect(t, "CHAT_ACCEPTED")
@@ -429,6 +595,7 @@ func TestRankOutageAC20AC21AC22(t *testing.T) {
 	checkRank(t, b, "rank", "L1", time.Time{}, "1 B 1", "1 B 1")
 	start := rankLike(t, "L1", 2, b, a, b)
 	checkRank(t, b, "rank", "L1", start, "1 B 2", "1 B 2")
+	checkHeat(t, b, "L1", 2, start)
 	a.send(t, "stop L1")
 	a.expect(t, "MOCK_MIC Q1 L1 ENDED", "LIVE_ENDED")
 	a.expect(t, "OP stop L1")
@@ -463,6 +630,9 @@ func TestRankOutageAC20AC21AC22(t *testing.T) {
 		if strings.Contains(log, v) {
 			t.Fatal("unsafe diagnostics")
 		}
+	}
+	if !strings.Contains(log, `"msg":"heat_summary"`) || strings.Count(log, `"expected":5,"actual":2,"shortfall":3`) != 2 {
+		t.Fatal("unreconciled heat")
 	}
 	t.Log("recovered first like once, missing 3 points after retry budget, second like persisted")
 }

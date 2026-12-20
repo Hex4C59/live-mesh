@@ -56,6 +56,22 @@ func roomRequest(t *testing.T, c *websocket.Conn, e *pb.Envelope) *pb.Envelope {
 	return r
 }
 
+func TestHotJoinHintAC03AC04(t *testing.T) {
+	_, url := serve(t)
+	c := dial(t, url)
+	id := exchange(t, c, login("bravo")).SessionId
+	for range 10 {
+		if roomRequest(t, c, join(id, "B")).GetJoined() == nil || roomRequest(t, c, leave(id)).GetLeft() == nil {
+			t.Fatal("first ten visits")
+		}
+	}
+	rejection := roomRequest(t, c, join(id, "B")).GetError()
+	if rejection.GetCode() != "ROOM_BUSY" || rejection.GetRetryAfterMs() == 0 || rejection.GetRetryAfterMs() > 1000 {
+		t.Fatalf("missing wait: %v", rejection)
+	}
+	checkPong(t, c, id)
+}
+
 func TestRoomFirstAC01(t *testing.T) {
 	_, url := serve(t)
 	a, b := dial(t, url), dial(t, url)

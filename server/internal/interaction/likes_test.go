@@ -32,7 +32,7 @@ func TestLikeReplayAC01AC09AC11(t *testing.T) {
 	for code := range results {
 		count[code]++
 	}
-	if count["LIKE_ACCEPTED"] != 1 || count["LIKE_DUPLICATE"] != 9 || len(h.likes) != 1 {
+	if count["LIKE_ACCEPTED"] != 1 || count["LIKE_DUPLICATE"] != 9 || len(h.likes.items) != 1 {
 		t.Fatal(count)
 	}
 	if like(h, "C", 1) != "LIKE_ACCEPTED" || send(h, "B", 1, "abc") != "CHAT_DUPLICATE" || send(h, "B", 1, "def") != "CHAT_EVENT_CONFLICT" {
@@ -135,28 +135,28 @@ func TestLikeWindowAC08AC09AC10AC11(t *testing.T) {
 
 func TestLikeBusyAC20AC23(t *testing.T) {
 	h := fixture()
-	if cap(h.likes) != 32 || cap(h.events) != 32 {
+	if cap(h.likes.items) != 32 || cap(h.events.items) != 32 {
 		t.Fatal("default capacity")
 	}
-	h.likes = make(chan event, 1)
+	h.likes = newIngress(1)
 	if like(h, "B", 1) != "LIKE_ACCEPTED" || like(h, "B", 2) != "LIKE_BUSY" || h.total != 1 || h.contributions["B"] != 1 {
 		t.Fatal("admission")
 	}
-	h.events = make(chan event, 1)
+	h.events = newIngress(1)
 	if send(h, "B", 1, "chat") != "CHAT_ACCEPTED" || send(h, "B", 2, "chat") != "CHAT_BUSY" {
 		t.Fatal("chat queue")
 	}
-	<-h.likes
+	h.likes.pop(time.Now())
 	for k := byte(2); k <= 10; k++ {
 		if got := like(h, "B", k); got != "LIKE_ACCEPTED" {
 			t.Fatalf("charged refused event %d: %s", k, got)
 		}
-		<-h.likes
+		h.likes.pop(time.Now())
 	}
-	if h.board.Expected() != 13 {
+	if h.board.HeatExpected(time.Now()) != 13 || h.board.Expected() != 13 {
 		t.Fatal("busy event scored", h.board.Expected())
 	}
-	if h.total != 10 || len(h.likes) != 0 {
+	if h.total != 10 || len(h.likes.items) != 0 {
 		t.Fatal("deferred effect")
 	}
 }

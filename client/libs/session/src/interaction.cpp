@@ -145,7 +145,27 @@ Event Session::DisplayBatch(const Envelope& msg) {
     return event;
 }
 
+Event Session::Protection(const client::v1::Envelope& msg) {
+    const auto& change = msg.degradation_changed();
+    if (!Connected() || msg.session_id() != id_ || (view_.room && msg.room_id() != view_.room))
+        throw std::runtime_error("CORRELATION_MISMATCH");
+    if (!view_.room || change.joined_revision() < joined_) return {Kind::Ignored};
+    if (change.joined_revision() > joined_) throw std::runtime_error("CORRELATION_MISMATCH");
+    if (view_.live.phase != "LIVE" || change.live_id() != view_.live.id || change.revision() < pressure_revision_)
+        return {Kind::Ignored};
+    if (change.revision() == pressure_revision_ && change.level() != pressure_level_)
+        throw std::runtime_error("INVALID_ENVELOPE");
+    pressure_revision_ = change.revision();
+    if (change.level() == pressure_level_) return {Kind::Ignored};
+    pressure_level_ = change.level();
+    Event e{Kind::Protection};
+    e.level = pressure_level_;
+    return e;
+}
+
 void Session::ClearInteractions() {
+    pressure_revision_ = 0;
+    pressure_level_ = 0;
     rank_.reset();
     for (auto* stream : {&chats_, &likes_}) {
         stream->pending.clear();

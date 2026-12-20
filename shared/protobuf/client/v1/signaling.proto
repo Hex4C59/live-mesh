@@ -47,7 +47,38 @@ message Envelope {
     Like like = 73;
     GetRoomRank get_room_rank = 80;
     RankSnapshot rank_snapshot = 81;
+    GetHotRooms get_hot_rooms = 82;
+    HeatSnapshot heat_snapshot = 83;
+    DegradationChanged degradation_changed = 84;
   }
+}
+
+// Unsolicited state for exactly one room membership and live.
+message DegradationChanged {
+  string live_id = 1;
+  uint64 joined_revision = 2;
+  uint64 revision = 3;
+  optional uint32 level = 4; // 0 resumes, 1 cools reads, 2 pauses likes, 3 also pauses chat.
+}
+
+// Heat requests and replies have room_id=0. Only public live rows are returned.
+message GetHotRooms {
+  uint32 limit = 1;
+}
+
+message HeatEntry {
+  uint32 position = 1;
+  uint64 room_id = 2;
+  string live_id = 3;
+  uint64 score = 4;
+}
+
+message HeatSnapshot {
+  uint32 limit = 1;
+  int64 window_start_ms = 2;
+  int64 window_end_ms = 3;
+  int64 as_of_ms = 4;
+  repeated HeatEntry entries = 5;
 }
 
 message GetRoomRank {
@@ -335,4 +366,5 @@ message Pong {}
 
 message Error {
   string code = 1;
+  optional uint32 retry_after_ms = 2; // ROOM_BUSY for admission and rank cooldowns only.
 }

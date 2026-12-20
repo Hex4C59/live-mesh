@@ -47,6 +47,60 @@ func (holder *batches) check(t *testing.T, id int, want ...string) {
 	}
 }
 
+func TestHotRoundAC08(t *testing.T) {
+	h := New(1001, nil)
+	h.Update("L1", map[string]Member{"A": {Endpoint: &Endpoint{}, Joined: 1}, "B": {Endpoint: &Endpoint{}, Joined: 2}, "C": {Endpoint: &Endpoint{}, Joined: 3}})
+	var order string
+	for _, user := range []string{"A", "B", "C"} {
+		h.members[user].Deliver = func(*pb.InteractionBatch, <-chan struct{}) { order += user }
+	}
+	batch := func() fanout {
+		return prepareBroadcast("L1", 1, []event{{audience: h.members, message: &pb.ChatMessage{Text: "sample"}}})
+	}
+	remaining := batch().round(h.stop)
+	if order != "AB" {
+		t.Fatalf("first round delivered to %q, expected A and B", order)
+	}
+	if len(remaining.round(h.stop)) != 0 || order != "ABC" {
+		t.Fatal("missing continuation")
+	}
+	order = ""
+	remaining = batch().round(h.stop)
+	old := h.members["C"]
+	h.Update("L1", map[string]Member{"A": h.members["A"], "B": h.members["B"], "C": {Endpoint: old.Endpoint, Joined: 5}})
+	remaining.round(h.stop)
+	if order != "AB" || old.Expired.Load() != 1 {
+		t.Fatal("old delivery reached new membership")
+	}
+	order = ""
+	remaining = batch().round(h.stop)
+	h.Update("", nil)
+	remaining.round(h.stop)
+	if order != "AB" || old.Expired.Load() != 2 {
+		t.Fatal("late delivery after stop")
+	}
+}
+
+func TestHotSourceTotalsAC21(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := fixture()
+		var b, c batches
+		h.members["B"].Deliver = b.collect
+		h.members["C"].Deliver = c.collect
+		go h.Run()
+		for n := range byte(3) {
+			like(h, "B", n+1)
+			send(h, "B", n+1, "ok")
+		}
+		time.Sleep(100 * time.Millisecond)
+		synctest.Wait()
+		h.Close()
+		if h.chatBatches != (batchCounts{1, 2}) || h.likeBatches != (batchCounts{1, 2}) || len(b.data) != 2 || len(c.data) != 2 {
+			t.Fatal("source counted per recipient")
+		}
+	})
+}
+
 func TestFlushAC10(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := fixture()

@@ -156,6 +156,25 @@ DecodeResult Parse(const std::string& data) {
     if (response.request_id().empty()) return DecodeError::InvalidEnvelope;
     return response;
 }
+bool ValidHeat(const client::v1::HeatSnapshot& s) {
+    if (!s.limit() || s.limit() > 50 || s.entries_size() > static_cast<int>(s.limit()) ||
+        s.window_start_ms() <= 0 || s.window_start_ms() % 60000 ||
+        s.window_end_ms() <= s.window_start_ms() || s.window_end_ms() - s.window_start_ms() != 60000 ||
+        s.as_of_ms() < s.window_start_ms() || s.as_of_ms() >= s.window_end_ms())
+        return false;
+    std::unordered_set<std::uint64_t> rooms;
+    std::uint64_t score = 1ull << 53, room = 0;
+    for (const auto& row : s.entries()) {
+        if (!row.room_id() || row.live_id().empty() || !rooms.insert(row.room_id()).second ||
+            row.position() != rooms.size() || !row.score() || row.score() >= (1ull << 53) ||
+            row.score() > score || (row.score() == score && row.room_id() <= room))
+            return false;
+        score = row.score();
+        room = row.room_id();
+    }
+    return true;
+}
+
 bool ValidRank(const client::v1::RankSnapshot& s) {
     if (s.live_id().empty() || !s.joined_revision() || !s.limit() || s.limit() > 50 ||
         s.as_of_ms() <= 0 || s.entries_size() > static_cast<int>(s.limit()) ||
@@ -192,6 +211,19 @@ DecodeResult DecodeSession(const std::string& data) {
     auto result = Parse(data);
     const auto* response = std::get_if<Envelope>(&result);
     if (!response) return result;
+    if (response->has_degradation_changed()) {
+        const auto& status = response->degradation_changed();
+        if (!response->room_id() || response->session_id().empty() || status.live_id().empty() ||
+            !status.joined_revision() || !status.revision() || !status.has_level() || status.level() > 3 ||
+            response->request_id() != "degradation-" + std::to_string(status.revision()))
+            return DecodeError::InvalidEnvelope;
+        return result;
+    }
+    if (response->has_heat_snapshot()) {
+        if (response->room_id() || response->session_id().empty() || !ValidHeat(response->heat_snapshot()))
+            return DecodeError::InvalidEnvelope;
+        return result;
+    }
     if (response->has_rank_snapshot()) {
         if (!response->room_id() || response->session_id().empty() || !ValidRank(response->rank_snapshot()))
             return DecodeError::InvalidEnvelope;
@@ -290,7 +322,11 @@ DecodeResult DecodeSession(const std::string& data) {
         return DecodeError::UnexpectedPayload;
     if (response->room_id() != 0) return DecodeError::InvalidEnvelope;
     if (response->has_error()) {
-        if (!response->session_id().empty() || response->error().code().empty())
+        const auto& error = response->error();
+        if (error.has_retry_after_ms() &&
+            (error.code() != "ROOM_BUSY" || !error.retry_after_ms() || error.retry_after_ms() > 1000))
+            return DecodeError::InvalidEnvelope;
+        if (!response->session_id().empty() || error.code().empty())
             return DecodeError::InvalidEnvelope;
     } else if (response->session_id().empty() ||
                (response->has_connected() && response->connected().heartbeat_interval_ms() != 5000)) {

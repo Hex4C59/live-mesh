@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Hex4C59/live-mesh/server/internal/admission"
 	"github.com/Hex4C59/live-mesh/server/internal/interaction"
 	"github.com/Hex4C59/live-mesh/server/internal/ranking"
 	"github.com/Hex4C59/live-mesh/server/internal/room"
@@ -19,15 +20,19 @@ import (
 
 type ProfileQuery func(context.Context, uint64) (room.Profile, string)
 type Server struct {
+	ranks       *ranking.Service
 	query       ProfileQuery
 	profile     room.Profile
 	lobby       *room.Actor
+	hub         *interaction.Hub
 	identity    map[string]string
 	log         *slog.Logger
 	serial      atomic.Uint64
 	mu          sync.Mutex
 	active      map[string]*session
 	connections int
+	upgrades    admission.Window
+	pendingAuth int
 	stopping    bool
 	workers     sync.WaitGroup
 }
@@ -57,7 +62,7 @@ func New(profile room.Profile, query ProfileQuery, tokens Credentials, log *slog
 	}
 	interactions := interaction.New(profile.ID, ranks)
 	return &Server{
-		query: query, profile: profile, lobby: room.New(profile, media, interactions),
+		ranks: ranks, hub: interactions, query: query, profile: profile, lobby: room.New(profile, media, interactions),
 		identity: identity, active: make(map[string]*session), log: log,
 	}, nil
 }
@@ -77,16 +82,31 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "stopping", http.StatusServiceUnavailable)
 		return
 	}
+	now := time.Now()
+	if s.pendingAuth >= 8 || s.upgrades.Delay(now, 20) > 0 {
+		s.mu.Unlock()
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, "busy", http.StatusTooManyRequests)
+		return
+	}
+	s.upgrades.Record(now)
+	s.pendingAuth++
 	s.workers.Add(1)
 	s.mu.Unlock()
 	defer s.workers.Done()
+	release := sync.OnceFunc(func() {
+		s.mu.Lock()
+		s.pendingAuth--
+		s.mu.Unlock()
+	})
+	defer release()
 	c, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return
 	}
 	defer c.CloseNow()
 	c.SetReadLimit(65536)
-	s.run(r.Context(), c)
+	s.run(r.Context(), c, release)
 }
 
 type socket interface {
@@ -124,7 +144,8 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 	}()
 	select {
 	case remaining := <-done:
-		s.log.Info("ws", "result", "STOPPED", "connections", s.connections, "sessions", len(s.active), "members", remaining)
+		s.hub.Report(s.log)
+		s.log.Info("ws", "result", "STOPPED", "connections", s.connections, "sessions", len(s.active), "members", remaining, "pending_auth", s.pendingAuth)
 		if ctx.Err() != nil && errors.Is(err, net.ErrClosed) {
 			return nil
 		}

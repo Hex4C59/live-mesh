@@ -19,6 +19,8 @@
 | [`2026-12-20-add-live-chat/`](2026-12-20-add-live-chat/AGENTS.md) | 目录 | M2.3a 已验收的实时弹幕、三端演示和故障隔离记录，详见其内部 AGENTS.md |
 | [`2026-12-20-add-live-likes/`](2026-12-20-add-live-likes/AGENTS.md) | 目录 | M2.3b 已验收的直播点赞、三端计数校正及慢连接和存储故障验证，详见其内部 AGENTS.md |
 | [`2026-12-20-add-live-interaction-rank/`](2026-12-20-add-live-interaction-rank/AGENTS.md) | 目录 | M2.4a 已验收的本场互动榜、重启隔离及故障差额核对记录，详见其内部 AGENTS.md |
+| [`2026-12-20-add-live-heat-rank/`](2026-12-20-add-live-heat-rank/AGENTS.md) | 目录 | M2.4b 已验收的场次热度榜、设计与验证记录，详见其内部 AGENTS.md |
+| [`2026-12-20-protect-hot-rooms/`](2026-12-20-protect-hot-rooms/AGENTS.md) | 目录 | M2.5 已验收的热点房间保护、设计与验证记录，详见其内部 AGENTS.md |
 
 ## 模块约束
 

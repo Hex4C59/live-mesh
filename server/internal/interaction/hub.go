@@ -2,6 +2,7 @@
 package interaction
 
 import (
+	"log/slog"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -14,6 +15,7 @@ import (
 // Endpoint belongs to exactly one authenticated connection. Deliver is nonblocking.
 type Endpoint struct {
 	Expired, LikesExpired atomic.Uint64
+	NotifyPressure        func(*pb.DegradationChanged, <-chan struct{})
 	Deliver               func(*pb.InteractionBatch, <-chan struct{})
 }
 
@@ -42,26 +44,43 @@ type event struct {
 
 // Hub serializes eligibility changes and admission. Published audiences are immutable.
 type Hub struct {
-	board                *ranking.Board
-	ranks                *ranking.Service
-	room                 uint64
-	mu                   sync.Mutex
-	live                 string
-	members              map[string]Member
-	history, likeHistory map[string][]record
-	total                uint64
-	contributions        map[string]uint64
-	likes                chan event
-	events               chan event
-	stop, done           chan struct{}
+	sampler                  *time.Ticker
+	pressure                 pressure
+	transitions              [4]uint64
+	liveChanged, joined      chan struct{}
+	chatBatches, likeBatches batchCounts
+	board                    *ranking.Board
+	ranks                    *ranking.Service
+	room                     uint64
+	mu                       sync.Mutex
+	live                     string
+	members                  map[string]Member
+	history, likeHistory     map[string][]record
+	total                    uint64
+	contributions            map[string]uint64
+	likes, events            *ingress
+	stop, done               chan struct{}
 }
 
 func New(room uint64, ranks *ranking.Service) *Hub {
-	return &Hub{
+	return &Hub{joined: make(chan struct{}, 1), liveChanged: make(chan struct{}, 1),
 		room: room, ranks: ranks, history: make(map[string][]record), likeHistory: make(map[string][]record),
 		contributions: make(map[string]uint64),
-		events:        make(chan event, 32), likes: make(chan event, 32),
+		events:        newIngress(32), likes: newIngress(32),
 		stop: make(chan struct{}), done: make(chan struct{}),
+	}
+}
+
+type batchCounts struct{ batches, merged uint64 }
+
+// Report runs after Close has joined both aggregation workers.
+func (h *Hub) Report(log *slog.Logger) {
+	log.Info("room_pressure", "level_1", h.transitions[1], "level_2", h.transitions[2], "level_3", h.transitions[3], "recoveries", h.transitions[0])
+	for name, q := range map[string]*ingress{"chat": h.events, "like": h.likes} {
+		log.Info("ingress_summary", "stream", name, "peak_count", q.peakCount, "peak_bytes", q.peakBytes, "max_wait_ms", q.maxWait.Milliseconds(), "full", q.full, "limited", q.limited, "cleared", q.cleared, "remaining", len(q.items), "remaining_bytes", q.bytes)
+	}
+	for name, c := range map[string]batchCounts{"chat": h.chatBatches, "like": h.likeBatches} {
+		log.Info("source_summary", "stream", name, "batches", c.batches, "merged", c.merged)
 	}
 }
 
@@ -100,11 +119,25 @@ func (h *Hub) Update(live string, next map[string]Member) Snapshot {
 	for user, m := range next {
 		if m.invalid == nil {
 			m.invalid = make(chan struct{})
+			if h.live == live && h.pressure.level != normal {
+				select {
+				case h.joined <- struct{}{}:
+				default:
+				}
+			}
 			next[user] = m
 		}
 	}
 	var ended *Summary
 	if h.live != live {
+		now := time.Now()
+		h.events.reset(now)
+		h.likes.reset(now)
+		h.pressure = pressure{}
+		select {
+		case h.liveChanged <- struct{}{}:
+		default:
+		}
 		if h.board != nil {
 			h.board.End(time.Now())
 		}
@@ -226,24 +259,28 @@ func (h *Hub) admit(user string, endpoint *Endpoint, room uint64, a action) stri
 	if recent >= limit {
 		return kind + "_RATE_LIMITED"
 	}
+	if h.pressure.level >= pauseChat || a.isLike && h.pressure.level >= pauseLikes {
+		queue.limited++
+		return kind + "_BUSY"
+	}
 	e := event{at: now, live: h.live, audience: h.members, size: a.size}
 	if a.isLike {
 		e.total = h.total + 1
 	} else {
 		e.message = &pb.ChatMessage{UserId: user, Text: a.text}
 	}
-	select {
-	case queue <- e:
-		history[user] = append(history[user], record{now, id, a.text})
-		if a.isLike {
-			h.total = e.total
-			h.contributions[user]++
-			h.board.Add(user, 1, now)
-		} else if !m.Host {
-			h.board.Add(user, 3, now)
-		}
-		return kind + "_ACCEPTED"
-	default:
+	if !queue.push(e) {
 		return kind + "_BUSY"
 	}
+	history[user] = append(history[user], record{now, id, a.text})
+	points := uint64(3)
+	if a.isLike {
+		h.total = e.total
+		h.contributions[user]++
+		points = 1
+	}
+	if !m.Host {
+		h.board.Add(user, points, now)
+	}
+	return kind + "_ACCEPTED"
 }

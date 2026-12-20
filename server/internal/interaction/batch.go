@@ -1,6 +1,8 @@
 package interaction
 
 import (
+	"cmp"
+	"slices"
 	"sync"
 	"time"
 
@@ -11,12 +13,13 @@ import (
 func (h *Hub) Run() {
 	defer close(h.done)
 	var workers sync.WaitGroup
+	workers.Go(h.monitor)
 	workers.Go(func() { h.aggregate(h.events, h.history, 50*time.Millisecond, 4, 768) })
 	workers.Go(func() { h.aggregate(h.likes, h.likeHistory, 100*time.Millisecond, 10, 256) })
 	workers.Wait()
 }
 
-func (h *Hub) aggregate(input <-chan event, history map[string][]record, batchWait time.Duration, maxCount, maxBytes int) {
+func (h *Hub) aggregate(input *ingress, history map[string][]record, batchWait time.Duration, maxCount, maxBytes int) {
 	timer := time.NewTimer(batchWait)
 	timer.Stop()
 	defer timer.Stop()
@@ -29,7 +32,25 @@ func (h *Hub) aggregate(input <-chan event, history map[string][]record, batchWa
 			return
 		}
 		seq++
-		broadcast(live, seq, pending)
+		counts := &h.chatBatches
+		if pending[0].message == nil {
+			counts = &h.likeBatches
+		}
+		counts.batches++
+		counts.merged += uint64(len(pending) - 1)
+		remaining := prepareBroadcast(live, seq, pending)
+		for len(remaining) > 0 {
+			remaining = remaining.round(h.stop)
+			if len(remaining) > 0 {
+				// Yield this stream between quanta. No next batch can overtake it.
+				timer.Reset(0)
+				select {
+				case <-h.stop:
+					return
+				case <-timer.C:
+				}
+			}
+		}
 		clear(pending)
 		pending = pending[:0]
 		size = 0
@@ -44,13 +65,19 @@ func (h *Hub) aggregate(input <-chan event, history map[string][]record, batchWa
 				// channels, partition the stream. Finish any earlier admission
 				// and let queued events delimit the batch before flushing.
 				h.mu.Lock()
-				empty := len(input) == 0
+				empty := len(input.items) == 0
 				h.mu.Unlock()
 				if empty {
 					flush()
 				}
 			}
-		case e := <-input:
+		case <-input.wake:
+			h.mu.Lock()
+			e, ok := input.pop(time.Now())
+			h.mu.Unlock()
+			if !ok {
+				continue
+			}
 			if live != e.live {
 				flush()
 				live, seq = e.live, 0
@@ -64,7 +91,10 @@ func (h *Hub) aggregate(input <-chan event, history map[string][]record, batchWa
 				flush()
 			}
 		}
-		if len(input) > 0 {
+		h.mu.Lock()
+		queued := len(input.items) > 0
+		h.mu.Unlock()
+		if queued {
 			timer.Stop()
 		} else if len(pending) > 0 {
 			timer.Reset(time.Until(pending[0].at.Add(batchWait)))
@@ -91,31 +121,28 @@ func (h *Hub) expiry(history map[string][]record) time.Time {
 	return next
 }
 
-func broadcast(live string, seq uint64, events []event) {
-	// A subscription, unlike a user ID, never spans leave/rejoin.
-	type recipient struct {
-		endpoint *Endpoint
-		invalid  chan struct{}
-	}
-	batches := make(map[recipient]*pb.InteractionBatch)
+type recipient struct {
+	user   string
+	member Member
+	batch  *pb.InteractionBatch
+}
+
+type fanout []recipient
+
+func prepareBroadcast(live string, seq uint64, events []event) fanout {
+	// Subscription identity changes on leave and on every live boundary.
+	bySubscription := make(map[chan struct{}]*pb.InteractionBatch)
+	var deliveries fanout
 	for _, e := range events {
-		for _, m := range e.audience {
+		for user, m := range e.audience {
 			if m.Deliver == nil {
 				continue
 			}
-			// Admission can race the LIVE announcement. Do not enqueue a batch
-			// before the corresponding control message. No socket or lock is held.
-			if m.Ready != nil {
-				select {
-				case <-m.Ready:
-				case <-m.invalid:
-				}
-			}
-			key := recipient{m.Endpoint, m.invalid}
-			b := batches[key]
+			b := bySubscription[m.invalid]
 			if b == nil {
 				b = &pb.InteractionBatch{LiveId: live, JoinedRevision: m.Joined, BatchId: seq}
-				batches[key] = b
+				bySubscription[m.invalid] = b
+				deliveries = append(deliveries, recipient{user, m, b})
 			}
 			if e.message != nil {
 				b.Chats = append(b.Chats, e.message)
@@ -128,18 +155,39 @@ func broadcast(live string, seq uint64, events []event) {
 			}
 		}
 	}
-	for key, b := range batches {
+	slices.SortFunc(deliveries, func(a, b recipient) int { return cmp.Compare(a.user, b.user) })
+	return deliveries
+}
+
+func (f fanout) round(stop <-chan struct{}) fanout {
+	n := min(len(f), 2)
+	for _, r := range f[:n] {
+		m := r.member
+		if m.Ready != nil {
+			select {
+			case <-m.Ready:
+			case <-m.invalid:
+			case <-stop:
+				return nil
+			}
+		}
 		select {
-		case <-key.invalid:
-			if b.Likes != nil {
-				key.endpoint.LikesExpired.Add(1)
+		case <-stop:
+			return nil
+		default:
+		}
+		select {
+		case <-m.invalid:
+			if r.batch.Likes != nil {
+				m.LikesExpired.Add(1)
 			} else {
-				key.endpoint.Expired.Add(1)
+				m.Expired.Add(1)
 			}
 		default:
-			key.endpoint.Deliver(b, key.invalid)
+			m.Deliver(r.batch, m.invalid)
 		}
 	}
+	return f[n:]
 }
 
 // The actor stops admission before shutting the worker down.
@@ -148,10 +196,4 @@ func (h *Hub) Close() {
 	h.ranks.Close()
 	close(h.stop)
 	<-h.done
-	for len(h.likes) > 0 {
-		<-h.likes
-	}
-	for len(h.events) > 0 {
-		<-h.events
-	}
 }

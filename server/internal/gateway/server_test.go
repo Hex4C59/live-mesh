@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	pb "github.com/Hex4C59/live-mesh/generated/go/client/v1"
@@ -98,6 +99,92 @@ func exchange(t *testing.T, c *websocket.Conn, env *pb.Envelope) *pb.Envelope {
 		t.Fatalf("invalid association: %v", &got)
 	}
 	return &got
+}
+
+func TestHotUpgradeAC01(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, _ := testGateway("alpha", "bravo", slog.New(slog.DiscardHandler))
+		defer s.lobby.Close()
+		// Let each attempt reach Accept and fail there. Its slot must be freed.
+		check := func(path, origin string, want int) {
+			t.Helper()
+			r := httptest.NewRequest(http.MethodGet, path, nil)
+			if origin != "" {
+				r.Header.Set("Origin", origin)
+			}
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, r)
+			if w.Code != want || (want == 429 && w.Header().Get("Retry-After") != "1") {
+				t.Fatalf("status %d retry %q, want %d", w.Code, w.Header().Get("Retry-After"), want)
+			}
+		}
+		for range 20 {
+			check("/ws", "", 426)
+		}
+		check("/bad", "", 404)
+		check("/ws", "http://localhost", 403)
+		time.Sleep(999 * time.Millisecond)
+		check("/ws", "", 429)
+		time.Sleep(time.Millisecond)
+		check("/ws", "", 426)
+	})
+}
+
+func TestHotSlotReleaseAC02(t *testing.T) {
+	s, url := serve(t)
+	for _, reason := range []string{"close", "auth_timeout"} {
+		c := dial(t, url)
+		if reason == "close" {
+			c.CloseNow()
+		} else {
+			requireClosedAfterAuthTimeout(t, c)
+		}
+		s.workers.Wait()
+		if s.pendingAuth != 0 {
+			t.Fatalf("after %s: %d pending", reason, s.pendingAuth)
+		}
+	}
+	checkPongAfter := dial(t, url)
+	checkPong(t, checkPongAfter, exchange(t, checkPongAfter, login("alpha")).SessionId)
+}
+
+func requireClosedAfterAuthTimeout(t *testing.T, c *websocket.Conn) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 7*time.Second)
+	defer cancel()
+	_, _, err := c.Read(ctx)
+	if err == nil || ctx.Err() != nil {
+		t.Fatalf("expected server authentication timeout: %v", err)
+	}
+}
+
+func TestHotPendingAC02(t *testing.T) {
+	_, url := serve(t)
+	var pending []*websocket.Conn
+	for range 8 {
+		pending = append(pending, dial(t, url))
+	}
+	blocked := func() {
+		t.Helper()
+		c, r, err := websocket.Dial(t.Context(), url, nil)
+		if err == nil {
+			c.CloseNow()
+			t.Fatal("ninth pending connection accepted")
+		}
+		if r == nil || r.StatusCode != 429 || r.Header.Get("Retry-After") != "1" {
+			t.Fatalf("expected 429 with retry hint, got %v", err)
+		}
+	}
+	blocked()
+	id := exchange(t, pending[0], login("alpha")).SessionId
+	newcomer := dial(t, url)
+	blocked()
+	reject(t, newcomer, login("alpha"), "SESSION_IN_USE")
+	next := dial(t, url)
+	reject(t, next, login("invalid"), "AUTH_FAILED")
+	dial(t, url)
+	blocked()
+	checkPong(t, pending[0], id)
 }
 
 func TestConnectAC01(t *testing.T) {
@@ -332,6 +419,11 @@ func TestStopAC15(t *testing.T) {
 	if c, _, err := websocket.Dial(t.Context(), url, nil); err == nil {
 		c.CloseNow()
 		t.Fatal("accepted after shutdown")
+	}
+	for _, key := range []string{"queue=control", "peak_bytes=", "max_wait_ms=", "remaining=0", "queue=receipt", "queue=chat", "queue=like", "merged=0", "pending_auth=0"} {
+		if !strings.Contains(log.String(), key) {
+			t.Errorf("missing metrics %s", key)
+		}
 	}
 	if !strings.Contains(log.String(), "result=STOPPED connections=0 sessions=0 members=0") {
 		t.Fatal("missing final counters")

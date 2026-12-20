@@ -57,6 +57,64 @@ func TestChatDeliveryAC01AC04AC06AC08AC21AC23AC24AC25(t *testing.T) {
 	exerciseDelivery(t, false)
 }
 
+func TestChatBudgetAC05AC06(t *testing.T) { exerciseBudget(t, false, 4096) }
+
+func exerciseBudget(t *testing.T, likes bool, limit int) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancelCause(t.Context())
+		defer cancel(nil)
+		batch := func(n uint64, size int) *pb.Envelope {
+			b := &pb.InteractionBatch{LiveId: "L1", JoinedRevision: 1, BatchId: n}
+			if likes {
+				b.Likes = &pb.LikeDelta{Delta: 1, Total: n}
+			} else {
+				b.Chats = []*pb.ChatMessage{{Text: "hello"}}
+			}
+			m := &pb.Envelope{Version: 1, RequestId: "batch", Payload: &pb.Envelope_InteractionBatch{InteractionBatch: b}}
+			m.SessionId = strings.Repeat("s", size-proto.Size(m)-3)
+			if proto.Size(m) != size {
+				t.Fatalf("fixture size %d", proto.Size(m))
+			}
+			return m
+		}
+		for _, tc := range []struct {
+			age   int
+			extra int
+			want  int
+		}{{499, 0, 2}, {500, 0, 1}, {0, 1, 1}} {
+			o := newOutbox(cancel, slog.Default())
+			o.push(batch(1, limit/2), nil)
+			time.Sleep(time.Duration(tc.age) * time.Millisecond)
+			o.push(batch(2, limit/2+tc.extra), nil)
+			o.enqueue(&pb.Envelope{RequestId: "control"}, nil, nil)
+			if first, _ := o.next(); first.message.GetRequestId() != "control" {
+				t.Fatal("control delayed")
+			}
+			for i := 1; i <= tc.want; i++ {
+				if item, ok := o.next(); !ok || item.message.GetInteractionBatch().GetBatchId() != uint64(i) {
+					t.Fatal("lost valid backlog")
+				}
+			}
+			if _, ok := o.next(); ok {
+				t.Errorf("accepted over budget: %+v", tc)
+			}
+			o.push(batch(3, limit), nil)
+			if _, ok := o.next(); !ok || ctx.Err() != nil {
+				t.Fatal("capacity not released")
+			}
+		}
+		o := newOutbox(cancel, slog.Default())
+		old := make(chan struct{})
+		o.push(batch(1, limit), old)
+		close(old)
+		o.push(batch(2, limit), nil)
+		if d, ok := o.next(); !ok || d.message.GetInteractionBatch().GetBatchId() != 2 {
+			t.Error("old subscription consumed the new budget")
+		}
+	})
+}
+
 func exerciseDelivery(t *testing.T, likes bool) {
 	for _, mode := range []string{"resume", "timeout", "stop", "end", "idle"} {
 		t.Run(mode, func(t *testing.T) {
@@ -78,6 +136,18 @@ func exerciseDelivery(t *testing.T, likes bool) {
 					}
 					if s.lobby.Close() != 0 || s.connections != 0 || len(s.active) != 0 {
 						t.Fatal("leaked connection")
+					}
+					if mode == "resume" {
+						kind := "chat"
+						if likes {
+							kind = "like"
+						}
+						for line := range strings.Lines(logs.String()) {
+							if strings.Contains(line, "connection=3 queue="+kind+" ") && strings.Contains(line, "peak_count=2 ") && strings.Contains(line, "drop_count=1 ") && strings.Contains(line, "remaining=0") {
+								return
+							}
+						}
+						t.Error("missing recipient peak, drop reason or final balance")
 					}
 				}()
 				a.exchange(join(a.sid, "A"))
@@ -295,6 +365,8 @@ func testInteractionFrames(t *testing.T, makeRequest func(string) *pb.Envelope, 
 			switch mode {
 			case "room":
 				r.RoomId = 0
+			case "heat-room":
+				r.RoomId = 1001
 			case "rank-live":
 				r.GetGetRoomRank().LiveId = ""
 			case "rank-join":
@@ -347,7 +419,11 @@ func testInteractionFrames(t *testing.T, makeRequest func(string) *pb.Envelope, 
 				t.Fatal(err)
 			}
 			if mode == "limit" {
-				if got := roomRead(t, c); got.RequestId != r.RequestId || got.GetError().GetCode() != "NOT_IN_ROOM" {
+				want := "NOT_IN_ROOM"
+				if r.GetGetHotRooms() != nil {
+					want = "RANK_UNAVAILABLE"
+				}
+				if got := roomRead(t, c); got.RequestId != r.RequestId || got.GetError().GetCode() != want {
 					t.Fatal(got)
 				}
 				checkPong(t, c, id)

@@ -100,9 +100,17 @@ Handle Upgrade(HINTERNET connection, const Owner& events) {
         throw std::runtime_error("UPGRADE_FAILED");
     DWORD code = 0, size = sizeof(code);
     if (!WinHttpQueryHeaders(request.get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, nullptr,
-                             &code, &size, nullptr) ||
-        code != 101)
+                             &code, &size, nullptr))
         throw std::runtime_error("UPGRADE_REJECTED");
+    if (code == 429) {
+        wchar_t retry[16]{};
+        size = sizeof(retry);
+        if (WinHttpQueryHeaders(request.get(), WINHTTP_QUERY_CUSTOM, L"Retry-After", retry, &size,
+                                nullptr) && std::wstring_view(retry) == L"1")
+            throw std::runtime_error("UPGRADE_RATE_LIMITED retry_after_ms=1000");
+        throw std::runtime_error("UPGRADE_RATE_LIMITED");
+    }
+    if (code != 101) throw std::runtime_error("UPGRADE_REJECTED");
     auto socket_owner = std::make_unique<Owner>(events);
     auto socket = Checked(
         WinHttpWebSocketCompleteUpgrade(request.get(), reinterpret_cast<DWORD_PTR>(socket_owner.get())));
@@ -145,6 +153,7 @@ void Run(const std::string& endpoint, std::string token, std::optional<unsigned>
     BeginRead(socket.get(), *events);
     while (!stop.load()) {
         while (const auto expired = state.ExpireInteraction(Clock::now())) ui.Present(*expired);
+        if (state.ExpireHeat(Clock::now())) ui.Present({Kind::Rejected, {}, {}, "HEAT_QUERY_TIMEOUT"});
         if (state.ExpireRank(Clock::now())) ui.Present({Kind::Rejected, {}, {}, "RANK_QUERY_TIMEOUT"});
         if (state.ExpireQuery(Clock::now())) ui.Present({Kind::Rejected, {}, {}, "PROFILE_QUERY_TIMEOUT"});
         auto ping = state.Poll(Clock::now());
@@ -155,6 +164,8 @@ void Run(const std::string& endpoint, std::string token, std::optional<unsigned>
                 const auto data = state.Issue(*cmd, Clock::now());
                 if (!data.empty()) {
                     Send(socket.get(), *events, data);
+                } else if (cmd->action == Action::Hot) {
+                    ui.Present({Kind::Rejected, {}, {}, state.HeatError()});
                 } else if (cmd->action == Action::Rank) {
                     ui.Present({Kind::Rejected, {}, {}, state.RankError()});
                 } else if (cmd->action == Action::Chat || cmd->action == Action::Like) {

@@ -38,7 +38,7 @@ func (r *recorder) Expire(context.Context, Identity, time.Time) error { return n
 func TestRankBatchAC04AC11AC19AC21(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := &recorder{batches: make(chan Batch, 20)}
-		s := New(r, slog.New(slog.DiscardHandler))
+		s := New(r, nil, slog.New(slog.DiscardHandler))
 		defer s.Close()
 		b := s.Start(1001, "L1")
 		b.Add("B", 3, time.Now())
@@ -77,7 +77,7 @@ func TestRankShutdownSummaryAC21AC22(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var log bytes.Buffer
 		r := &recorder{batches: make(chan Batch, 1), gate: make(chan struct{})}
-		s := New(r, slog.New(slog.NewTextHandler(&log, nil)))
+		s := New(r, nil, slog.New(slog.NewTextHandler(&log, nil)))
 		b := s.Start(1001, "L1")
 		for range 64 {
 			b.Add("B", 1, time.Now())
@@ -94,7 +94,7 @@ func TestRankShutdownSummaryAC21AC22(t *testing.T) {
 func TestRankFullAC21(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := &recorder{batches: make(chan Batch, 20), gate: make(chan struct{})}
-		s := New(r, slog.New(slog.DiscardHandler))
+		s := New(r, nil, slog.New(slog.DiscardHandler))
 		defer s.Close()
 		b := s.Start(1001, "L1")
 		for range 32 {
@@ -151,7 +151,7 @@ func TestRankRecoveryAC13AC19AC21AC22(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			var buf bytes.Buffer
 			r := &outage{fail: fail}
-			s := New(r, slog.New(slog.NewTextHandler(&buf, nil)))
+			s := New(r, nil, slog.New(slog.NewTextHandler(&buf, nil)))
 			defer s.Close()
 			b := s.Start(1001, "L1")
 			b.Add("B", 3, time.Now())
@@ -192,7 +192,7 @@ func TestRankRecoveryAC13AC19AC21AC22(t *testing.T) {
 func TestRankBlockedShutdownAC21AC22(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := &recorder{batches: make(chan Batch, 1), gate: make(chan struct{})}
-		s := New(r, slog.New(slog.DiscardHandler))
+		s := New(r, nil, slog.New(slog.DiscardHandler))
 		b := s.Start(1001, "L1")
 		b.Add("B", 3, time.Now())
 		b.End(time.Now())

@@ -127,6 +127,8 @@ func checkLikeTrace(t *testing.T, trace, mode string) {
 	}
 }
 
+func TestLikeBudgetAC05AC06(t *testing.T) { exerciseBudget(t, true, 1024) }
+
 func TestLikeQueuesAC21(t *testing.T) {
 	ctx, stop := context.WithCancelCause(t.Context())
 	defer stop(nil)
@@ -146,7 +148,7 @@ func TestLikeQueuesAC21(t *testing.T) {
 	for range 16 {
 		o.enqueue(&pb.Envelope{RequestId: "control"}, nil, nil)
 	}
-	if ctx.Err() != nil || cap(o.receipt) != 1 {
+	if ctx.Err() != nil || cap(o.receipt.items) != 1 {
 		t.Fatal("control or reply capacity")
 	}
 	o.enqueue(&pb.Envelope{}, nil, nil)

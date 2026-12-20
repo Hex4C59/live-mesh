@@ -59,3 +59,32 @@ func (s *Server) readRank(parent context.Context, x *session, req *pb.Envelope, 
 	x.out.enqueue(out, nil, a.Invalid)
 	s.event(x, 0, req.RequestId, code, "room_id", req.RoomId, "live_id", m.LiveId)
 }
+
+// Heat is tied to the authenticated session, not a room membership.
+func (s *Server) readHeat(parent context.Context, x *session, req *pb.Envelope) {
+	defer x.reads.Done()
+	ctx, cancel := context.WithTimeout(parent, time.Second)
+	defer cancel()
+	k := req.GetGetHotRooms().Limit
+	v, err := s.ranks.Hot(ctx, int(k))
+	if parent.Err() != nil {
+		x.heatPending.Store(false)
+		return
+	}
+	out := &pb.Envelope{Version: 1, RequestId: req.RequestId}
+	code := "RANK_UNAVAILABLE"
+	if err != nil || ctx.Err() != nil {
+		out.Payload = &pb.Envelope_Error{Error: &pb.Error{Code: code}}
+	} else {
+		code = "HEAT_SNAPSHOT"
+		snap := &pb.HeatSnapshot{Limit: k, WindowStartMs: v.Start, WindowEndMs: v.Start + time.Minute.Milliseconds(), AsOfMs: v.AsOf}
+		for i, row := range v.Top {
+			snap.Entries = append(snap.Entries, &pb.HeatEntry{Position: uint32(i + 1), RoomId: row.Room, LiveId: row.Live, Score: row.Score})
+		}
+		out.SessionId = x.id
+		out.Payload = &pb.Envelope_HeatSnapshot{HeatSnapshot: snap}
+	}
+	x.heatPending.Store(false)
+	x.out.enqueue(out, nil, nil)
+	s.event(x, 0, req.RequestId, code)
+}

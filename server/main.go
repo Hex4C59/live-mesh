@@ -56,7 +56,9 @@ func main() {
 	var ranks *ranking.Service
 	if store := ranking.Open(raw, ns, logger); store != nil {
 		defer store.Close()
-		ranks = ranking.New(store, logger)
+		heat := ranking.OpenHeat(raw, ns, logger)
+		defer heat.Close()
+		ranks = ranking.New(store, heat, logger)
 	}
 	g, err := gateway.New(profile, reader.Get, tokens, logger, media, ranks)
 	if err != nil {

@@ -16,4 +16,5 @@ Go 后台的内部实现。
 | [`adapters/`](adapters/AGENTS.md) | 目录 | 进程内模拟发布、观看、麦位、换发、就绪和撤权，详见其内部 AGENTS.md |
 | [`interaction/`](interaction/AGENTS.md) | 目录 | 实时弹幕、点赞计数、分批推送、按受理计分和查榜资格，详见其内部 AGENTS.md |
 | [`redisconfig/`](redisconfig/AGENTS.md) | 目录 | Redis 连接参数与独立访问预算，详见其内部 AGENTS.md |
-| [`ranking/`](ranking/AGENTS.md) | 目录 | 按场互动排名与批次去重，详见其内部 AGENTS.md |
+| [`ranking/`](ranking/AGENTS.md) | 目录 | 按场个人榜、分钟热度榜、批次去重与分别核账，详见其内部 AGENTS.md |
+| [`admission/`](admission/AGENTS.md) | 目录 | 握手和入房共用的滑动窗口，详见其内部 AGENTS.md |

@@ -70,7 +70,7 @@ func TestDeadlinesAC04AC11(t *testing.T) {
 					return nil
 				},
 			}
-			got := s.run(ctx, sock)
+			got := s.run(ctx, sock, func() {})
 			checkActive(t, s, 0)
 			fresh := &session{}
 			if s.claim(fresh, "alpha") != "" || fresh.id == sid {
@@ -100,7 +100,7 @@ func TestWriteFailureAC12AC16(t *testing.T) {
 		send: func(e *pb.Envelope) error { sid = e.SessionId; return errors.New("write failed") },
 	}
 	for range 2 {
-		if reason := s.run(t.Context(), sock); reason != "WRITE_FAILED" || sid == "" {
+		if reason := s.run(t.Context(), sock, func() {}); reason != "WRITE_FAILED" || sid == "" {
 			t.Fatalf("session not released: %s", reason)
 		}
 		if strings.Contains(buf.String(), sid) {
@@ -163,7 +163,7 @@ func TestRoomWriteFailureAC11AC13(t *testing.T) {
 			return errors.New("write failed after admission")
 		},
 	}
-	if got := s.run(t.Context(), sock); got != "WRITE_FAILED" {
+	if got := s.run(t.Context(), sock, func() {}); got != "WRITE_FAILED" {
 		t.Fatal(got)
 	}
 	for _, v := range []uint64{2, 3} {
@@ -224,7 +224,7 @@ func TestInvalidRoomEnvelopeAC03(t *testing.T) {
 					return nil
 				},
 			}
-			if got := s.run(t.Context(), sock); got != "INVALID_ENVELOPE" {
+			if got := s.run(t.Context(), sock, func() {}); got != "INVALID_ENVELOPE" {
 				t.Fatalf("invalid room envelope: %s", got)
 			}
 			checkActive(t, s, 0)

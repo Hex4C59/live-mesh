@@ -2,6 +2,8 @@
 
 **分布式实时互动直播应用**　目标是用 Go 处理直播间、场次、权限、长连接和高并发互动，用 C/C++ 开发 Windows 主播端与观众端。客户端直接连接外部媒体服务，音视频数据不经过业务后台。
 
+> **M2.4b [场次热度榜](#场次热度榜)与 M2.5 [热点房间保护](#热点房间保护)已于 2026-12-20 验收。** 登录后输入 `hot 10` 查看当前自然分钟的直播热度。过载时先限制重复查榜，再暂停新点赞，最后暂停新弹幕。见[热度榜验证记录](openspec/changes/archive/2026-12-20-add-live-heat-rank/tasks.md#验证记录)和[热点房间验证记录](openspec/changes/archive/2026-12-20-protect-hot-rooms/tasks.md#验证记录)。
+
 > **M2.4a [本场互动榜](#本场互动榜)已于 2026-12-20 验收。** 在房成员输入 `rank` 或 `rank 1` 可看本场排名和本人名次。见[正式规格](openspec/specs/live-interaction-rank/spec.md)。[验证记录](openspec/changes/archive/2026-12-20-add-live-interaction-rank/tasks.md#验证记录)包含双端重启、三端反超与存储中断演练。
 
 > **M2.3b [直播点赞](#直播点赞)已于 2026-12-20 验收。** 获准观众可输入 `like`。三个窗口显示本批增量和本场总数，后台按人核对贡献。详见[正式规格](openspec/specs/live-likes/spec.md)和[验证与验收记录](openspec/changes/archive/2026-12-20-add-live-likes/tasks.md#验证记录)。
@@ -89,6 +91,50 @@ Windows 登录后输入 `get-room 1001`，无需进房。预期输出类似 `ROO
 
 Redis 失效时仍可按预算查库。两个存储都不可读时只使用未过期的本机缓存，现有进房和开关播沿用启动资料。重新启动仍须成功读取数据库。
 
+### 场次热度榜
+
+登录后直接输入 `hot` 或 `hot K`。默认 10 场，K 为 1 至 50 的整数。无需进房。只有当前仍在直播且在本分钟获得观众积分的场次上榜。同一观众发两条有效弹幕并点两次赞，本场增加 8 分。整分钟重新计分，个人榜 `rank` 仍整场累计。下例为演示格式，时间为 Unix 毫秒。
+
+```text
+hot 1
+HOT start_ms=1800000000000 end_ms=1800000060000 as_of_ms=1800000020000 count=1
+1 room=1001 live=L1 score=8
+```
+
+每个连接可同时查询一次个人榜和一次热度榜。重复热度查询提示 `HEAT_QUERY_PENDING`。后台读取限 1 秒，客户端等待 5 秒后提示 `HEAT_QUERY_TIMEOUT`。不会自动重试。离房不取消热度查询。
+
+房间持续拥堵时，每个登录身份对 `rank` 与 `hot` 各有一次独立的首查机会。随后同一榜每隔 1 秒可再查一次，修改 K 或重登不重置。冷却内回复 `ROOM_BUSY` 并给出剩余毫秒数。恢复正常或换场后解除。
+
+### 热度榜存储
+
+热度榜单独使用一个 Redis 连接池，窗口键为 `<namespace>:heat:v1:{<run>:<start_ms>}:scores` 和同前缀的 `:meta`。每次启动更换运行标识，旧键无需清空。两键在该分钟结束 120 秒后同时过期。已初始化的数据缺失、未完成写入或存储不可用时返回 `RANK_UNAVAILABLE`。同分按房号的数值升序排列，先筛选仍在直播的场次再截取前 K 名。
+
+热度与个人分数分别入队，首笔满 200 毫秒或攒满 32 笔刷新。窗口切换和关播也会刷新热度。两榜只重试尚未确认的批次，单次写入预算 100 毫秒，最多 5 次，总计不超过 2 秒。隔离实验中分别阻断读写后恢复，比较 `rank_summary` 和 `heat_summary` 的 `expected`、`confirmed_points`、`dropped_points`、`unconfirmed_points`、`actual` 和 `shortfall`。丢确认时先看实际读回，无法读回时差额为 `unknown`。
+
+### 本机接入限速
+
+回环后台每秒至多尝试升级 20 条连接，同时最多 8 条等待认证。超过任一限制返回 HTTP 429，建议 1 秒后手动连接。认证完成或失败、关闭、升级失败和认证超时均归还待认证名额。
+
+新入房按最近 1 秒计数，每个测试身份最多 10 次，房间合计最多 20 次。断线重登沿用同一身份的记录。合法重复加入当前房间不计费。超额保留会话，返回 `ROOM_BUSY` 和 `retry_after_ms`，等建议间隔后手动重试。心跳、离房、审批和关播不使用入房额度。
+
+### 热点房间保护
+
+`DEGRADED level=1` 表示两榜各自每秒最多查一次。第 2 档多显示 `like=paused`，第 3 档再显示 `chat=paused`。已接受的互动继续计分，忙拒绝不计。逐级恢复后显示 `RESUMED level=0`。入房或查榜收到 `REJECTED ROOM_BUSY action=... retry_after_ms=...` 时，按提示等待后手动重试。握手返回 429 时客户端显示 `UPGRADE_RATE_LIMITED` 并退出。
+
+#### 复验热点房间
+
+先按下文[房间缓存测试环境](#房间缓存测试环境)设置独立测试实例和两个可执行文件的路径。在根目录执行
+
+```powershell
+go test -count=1 -v ./server/internal/gateway ./server/internal/interaction -run 'Hot|DeliveryAC|BudgetAC'
+go test -count=1 -tags cachetest -v ./server/internal/interaction -run TestHotBoth
+go test -count=1 -tags 'sessiontest,cachetest' -timeout 120s -v ./server -run '^TestHot'
+```
+
+- **单端停读**　A、B 每人各发两条弹幕，B 再点三次赞，每次等前一批送达。C 入房取得授权后停止读回环连接。另两场用测试装配拦住 C 的第一批，分别在写满 2 秒前放行和等到超时。弹幕和点赞各留 2 批，分别限 4096、1024 字节。队首等待 500 毫秒起停止追加同类新批。
+- **公共积压**　A 发两条弹幕，第一批送达 A、B 后暂停公共消费，第二条在入口等待。每 50 毫秒采样，入口达到 16 笔或等待满 200 毫秒为高水位，每持续 300 毫秒升一档，最后一档要求弹幕积压。恢复要求至多 8 笔且等待不超过 100 毫秒，先检查弹幕，再检查两种入口，每持续 1 秒退一档。逐档测试单独暂停采样，恢复实验全程连续采样。测试装配只在同时启用两项测试标签时编入。
+- **读证据**　`timing` 分列心跳和四项控制耗时。心跳输出如 `PONG ping-1 rtt_us=320`，单位为微秒。`room_pressure` 记录档位次数，`ingress_summary` 查入口峰值和拒绝，`source_summary` 查源合批数，`delivery_summary` 按连接查队列峰值、丢弃、清理及余额。检查 `STOPPED` 的连接、会话、成员和待认证计数均为 0。参见[控制样本与验证记录](openspec/changes/archive/2026-12-20-protect-hot-rooms/tasks.md#验证记录)。
+
 ### 房间缓存测试环境
 
 只在隔离的回环实例上运行缓存集成测试。除下方的 `LIVEMESH_TEST_DATABASE_URL` 外，另设 `LIVEMESH_TEST_REDIS_URL`，例如 `redis://127.0.0.1:56192/0`。本机验证使用 PostgreSQL 17.12 和 Redis 7.0.15。测试按用例创建独立 schema 与随机缓存前缀，仅清理本例数据。普通 Go 单测不启动这两个服务。
@@ -99,7 +145,7 @@ Redis 失效时仍可按预算查库。两个存储都不可读时只使用未�
 
 ```powershell
 go test -tags 'dbtest,cachetest' -count=1 -v -run TestCommandCache ./server
-go test -tags 'sessiontest,cachetest' -count=1 -v -run 'TestConcurrentWindows|TestFailureAndShutdown|TestStartupNever|TestInteractionStorage|TestRank' ./server
+go test -tags 'sessiontest,cachetest' -count=1 -v -run 'TestConcurrentWindows|TestFailureAndShutdown|TestStartupNever|TestInteractionStorage|TestRank|TestHeat' -timeout 240s ./server
 ```
 
 在同一隔离环境中执行 `go test -count=1 -tags cachetest -v ./server/internal/ranking`，核对榜单同分顺序、写入重试、快照一致性和键过期。测试创建独立前缀，不清空整个 Redis。
@@ -220,7 +266,7 @@ $env:LIVEMESH_TOKEN = Read-Host '临时测试值 A' -MaskInput
 .\client\build\live_mesh_client.exe --endpoint ws://127.0.0.1:8787/ws --heartbeats 4
 ```
 
-正常输出依次是 `CONNECTED connect-1`、`PONG ping-1` 至 `PONG ping-4` 和 `CLOSED`，约 20 秒。省略 `--heartbeats` 会持续运行，设为 0 则登录后退出。
+正常输出依次是 `CONNECTED connect-1`、`PONG ping-1 rtt_us=...` 至 `PONG ping-4 rtt_us=...` 和 `CLOSED`，约 20 秒。省略 `--heartbeats` 会持续运行，设为 0 则登录后退出。
 
 在各自的前台终端按 Ctrl+C 退出。如果启动器屏蔽了 Ctrl+C，Windows 下可用 Ctrl+Break。自动化测试用后台参数 `-stdin-stop`，向标准输入写入一个字节或关闭输入即可请求停机。
 
@@ -436,7 +482,7 @@ Redis 不可读时提示 `RANK_UNAVAILABLE`。互动不等写榜，短时故障�
 
 若用脚本启动后台并将标准错误重定向到管道，脚本应持续读取日志。管道写满会阻塞同步日志输出，可能导致客户端等不到回复。
 
-在已配置 MinGW 路径的终端按[PostgreSQL 测试环境](#postgresql-测试环境)设置 `LIVEMESH_TEST_DATABASE_URL`。测试自备临时凭据和随机回环端口，启动真实进程及受控对端，普通 Go 测试和 CTest 不启动对端。两个可执行文件都必须存在。`sessiontest` 共 31 组，含 8 组数据库隔离、房间资料与只读查询测试、7 组会话测试、3 组房间测试、5 组场次测试、2 组观看测试、4 组麦位及身份测试、1 组三端实时弹幕测试和 1 组三端点赞测试。三客户端场景按两种地址规则分别验证满席、断开换人、观看恢复和立即重开。观看测试分别用 `path` 和 `query` 核对换发、到期、明确拒绝和未决撤权。覆盖双客户端演示、受控对端、异常断开与单侧心跳超时。
+在已配置 MinGW 路径的终端按[PostgreSQL 测试环境](#postgresql-测试环境)设置 `LIVEMESH_TEST_DATABASE_URL`。测试自备临时凭据和随机回环端口，启动真实进程及受控对端，普通 Go 测试和 CTest 不启动对端。两个可执行文件都必须存在。`sessiontest` 共 33 组，含 8 组数据库隔离、房间资料与只读查询测试、7 组会话测试、2 组升级限速与手动重试测试、3 组房间测试、5 组场次测试、2 组观看测试、4 组麦位及身份测试、1 组三端实时弹幕测试和 1 组三端点赞测试。三客户端场景按两种地址规则分别验证满席、断开换人、观看恢复和立即重开。观看测试分别用 `path` 和 `query` 核对换发、到期、明确拒绝和未决撤权。覆盖双客户端演示、受控对端、异常断开与单侧心跳超时。
 
 ```powershell
 go build -o ./out/livemesh.exe ./server

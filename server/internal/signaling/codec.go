@@ -39,7 +39,7 @@ func DecodeRequest(data []byte) (*clientv1.Envelope, error) {
 		if request.SessionId != "" || request.RoomId != 0 {
 			return nil, ErrInvalidEnvelope
 		}
-	case *clientv1.Envelope_Ping:
+	case *clientv1.Envelope_Ping, *clientv1.Envelope_GetHotRooms:
 		if request.RoomId != 0 {
 			return nil, ErrInvalidEnvelope
 		}

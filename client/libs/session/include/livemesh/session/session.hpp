@@ -22,6 +22,7 @@ enum class Action {
     Chat,
     Like,
     Rank,
+    Hot,
     GetRoom,
     Join,
     Leave,
@@ -111,7 +112,20 @@ struct RankSnapshot {
     std::optional<RankEntry> self;
 };
 
+struct HeatEntry {
+    std::uint32_t position;
+    std::uint64_t room;
+    std::string live;
+    std::uint64_t score;
+};
+struct HeatSnapshot {
+    std::int64_t start, end, as_of_ms;
+    std::vector<HeatEntry> entries;
+};
+
 enum class Kind {
+    Protection,
+    Heat,
     Rank,
     LikeAccepted,
     LikeDuplicate,
@@ -146,6 +160,9 @@ struct Event {
     ChatBatch chat{};
     LikeBatch likes{};
     RankSnapshot rank{};
+    HeatSnapshot heat{};
+    std::uint32_t level = 0, retry_after_ms = 0;
+    std::chrono::microseconds round_trip{};
 };
 
 class Session {
@@ -160,6 +177,8 @@ public:
     std::string Poll(Time now);
     Time Next() const;
     bool Connected() const { return !id_.empty(); }
+    bool ExpireHeat(Time now);
+    const std::string& HeatError() const { return heat_error_; }
     bool ExpireRank(Time now);
     bool RankPending() const { return rank_.has_value(); }
     const std::string& RankError() const { return rank_error_; }
@@ -196,6 +215,10 @@ private:
         std::uint32_t limit;
         Time expires;
     };
+    std::optional<RankRequest> heat_;
+    std::uint64_t heat_sequence_ = 0;
+    std::string heat_error_;
+    Event HeatReply(const client::v1::Envelope& msg, Time now);
     std::optional<RankRequest> rank_;
     std::uint64_t rank_sequence_ = 0;
     std::string rank_error_;
@@ -208,6 +231,9 @@ private:
     std::optional<Operation> operation_, query_;
     std::uint64_t query_sequence_ = 0;
     Event WatchUpdate(Watch next, std::uint64_t joined);
+    Event Protection(const client::v1::Envelope& msg);
+    std::uint64_t pressure_revision_ = 0;
+    std::uint32_t pressure_level_ = 0;
     std::uint64_t joined_ = 0;
     std::optional<Watch> watch_;
     bool IsHost() const;

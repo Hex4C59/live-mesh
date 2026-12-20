@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -133,6 +134,63 @@ func startConfigured(t *testing.T, ctx context.Context, dsn string, third bool, 
 	return strings.TrimSpace(strings.TrimPrefix(line, "READY ")), stop
 }
 
+func TestHotManualRetryAC19(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 7*time.Second)
+	defer cancel()
+	ws, done := peerServer(t, ctx, func(ctx context.Context, c *websocket.Conn, hello *pb.Envelope) {
+		if send(ctx, c, hello) != nil {
+			t.Error("hello")
+			return
+		}
+		for n, room := range []uint64{1001, 1002} {
+			_, data, err := c.Read(ctx)
+			var e pb.Envelope
+			if err != nil || proto.Unmarshal(data, &e) != nil || e.GetJoinRoom() == nil || e.RoomId != room {
+				t.Error("unexpected retry")
+				return
+			}
+			advice := &pb.Error{Code: "ROOM_BUSY"}
+			if n == 0 {
+				advice.RetryAfterMs = new(uint32(90))
+			}
+			if send(ctx, c, &pb.Envelope{Version: 1, RequestId: e.RequestId, Payload: &pb.Envelope_Error{Error: advice}}) != nil {
+				t.Error("reject")
+				return
+			}
+		}
+		if _, _, err := c.Read(ctx); err == nil {
+			t.Error("automatic retry")
+		}
+	})
+	p := startConsole(t, ctx, ws, testToken)
+	p.send(t, "join 1001")
+	p.expect(t, "REJECTED ROOM_BUSY action=join retry_after_ms=90 room-1")
+	time.Sleep(200 * time.Millisecond)
+	p.send(t, "join 1002")
+	if p.expect(t, "REJECTED ROOM_BUSY room-2") != "REJECTED ROOM_BUSY room-2" {
+		t.Fatal("unexpected advice")
+	}
+	p.quit(t)
+	<-done
+}
+
+func TestHotUpgradeAC01AC19(t *testing.T) {
+	for _, code := range []int{429, 403} {
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(code)
+		}))
+		defer ts.Close()
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		want := "UPGRADE_REJECTED"
+		if code == 429 {
+			want = "UPGRADE_RATE_LIMITED retry_after_ms=1000"
+		}
+		runClient(t, ctx, "ws"+strings.TrimPrefix(ts.URL, "http")+"/ws", testToken, "1", want, false)
+		cancel()
+	}
+}
+
 func clientCommand(t *testing.T, ctx context.Context, url, token, count string) *exec.Cmd {
 	t.Helper()
 	cmd := exec.CommandContext(ctx, executable(t, "LIVEMESH_CLIENT"), "--endpoint", url, "--heartbeats", count)
@@ -188,7 +246,8 @@ func TestProcessLifecycleAC05AC08AC12AC16(t *testing.T) {
 	runClient(t, ctx, url, secondToken, "1", "PONG ping-1", true)
 	runClient(t, ctx, url, "invalid-test", "0", "AUTH_FAILED connect-1", false)
 	rest, err := io.ReadAll(reader)
-	if err != nil || a.Wait() != nil || strings.Join(strings.Fields(string(rest)), " ") != "PONG ping-1 PONG ping-2 PONG ping-3 PONG ping-4 CLOSED" {
+	sequence := regexp.MustCompile(`^PONG ping-1 rtt_us=[0-9]+ PONG ping-2 rtt_us=[0-9]+ PONG ping-3 rtt_us=[0-9]+ PONG ping-4 rtt_us=[0-9]+ CLOSED$`)
+	if err != nil || a.Wait() != nil || !sequence.MatchString(strings.Join(strings.Fields(string(rest)), " ")) {
 		t.Fatal("original client lost its session")
 	}
 	t.Log(strings.TrimSpace(string(rest)))

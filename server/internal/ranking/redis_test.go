@@ -232,7 +232,7 @@ func (s *lostAck) Apply(ctx context.Context, id Identity, b Batch) error {
 func TestRankLostConfirmationAC09AC21(t *testing.T) {
 	r, _, _ := realStore(t)
 	w := &lostAck{Redis: r}
-	s := New(w, slog.New(slog.DiscardHandler))
+	s := New(w, nil, slog.New(slog.DiscardHandler))
 	b := s.Start(1001, "L1")
 	b.Add("B", 3, time.Now())
 	b.End(time.Now())

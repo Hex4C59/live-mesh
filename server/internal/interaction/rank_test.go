@@ -6,6 +6,35 @@ import (
 	"time"
 )
 
+func TestHeatWindowAC03AC04(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := fixture()
+		start := time.Now().Truncate(time.Minute).Add(time.Minute)
+		time.Sleep(time.Until(start) - time.Millisecond)
+		if send(h, "B", 1, "before") != "CHAT_ACCEPTED" {
+			t.Fatal("chat")
+		}
+		if h.board.HeatExpected(time.Now()) != 3 {
+			t.Fatal("missing minute contribution")
+		}
+		time.Sleep(time.Millisecond)
+		if send(h, "B", 1, "before") != "CHAT_DUPLICATE" || h.board.HeatExpected(start) != 0 {
+			t.Fatal("cross-window replay")
+		}
+		if like(h, "C", 1) != "LIKE_ACCEPTED" || h.board.HeatExpected(start) != 1 || h.board.Expected() != 4 {
+			t.Fatal("cross-minute accounting")
+		}
+		time.Sleep(time.Minute - time.Millisecond)
+		if like(h, "C", 1) != "LIKE_DUPLICATE" {
+			t.Fatal("early expiry")
+		}
+		time.Sleep(time.Millisecond)
+		if like(h, "C", 1) != "LIKE_ACCEPTED" || h.board.HeatExpected(time.Now()) != 1 || h.board.Expected() != 5 {
+			t.Fatal("retention")
+		}
+	})
+}
+
 func TestRankIdentityAC11AC12(t *testing.T) {
 	h := fixture()
 	first := h.board.ID
@@ -43,6 +72,9 @@ func TestRankAdmissionAC01AC02AC03AC04AC07(t *testing.T) {
 		}
 		send(h, "B", 1, "hello")
 		like(h, "B", 1)
+		if h.board.HeatExpected(time.Now()) != 10 {
+			t.Fatal("missing audience heat")
+		}
 		if h.board.Expected() != 10 {
 			t.Fatal(h.board.Expected())
 		}

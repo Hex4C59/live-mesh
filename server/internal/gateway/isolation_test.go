@@ -68,9 +68,81 @@ func (v *virtualSocket) exchange(e *pb.Envelope) *pb.Envelope {
 }
 func virtualLogin(ctx context.Context, s *Server, key string, block bool) *virtualSocket {
 	v := &virtualSocket{input: make(chan *pb.Envelope), output: make(chan *pb.Envelope, 4), block: block, done: make(chan string, 1)}
-	go func() { v.done <- s.run(ctx, v) }()
+	go func() { v.done <- s.run(ctx, v, func() {}) }()
 	v.sid = v.exchange(login(key)).SessionId
 	return v
+}
+
+func TestHotLatestAC17AC18(t *testing.T) {
+	ctx, stop := context.WithCancelCause(t.Context())
+	defer stop(nil)
+	o := newOutbox(stop, slog.Default())
+	sub := make(chan struct{})
+	offer := func(rev uint64) {
+		o.status(&pb.Envelope{Payload: &pb.Envelope_DegradationChanged{DegradationChanged: &pb.DegradationChanged{Revision: rev}}}, sub)
+	}
+	offer(1)
+	offer(3)
+	offer(2)
+	for range 16 {
+		o.enqueue(ping("s"), nil, nil)
+	}
+	if ctx.Err() != nil {
+		t.Fatal("control evicted")
+	}
+	for range 16 {
+		if d, _ := o.next(); d.message.GetPing() == nil {
+			t.Fatal("out of order")
+		}
+	}
+	if d, _ := o.next(); d.message.GetDegradationChanged().GetRevision() != 3 {
+		t.Fatal("missing latest")
+	}
+	close(sub)
+	offer(4)
+	if _, ok := o.next(); ok {
+		t.Fatal("stale status")
+	}
+}
+
+func TestHotWriteBoundaryAC07(t *testing.T) {
+	for _, delay := range []time.Duration{1999 * time.Millisecond, 2 * time.Second} {
+		synctest.Test(t, func(t *testing.T) {
+			var log bytes.Buffer
+			ctx, stop := context.WithCancelCause(t.Context())
+			o := newOutbox(stop, slog.New(slog.NewTextHandler(&log, nil)))
+			gate := make(chan struct{})
+			c := &virtualSocket{holdBatch: gate, output: make(chan *pb.Envelope, 6)}
+			go o.writeLoop(ctx, c)
+			for n := range 4 {
+				b := &pb.InteractionBatch{BatchId: uint64(n + 1), Chats: []*pb.ChatMessage{{Text: "body"}}}
+				o.push(&pb.Envelope{Payload: &pb.Envelope_InteractionBatch{InteractionBatch: b}}, nil)
+				synctest.Wait()
+			}
+			o.enqueue(ping("session"), nil, nil)
+			time.Sleep(delay)
+			synctest.Wait()
+			if delay < writeWait {
+				if ctx.Err() != nil {
+					t.Fatal("early timeout")
+				}
+				close(gate)
+				synctest.Wait()
+				if len(c.output) != 4 || (<-c.output).GetInteractionBatch().GetBatchId() != 1 || (<-c.output).GetPing() == nil {
+					t.Fatal("lost backlog or delayed control")
+				}
+				stop(nil)
+			} else {
+				if ctx.Err() == nil || context.Cause(ctx).Error() != "WRITE_FAILED" {
+					t.Fatal("expected write timeout")
+				}
+				if !strings.Contains(log.String(), "reason=write_timeout") {
+					t.Error("cannot distinguish write deadline from network failure")
+				}
+			}
+			<-o.done
+		})
+	}
 }
 
 func TestRoomIsolationAC12AC16(t *testing.T) {

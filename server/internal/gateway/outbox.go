@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -20,30 +22,92 @@ type transportLoss struct {
 func (l transportLoss) Error() string { return l.reason }
 
 type delivery struct {
+	queued  time.Time
+	size    int
 	invalid <-chan struct{}
 	message *pb.Envelope
 	sent    chan struct{} // nil for unsolicited snapshots
 }
 
-type batchQueue struct {
-	queue            chan delivery
-	dropped, expired atomic.Uint64
+type deliveryQueue struct {
+	items                                         []delivery
+	bytes, budget                                 int
+	dropped, expired                              atomic.Uint64
+	peakCount, peakBytes, full, overBytes, tooOld int
+	maxWait                                       time.Duration
 }
+
+func newQueue(count, budget int) deliveryQueue {
+	return deliveryQueue{items: make([]delivery, 0, count), budget: budget}
+}
+
+func (q *deliveryQueue) take() delivery {
+	d := q.items[0]
+	q.maxWait = max(q.maxWait, time.Since(d.queued))
+	q.bytes -= d.size
+	q.items = slices.Delete(q.items, 0, 1)
+	return d
+}
+
+func (q *deliveryQueue) offer(d delivery) bool {
+	if q.budget > 0 {
+		// A departed subscription must not consume capacity after rejoin.
+		for len(q.items) > 0 && ended(q.items[0].invalid) {
+			q.take()
+			q.expired.Add(1)
+		}
+		if ended(d.invalid) {
+			q.expired.Add(1)
+			return false
+		}
+		if d.size+q.bytes > q.budget {
+			q.overBytes++
+			q.dropped.Add(1)
+			return false
+		}
+		if len(q.items) > 0 && d.queued.Sub(q.items[0].queued) >= 500*time.Millisecond {
+			q.tooOld++
+			q.dropped.Add(1)
+			return false
+		}
+	}
+	if len(q.items) == cap(q.items) {
+		q.full++
+		q.dropped.Add(1)
+		return false
+	}
+	q.items = append(q.items, d)
+	q.bytes += d.size
+	q.peakCount = max(q.peakCount, len(q.items))
+	q.peakBytes = max(q.peakBytes, q.bytes)
+	return true
+}
+
+func ended(invalid <-chan struct{}) bool {
+	select {
+	case <-invalid:
+		return true
+	default:
+		return false
+	}
+}
+
 type outbox struct {
-	control     chan delivery
-	receipt     chan delivery
-	chat, likes batchQueue
-	wake        chan struct{}
-	cancel      context.CancelCauseFunc
-	done        chan struct{}
-	turn        int // writer only
-	log         *slog.Logger
+	mu                                    sync.Mutex
+	control, receipt, chat, likes, notice deliveryQueue
+	noticeSub                             <-chan struct{}
+	noticeVersion                         uint64
+	wake                                  chan struct{}
+	cancel                                context.CancelCauseFunc
+	done                                  chan struct{}
+	turn                                  int // writer only
+	log                                   *slog.Logger
 }
 
 func newOutbox(cancel context.CancelCauseFunc, log *slog.Logger) *outbox {
 	return &outbox{
-		control: make(chan delivery, 16), receipt: make(chan delivery, 1),
-		chat: batchQueue{queue: make(chan delivery, 2)}, likes: batchQueue{queue: make(chan delivery, 2)}, wake: make(chan struct{}, 1),
+		notice: newQueue(1, 0), control: newQueue(16, 0), receipt: newQueue(1, 0),
+		chat: newQueue(2, 4096), likes: newQueue(2, 1024), wake: make(chan struct{}, 1),
 		cancel: cancel, done: make(chan struct{}), log: log,
 	}
 }
@@ -55,24 +119,33 @@ func (o *outbox) signal() {
 	}
 }
 
-// The room and batch worker never wait on a socket or on each other.
-func (o *outbox) enqueue(message *pb.Envelope, sent chan struct{}, invalid <-chan struct{}) {
-	d := delivery{invalid: invalid, message: message, sent: sent}
-	select {
-	case o.control <- d:
+// Only bounded queue operations share this lock. Never hold it during I/O.
+func (o *outbox) send(q *deliveryQueue, d delivery) bool {
+	d.size = proto.Size(d.message)
+	o.mu.Lock()
+	d.queued = time.Now()
+	ok := q.offer(d)
+	o.mu.Unlock()
+	if ok {
 		o.signal()
-	default:
+	}
+	return ok
+}
+
+func (o *outbox) enqueue(message *pb.Envelope, sent chan struct{}, invalid <-chan struct{}) {
+	if !o.send(&o.control, delivery{invalid: invalid, message: message, sent: sent}) {
 		o.cancel(transportLoss{"SLOW_CONSUMER", time.Now()})
 	}
 }
 
-// The connection's reader waits for this private reply before reading again.
+// A single reader always waits for the previous receipt before sending again.
 func (o *outbox) reply(message *pb.Envelope, sent chan struct{}) {
-	o.receipt <- delivery{message: message, sent: sent}
-	o.signal()
+	if !o.send(&o.receipt, delivery{message: message, sent: sent}) {
+		o.cancel(errors.New("RECEIPT_INVARIANT_FAILED"))
+	}
 }
 
-func (o *outbox) stream(b *pb.InteractionBatch) (*batchQueue, string) {
+func (o *outbox) stream(b *pb.InteractionBatch) (*deliveryQueue, string) {
 	if b.GetLikes() != nil {
 		return &o.likes, "like"
 	}
@@ -81,39 +154,59 @@ func (o *outbox) stream(b *pb.InteractionBatch) (*batchQueue, string) {
 
 func (o *outbox) push(message *pb.Envelope, invalid <-chan struct{}) {
 	q, _ := o.stream(message.GetInteractionBatch())
-	select {
-	case <-invalid:
-		q.expired.Add(1)
-		return
-	default:
-	}
-	select {
-	case q.queue <- delivery{message: message, invalid: invalid}:
-		o.signal()
-	default:
-		q.dropped.Add(1)
-	}
+	o.send(q, delivery{message: message, invalid: invalid})
 }
 
-// Always poll control first. A coalescing wake-up only signals new work,
-// so the blocking select never chooses randomly between priority levels.
-func (o *outbox) next() (delivery, bool) {
-	select {
-	case d := <-o.control:
-		return d, true
-	default:
+// Replace only a pending status. Ordinary control replies retain all 16 slots.
+func (o *outbox) status(message *pb.Envelope, invalid <-chan struct{}) {
+	d := delivery{invalid: invalid, message: message, size: proto.Size(message)}
+	rev := message.GetDegradationChanged().Revision
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if ended(invalid) || (o.noticeSub == invalid && rev <= o.noticeVersion) {
+		return
 	}
-	channels := [...]chan delivery{o.receipt, o.chat.queue, o.likes.queue}
-	for n := range channels {
-		i := (o.turn + n) % len(channels)
-		select {
-		case d := <-channels[i]:
-			o.turn = (i + 1) % len(channels)
-			return d, true
-		default:
+	o.noticeSub, o.noticeVersion = invalid, rev
+	if len(o.notice.items) != 0 {
+		o.notice.take()
+		o.notice.expired.Add(1)
+	}
+	d.queued = time.Now()
+	o.notice.offer(d)
+	o.signal()
+}
+
+func (o *outbox) next() (delivery, bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if len(o.control.items) > 0 {
+		return o.control.take(), true
+	}
+	queues := [...]*deliveryQueue{&o.receipt, &o.chat, &o.likes, &o.notice}
+	for n := range queues {
+		i := (o.turn + n) % len(queues)
+		if len(queues[i].items) > 0 {
+			o.turn = (i + 1) % len(queues)
+			return queues[i].take(), true
 		}
 	}
 	return delivery{}, false
+}
+
+// Called after disconnect, once the reader, writer and command callbacks are done.
+func (o *outbox) report() {
+	for name, q := range map[string]*deliveryQueue{"control": &o.control, "receipt": &o.receipt, "chat": &o.chat, "like": &o.likes, "status": &o.notice} {
+		o.mu.Lock()
+		discarded := len(q.items)
+		for len(q.items) > 0 {
+			q.take()
+		}
+		fields := []any{"queue", name, "peak_count", q.peakCount, "peak_bytes", q.peakBytes,
+			"max_wait_ms", q.maxWait.Milliseconds(), "drop_count", q.full, "drop_bytes", q.overBytes,
+			"drop_age", q.tooOld, "expired", q.expired.Load(), "cleanup", discarded, "remaining", len(q.items), "remaining_bytes", q.bytes}
+		o.mu.Unlock()
+		o.log.Info("delivery_summary", fields...)
+	}
 }
 
 func (o *outbox) writeLoop(ctx context.Context, c socket) {
@@ -146,9 +239,13 @@ func (o *outbox) writeLoop(ctx context.Context, c socket) {
 		}
 		write, finish := context.WithTimeout(ctx, writeWait)
 		err = c.Write(write, websocket.MessageBinary, data)
+		timedOut := errors.Is(write.Err(), context.DeadlineExceeded)
 		finish()
-		if err != nil {
+		if err != nil || timedOut {
 			o.cancel(transportLoss{"WRITE_FAILED", time.Now()})
+			if timedOut {
+				o.log.Info("slow_connection", "reason", "write_timeout")
+			}
 			return
 		}
 		if d.sent != nil {

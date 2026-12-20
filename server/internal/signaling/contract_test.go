@@ -76,25 +76,32 @@ func TestSignalingContract(t *testing.T) {
 			{"like", 73, protoreflect.MessageKind, "livemesh.client.v1.Like"},
 			{"get_room_rank", 80, protoreflect.MessageKind, "livemesh.client.v1.GetRoomRank"},
 			{"rank_snapshot", 81, protoreflect.MessageKind, "livemesh.client.v1.RankSnapshot"},
+			{"get_hot_rooms", 82, protoreflect.MessageKind, "livemesh.client.v1.GetHotRooms"},
+			{"heat_snapshot", 83, protoreflect.MessageKind, "livemesh.client.v1.HeatSnapshot"},
+			{"degradation_changed", 84, protoreflect.MessageKind, "livemesh.client.v1.DegradationChanged"},
 		},
-		"GetRoomRank":      {{"live_id", 1, protoreflect.StringKind, ""}, {"joined_revision", 2, protoreflect.Uint64Kind, ""}, {"limit", 3, protoreflect.Uint32Kind, ""}},
-		"RankEntry":        {{"user_id", 1, protoreflect.StringKind, ""}, {"score", 2, protoreflect.Uint64Kind, ""}, {"position", 3, protoreflect.Uint64Kind, ""}},
-		"RankSnapshot":     {{"live_id", 1, protoreflect.StringKind, ""}, {"joined_revision", 2, protoreflect.Uint64Kind, ""}, {"limit", 3, protoreflect.Uint32Kind, ""}, {"entries", 4, protoreflect.MessageKind, "livemesh.client.v1.RankEntry"}, {"self", 5, protoreflect.MessageKind, "livemesh.client.v1.RankEntry"}, {"as_of_ms", 6, protoreflect.Int64Kind, ""}, {"lag_ms", 7, protoreflect.Uint64Kind, ""}, {"version", 8, protoreflect.Uint64Kind, ""}},
-		"Like":             {{"live_id", 1, protoreflect.StringKind, ""}, {"joined_revision", 2, protoreflect.Uint64Kind, ""}, {"event_id", 3, protoreflect.BytesKind, ""}},
-		"LikeDelta":        {{"delta", 1, protoreflect.Uint32Kind, ""}, {"total", 2, protoreflect.Uint64Kind, ""}},
-		"SendChat":         {{"live_id", 1, protoreflect.StringKind, ""}, {"joined_revision", 2, protoreflect.Uint64Kind, ""}, {"event_id", 3, protoreflect.BytesKind, ""}, {"text", 4, protoreflect.StringKind, ""}},
-		"InteractionAck":   {{"live_id", 1, protoreflect.StringKind, ""}, {"joined_revision", 2, protoreflect.Uint64Kind, ""}, {"event_id", 3, protoreflect.BytesKind, ""}, {"duplicate", 4, protoreflect.BoolKind, ""}, {"kind", 5, protoreflect.EnumKind, "livemesh.client.v1.InteractionKind"}},
-		"InteractionBatch": {{"live_id", 1, protoreflect.StringKind, ""}, {"joined_revision", 2, protoreflect.Uint64Kind, ""}, {"batch_id", 3, protoreflect.Uint64Kind, ""}, {"chats", 4, protoreflect.MessageKind, "livemesh.client.v1.ChatMessage"}, {"likes", 5, protoreflect.MessageKind, "livemesh.client.v1.LikeDelta"}},
-		"ChatMessage":      {{"user_id", 1, protoreflect.StringKind, ""}, {"text", 2, protoreflect.StringKind, ""}},
-		"ApplyMic":         {{"live_id", 1, protoreflect.StringKind, ""}},
-		"DecideMic":        {{"live_id", 1, protoreflect.StringKind, ""}, {"application_id", 2, protoreflect.StringKind, ""}, {"decision", 3, protoreflect.EnumKind, "livemesh.client.v1.MicDecision"}},
-		"LeaveMic":         {{"live_id", 1, protoreflect.StringKind, ""}, {"application_id", 2, protoreflect.StringKind, ""}},
-		"GetMicStatus":     {{"application_id", 1, protoreflect.StringKind, ""}},
-		"MicStatus":        {{"application_id", 1, protoreflect.StringKind, ""}, {"live_id", 2, protoreflect.StringKind, ""}, {"user_id", 3, protoreflect.StringKind, ""}, {"revision", 4, protoreflect.Uint64Kind, ""}, {"state", 5, protoreflect.EnumKind, "livemesh.client.v1.MicState"}, {"reason", 6, protoreflect.StringKind, ""}, {"revoke", 7, protoreflect.EnumKind, "livemesh.client.v1.OperationState"}, {"revoke_reason", 8, protoreflect.StringKind, ""}},
-		"MicRequested":     {{"joined_revision", 1, protoreflect.Uint64Kind, ""}, {"status", 2, protoreflect.MessageKind, "livemesh.client.v1.MicStatus"}},
-		"MicUpdated":       {{"joined_revision", 1, protoreflect.Uint64Kind, ""}, {"status", 2, protoreflect.MessageKind, "livemesh.client.v1.MicStatus"}, {"access", 3, protoreflect.StringKind, ""}},
-		"MicChanged":       {{"live_id", 1, protoreflect.StringKind, ""}, {"revision", 2, protoreflect.Uint64Kind, ""}, {"seat", 3, protoreflect.Uint32Kind, ""}, {"user_id", 4, protoreflect.StringKind, ""}},
-		"GetWatchStatus":   {{"watch_id", 1, protoreflect.StringKind, ""}},
+		"DegradationChanged": {{"live_id", 1, protoreflect.StringKind, ""}, {"joined_revision", 2, protoreflect.Uint64Kind, ""}, {"revision", 3, protoreflect.Uint64Kind, ""}, {"level", 4, protoreflect.Uint32Kind, ""}},
+		"GetHotRooms":        {{"limit", 1, protoreflect.Uint32Kind, ""}},
+		"HeatEntry":          {{"position", 1, protoreflect.Uint32Kind, ""}, {"room_id", 2, protoreflect.Uint64Kind, ""}, {"live_id", 3, protoreflect.StringKind, ""}, {"score", 4, protoreflect.Uint64Kind, ""}},
+		"HeatSnapshot":       {{"limit", 1, protoreflect.Uint32Kind, ""}, {"window_start_ms", 2, protoreflect.Int64Kind, ""}, {"window_end_ms", 3, protoreflect.Int64Kind, ""}, {"as_of_ms", 4, protoreflect.Int64Kind, ""}, {"entries", 5, protoreflect.MessageKind, "livemesh.client.v1.HeatEntry"}},
+		"GetRoomRank":        {{"live_id", 1, protoreflect.StringKind, ""}, {"joined_revision", 2, protoreflect.Uint64Kind, ""}, {"limit", 3, protoreflect.Uint32Kind, ""}},
+		"RankEntry":          {{"user_id", 1, protoreflect.StringKind, ""}, {"score", 2, protoreflect.Uint64Kind, ""}, {"position", 3, protoreflect.Uint64Kind, ""}},
+		"RankSnapshot":       {{"live_id", 1, protoreflect.StringKind, ""}, {"joined_revision", 2, protoreflect.Uint64Kind, ""}, {"limit", 3, protoreflect.Uint32Kind, ""}, {"entries", 4, protoreflect.MessageKind, "livemesh.client.v1.RankEntry"}, {"self", 5, protoreflect.MessageKind, "livemesh.client.v1.RankEntry"}, {"as_of_ms", 6, protoreflect.Int64Kind, ""}, {"lag_ms", 7, protoreflect.Uint64Kind, ""}, {"version", 8, protoreflect.Uint64Kind, ""}},
+		"Like":               {{"live_id", 1, protoreflect.StringKind, ""}, {"joined_revision", 2, protoreflect.Uint64Kind, ""}, {"event_id", 3, protoreflect.BytesKind, ""}},
+		"LikeDelta":          {{"delta", 1, protoreflect.Uint32Kind, ""}, {"total", 2, protoreflect.Uint64Kind, ""}},
+		"SendChat":           {{"live_id", 1, protoreflect.StringKind, ""}, {"joined_revision", 2, protoreflect.Uint64Kind, ""}, {"event_id", 3, protoreflect.BytesKind, ""}, {"text", 4, protoreflect.StringKind, ""}},
+		"InteractionAck":     {{"live_id", 1, protoreflect.StringKind, ""}, {"joined_revision", 2, protoreflect.Uint64Kind, ""}, {"event_id", 3, protoreflect.BytesKind, ""}, {"duplicate", 4, protoreflect.BoolKind, ""}, {"kind", 5, protoreflect.EnumKind, "livemesh.client.v1.InteractionKind"}},
+		"InteractionBatch":   {{"live_id", 1, protoreflect.StringKind, ""}, {"joined_revision", 2, protoreflect.Uint64Kind, ""}, {"batch_id", 3, protoreflect.Uint64Kind, ""}, {"chats", 4, protoreflect.MessageKind, "livemesh.client.v1.ChatMessage"}, {"likes", 5, protoreflect.MessageKind, "livemesh.client.v1.LikeDelta"}},
+		"ChatMessage":        {{"user_id", 1, protoreflect.StringKind, ""}, {"text", 2, protoreflect.StringKind, ""}},
+		"ApplyMic":           {{"live_id", 1, protoreflect.StringKind, ""}},
+		"DecideMic":          {{"live_id", 1, protoreflect.StringKind, ""}, {"application_id", 2, protoreflect.StringKind, ""}, {"decision", 3, protoreflect.EnumKind, "livemesh.client.v1.MicDecision"}},
+		"LeaveMic":           {{"live_id", 1, protoreflect.StringKind, ""}, {"application_id", 2, protoreflect.StringKind, ""}},
+		"GetMicStatus":       {{"application_id", 1, protoreflect.StringKind, ""}},
+		"MicStatus":          {{"application_id", 1, protoreflect.StringKind, ""}, {"live_id", 2, protoreflect.StringKind, ""}, {"user_id", 3, protoreflect.StringKind, ""}, {"revision", 4, protoreflect.Uint64Kind, ""}, {"state", 5, protoreflect.EnumKind, "livemesh.client.v1.MicState"}, {"reason", 6, protoreflect.StringKind, ""}, {"revoke", 7, protoreflect.EnumKind, "livemesh.client.v1.OperationState"}, {"revoke_reason", 8, protoreflect.StringKind, ""}},
+		"MicRequested":       {{"joined_revision", 1, protoreflect.Uint64Kind, ""}, {"status", 2, protoreflect.MessageKind, "livemesh.client.v1.MicStatus"}},
+		"MicUpdated":         {{"joined_revision", 1, protoreflect.Uint64Kind, ""}, {"status", 2, protoreflect.MessageKind, "livemesh.client.v1.MicStatus"}, {"access", 3, protoreflect.StringKind, ""}},
+		"MicChanged":         {{"live_id", 1, protoreflect.StringKind, ""}, {"revision", 2, protoreflect.Uint64Kind, ""}, {"seat", 3, protoreflect.Uint32Kind, ""}, {"user_id", 4, protoreflect.StringKind, ""}},
+		"GetWatchStatus":     {{"watch_id", 1, protoreflect.StringKind, ""}},
 		"WatchStatus": {
 			{"watch_id", 1, protoreflect.StringKind, ""}, {"live_id", 2, protoreflect.StringKind, ""},
 			{"generation", 3, protoreflect.Uint64Kind, ""}, {"revision", 4, protoreflect.Uint64Kind, ""},
@@ -105,7 +112,7 @@ func TestSignalingContract(t *testing.T) {
 		"Connect":      {{"credential", 1, protoreflect.StringKind, ""}},
 		"Connected":    {{"heartbeat_interval_ms", 1, protoreflect.Uint32Kind, ""}},
 		"Ping":         {}, "Pong": {},
-		"Error":           {{"code", 1, protoreflect.StringKind, ""}},
+		"Error":           {{"code", 1, protoreflect.StringKind, ""}, {"retry_after_ms", 2, protoreflect.Uint32Kind, ""}},
 		"JoinRoom":        {{"nickname", 1, protoreflect.StringKind, ""}},
 		"Joined":          {{"room_title", 1, protoreflect.StringKind, ""}, {"self_user_id", 2, protoreflect.StringKind, ""}, {"roster", 3, protoreflect.MessageKind, "livemesh.client.v1.Roster"}, {"live", 4, protoreflect.MessageKind, "livemesh.client.v1.LiveSnapshot"}, {"mic", 5, protoreflect.MessageKind, "livemesh.client.v1.MicChanged"}, {"like_total", 6, protoreflect.Uint64Kind, ""}},
 		"LeaveRoom":       {},
@@ -129,7 +136,7 @@ func TestSignalingContract(t *testing.T) {
 		for _, want := range fields {
 			got := desc.Fields().ByName(want.name)
 			cardinality := protoreflect.Optional
-			if message == "Roster" && want.name == "members" || message == "InteractionBatch" && want.name == "chats" || message == "RankSnapshot" && want.name == "entries" {
+			if message == "Roster" && want.name == "members" || message == "InteractionBatch" && want.name == "chats" || (message == "RankSnapshot" || message == "HeatSnapshot") && want.name == "entries" {
 				cardinality = protoreflect.Repeated
 			}
 			if got == nil || got.Number() != want.number || got.Kind() != want.kind || got.Cardinality() != cardinality {
@@ -141,9 +148,9 @@ func TestSignalingContract(t *testing.T) {
 				if (want.kind == protoreflect.MessageKind && got.Message().FullName() != want.payload) || (want.kind == protoreflect.EnumKind && got.Enum().FullName() != want.payload) {
 					t.Errorf("unexpected nested type: %v", got)
 				}
-				if message == "Joined" && want.name == "like_total" {
+				if message == "Joined" && want.name == "like_total" || message == "Error" && want.name == "retry_after_ms" || message == "DegradationChanged" && want.name == "level" {
 					if !got.HasOptionalKeyword() || group == nil || !group.IsSynthetic() {
-						t.Error("zero and absent like_total must differ")
+						t.Errorf("zero and absent %s must differ", want.name)
 					}
 				} else if group != nil {
 					t.Errorf("%s.%s unexpectedly in oneof %s", message, want.name, group.Name())
