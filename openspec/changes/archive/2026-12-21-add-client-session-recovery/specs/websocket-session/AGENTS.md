@@ -1,4 +1,4 @@
-# AGENTS.md (`openspec/changes/add-client-session-recovery/specs/websocket-session/`)
+# AGENTS.md (`openspec/changes/archive/2026-12-21-add-client-session-recovery/specs/websocket-session/`)
 
 本目录保存原有会话规则的完整修改块及新增恢复认证条件。
 

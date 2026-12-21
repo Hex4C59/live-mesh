@@ -1,4 +1,4 @@
-# AGENTS.md (`openspec/changes/add-client-session-recovery/`)
+# AGENTS.md (`openspec/changes/archive/2026-12-21-add-client-session-recovery/`)
 
 本目录管理 M2.6a 客户端断线恢复提案，限定后台进程持续运行。
 

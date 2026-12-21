@@ -2,11 +2,11 @@
 
 ## Why
 
-观众 B 正在看直播，网络短暂中断。现在 [Windows 会话](../../../client/libs/session/src/client.cpp)会结束，B 要重新打开程序、登录和进房，回来时也不知道错过了哪些变化。[M2.6a](../../../ROADMAP.md#m26-断线与重启恢复)先解决客户端和后台进程都还在、只有连接断开的情况。
+观众 B 正在看直播，网络短暂中断。现在 [Windows 会话](../../../../client/libs/session/src/client.cpp)会结束，B 要重新打开程序、登录和进房，回来时也不知道错过了哪些变化。[M2.6a](../../../../ROADMAP.md#m26-断线与重启恢复)先解决客户端和后台进程都还在、只有连接断开的情况。
 
 ## What Changes
 
-**M2.6a · Approved 方案已确认**　2026-12-21 开发者已集中确认以下范围、[会话认证](specs/websocket-session/spec.md)、[回房与补发](specs/room-control-recovery/spec.md)、[关键设计](design.md)和[测试任务](tasks.md)。
+**M2.6a · Accepted 已验收**　2026-12-21 开发者已集中确认以下范围、[会话认证](specs/websocket-session/spec.md)、[回房与补发](specs/room-control-recovery/spec.md)、[关键设计](design.md)和[测试任务](tasks.md)。
 
 | 决策 | 已确认行为 |
 | --- | --- |
@@ -31,10 +31,10 @@
 
 ### Modified Capabilities
 
-- `websocket-session` 扩展[本机会话](../../specs/websocket-session/spec.md)的首包认证、单身份独占与断开规则。`Connect` 仍使用预置凭据，新增 `Resume` 独立验证恢复凭据。两种认证都产生新会话。
+- `websocket-session` 扩展[本机会话](../../../specs/websocket-session/spec.md)的首包认证、单身份独占与断开规则。`Connect` 仍使用预置凭据，新增 `Resume` 独立验证恢复凭据。两种认证都产生新会话。
 
 ## Impact
 
-- **BREAKING** 更新 [v1 信令](../../../shared/protobuf/client/v1/signaling.proto)、生成类型和两端校验。在线登录回复增加必需的恢复凭据，房间公开变化增加序号。Go 与 Windows 要成套升级，离线互通样例保持原契约。
-- [网关](../../../server/internal/gateway/session.go)管理凭据和连接归属，[房间](../../../server/internal/room/actor.go)负责有序事件及重新加入的快照。[会话库](../../../client/libs/session/src/session.cpp)负责恢复、去重和显示。复用现有测试实例与模拟适配器，不增加数据库表或外部服务。
-- [进房](../../specs/room-membership/spec.md)、[观看](../../specs/media-authorization/spec.md)、[麦位](../../specs/mic-seats/spec.md)和[热点保护](../../specs/hot-room-protection/spec.md)的业务约束继续适用。自动回房是一次新的 `JoinRoom`，不会把刚恢复的登录直接计为在房。
+- **BREAKING** 更新 [v1 信令](../../../../shared/protobuf/client/v1/signaling.proto)、生成类型和两端校验。在线登录回复增加必需的恢复凭据，房间公开变化增加序号。Go 与 Windows 要成套升级，离线互通样例保持原契约。
+- [网关](../../../../server/internal/gateway/session.go)管理凭据和连接归属，[房间](../../../../server/internal/room/actor.go)负责有序事件及重新加入的快照。[会话库](../../../../client/libs/session/src/session.cpp)负责恢复、去重和显示。复用现有测试实例与模拟适配器，不增加数据库表或外部服务。
+- [进房](../../../specs/room-membership/spec.md)、[观看](../../../specs/media-authorization/spec.md)、[麦位](../../../specs/mic-seats/spec.md)和[热点保护](../../../specs/hot-room-protection/spec.md)的业务约束继续适用。自动回房是一次新的 `JoinRoom`，不会把刚恢复的登录直接计为在房。

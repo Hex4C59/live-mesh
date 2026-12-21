@@ -1,4 +1,4 @@
-# AGENTS.md (`openspec/changes/add-client-session-recovery/specs/`)
+# AGENTS.md (`openspec/changes/archive/2026-12-21-add-client-session-recovery/specs/`)
 
 本目录按能力整理 M2.6a 规格增量。
 

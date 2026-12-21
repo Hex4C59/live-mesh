@@ -1,4 +1,4 @@
-# AGENTS.md (`openspec/changes/add-client-session-recovery/specs/room-control-recovery/`)
+# AGENTS.md (`openspec/changes/archive/2026-12-21-add-client-session-recovery/specs/room-control-recovery/`)
 
 本目录定义 M2.6a 的回房、控制事件补发与快照恢复。
 

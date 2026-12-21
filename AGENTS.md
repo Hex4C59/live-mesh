@@ -1,6 +1,6 @@
 # AGENTS.md
 
-LiveMesh 是分布式实时互动直播应用。`server/` 为 Go 业务后台，`client/` 为独立的 C++20 Windows 客户端。根目录保留 Go 模块定义。M2.1 至 M2.3b 已验收，支持房间资料持久化、[房间查询与多级缓存](README.md#查询房间资料)、[实时弹幕](README.md#实时弹幕)与[直播点赞](README.md#直播点赞)。M2.4a [本场互动榜](README.md#本场互动榜)已验收，见[正式规格](openspec/specs/live-interaction-rank/spec.md)。M2.4b [场次热度榜](README.md#场次热度榜)和 M2.5 [热点房间保护](README.md#热点房间保护)已于 2026-12-20 验收，见[热度榜规格](openspec/specs/live-heat-rank/spec.md)和[热点房间规格](openspec/specs/hot-room-protection/spec.md)。Go 后台启动须先从 PostgreSQL 读取预置房间资料，详见[初始化说明](README.md#初始化房间资料)。M1.5 已验收，支持本机 WebSocket 会话下的进退房、成员名单推送、模拟开关播、观看授权、断线换发、撤权和单个嘉宾麦位的申请与审批。所有服务端媒体能力归外部媒体服务。
+LiveMesh 是分布式实时互动直播应用。`server/` 为 Go 业务后台，`client/` 为独立的 C++20 Windows 客户端。根目录保留 Go 模块定义。M2.1 至 M2.3b 已验收，支持房间资料持久化、[房间查询与多级缓存](README.md#查询房间资料)、[实时弹幕](README.md#实时弹幕)与[直播点赞](README.md#直播点赞)。M2.4a [本场互动榜](README.md#本场互动榜)已验收，见[正式规格](openspec/specs/live-interaction-rank/spec.md)。M2.4b [场次热度榜](README.md#场次热度榜)和 M2.5 [热点房间保护](README.md#热点房间保护)已于 2026-12-20 验收，见[热度榜规格](openspec/specs/live-heat-rank/spec.md)和[热点房间规格](openspec/specs/hot-room-protection/spec.md)。M2.6a [客户端断线恢复](README.md#客户端断线恢复)已于 2026-12-21 验收，仅适用于原后台进程持续运行的情况，见[会话规格](openspec/specs/websocket-session/spec.md)与[房间恢复规格](openspec/specs/room-control-recovery/spec.md)。Go 后台启动须先从 PostgreSQL 读取预置房间资料，详见[初始化说明](README.md#初始化房间资料)。M1.5 已验收，支持本机 WebSocket 会话下的进退房、成员名单推送、模拟开关播、观看授权、断线换发、撤权和单个嘉宾麦位的申请与审批。所有服务端媒体能力归外部媒体服务。
 
 ---
 
@@ -10,7 +10,7 @@ LiveMesh 是分布式实时互动直播应用。`server/` 为 Go 业务后台，
 
 **可选联调。** StreamRelay 是可替换的上游媒体服务。Go 仅通过适配器获取接入信息、请求支持的操作并接收状态，客户端直连媒体服务。媒体节点选择、容量管理、转发规则、媒体凭据校验与断流处理均由上游负责。禁止业务代码依赖节点拓扑、流键格式或内部 RPC。更换提供方只调整适配器、配置及必要的客户端协议支持。
 
-- 单路联调待 StreamRelay Phase 1 实现后，先用 OBS 推送 H.264/AAC（RTMP），通过 LiveMesh 获取 HTTP-FLV 地址并用兼容播放器验证。仅有地址时只验媒体互通。
+- 单路联调待 StreamRelay M1 实现后，先用 OBS 推送 H.264/AAC（RTMP），通过 LiveMesh 获取 HTTP-FLV 地址并用兼容播放器验证。仅有地址时只验媒体互通。
 - 连麦由 LiveMesh 决定谁可上麦，实际通信依赖外部 RTC 服务。StreamRelay 当前路线图未包含 RTC。缺少能力时明确返回不支持，禁止回退到本地转发。
 
 ### 跨项目变更
