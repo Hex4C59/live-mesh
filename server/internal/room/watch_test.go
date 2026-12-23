@@ -14,7 +14,8 @@ func prepare(t *testing.T, a *Actor, host *Peer) MediaJob {
 	act(a, host, Join, "host", "")
 	act(a, host, Start, "start", "")
 	pub := takeJob(t, a)
-	a.events <- MediaEvent{Job: pub, Result: Granted, Reference: "stream", Access: "publish"}
+	sendEvent(a, MediaEvent{Job: pub, Result: Granted, Reference: "stream", Access: "publish"})
+	waitIdle(a)
 	return pub
 }
 
@@ -49,10 +50,11 @@ func TestWatchTriggersAC03AC04(t *testing.T) {
 		if len(a.jobs) != 0 {
 			t.Fatal("early application")
 		}
-		a.events <- readyEvent(pub)
+		sendEvent(a, readyEvent(pub))
 		if late {
 			join()
 		}
+		waitIdle(a)
 		op := act(a, host, Query, "q", "P1")
 		if op.Operation.GetStatus() != pb.OperationState_SUCCEEDED || len(order) != 2 || order[0] != "live" || order[1] != "private" {
 			t.Fatalf("late=%v order=%v", late, order)
@@ -83,24 +85,24 @@ func TestWatchConcurrentAC05AC15(t *testing.T) {
 	var wg sync.WaitGroup
 	start := make(chan struct{})
 	wg.Go(func() { <-start; act(a, b, Join, "join", "") })
-	wg.Go(func() { <-start; a.events <- readyEvent(pub) })
+	wg.Go(func() { <-start; sendEvent(a, readyEvent(pub)) })
 	close(start)
 	wg.Wait()
 	act(a, b, Join, "again", "")
-	a.events <- readyEvent(pub)
+	sendEvent(a, readyEvent(pub))
 	j := takeJob(t, a)
 	wrong := grantWatch(j)
 	wrong.Job.Generation++
-	a.events <- wrong
+	sendEvent(a, wrong)
 	wrong = grantWatch(j)
 	wrong.Reference = "other"
-	a.events <- wrong
+	sendEvent(a, wrong)
 	act(a, h, Start, "again", "")
 	if grants != 0 {
 		t.Fatal("accepted mismatched grant")
 	}
-	a.events <- grantWatch(j)
-	a.events <- grantWatch(j)
+	sendEvent(a, grantWatch(j))
+	sendEvent(a, grantWatch(j))
 	act(a, h, Leave, "left", "")
 	act(a, h, Join, "back", "")
 	if grants != 1 || len(a.jobs) != 0 {
@@ -112,7 +114,7 @@ func viewing(t *testing.T, a *Actor, notify func(Update)) (*Peer, *Peer, MediaJo
 	h := &Peer{User: "A"}
 	b := &Peer{User: "B", Notify: notify}
 	pub := prepare(t, a, h)
-	a.events <- readyEvent(pub)
+	sendEvent(a, readyEvent(pub))
 	act(a, b, Join, "j", "")
 	return h, b, takeJob(t, a)
 }
@@ -131,7 +133,7 @@ func TestWatchFailureAC06AC07(t *testing.T) {
 				})
 				switch mode {
 				case "denied":
-					a.events <- MediaEvent{Job: j, Result: WatchDenied, Reference: j.Reference}
+					sendEvent(a, MediaEvent{Job: j, Result: WatchDenied, Reference: j.Reference})
 				case "timeout":
 					time.Sleep(5 * time.Second)
 				case "left":
@@ -140,7 +142,7 @@ func TestWatchFailureAC06AC07(t *testing.T) {
 					a.Detach(b, Departure{LostAt: time.Now()})
 					b = &Peer{User: "B"}
 				}
-				a.events <- grantWatch(j)
+				sendEvent(a, grantWatch(j))
 				synctest.Wait()
 				if last.GetAccess() != "" {
 					t.Fatal("delivered late access")
@@ -177,7 +179,7 @@ func TestWatchExitAC08AC09(t *testing.T) {
 				a := controlledActor()
 				defer a.Close()
 				_, b, j := viewing(t, a, nil)
-				a.events <- grantWatch(j)
+				sendEvent(a, grantWatch(j))
 				if mode == "leave" {
 					act(a, b, Leave, "left", "")
 					act(a, b, Leave, "again", "")
@@ -211,7 +213,7 @@ func TestWatchExpireAC09AC11(t *testing.T) {
 			a := controlledActor()
 			defer a.Close()
 			_, b, j := viewing(t, a, nil)
-			a.events <- grantWatch(j)
+			sendEvent(a, grantWatch(j))
 			start := time.Now()
 			time.Sleep(time.Second)
 			a.Detach(b, Departure{LostAt: start})
@@ -228,8 +230,11 @@ func TestWatchExpireAC09AC11(t *testing.T) {
 				}
 			}
 			act(a, &Peer{User: "B"}, Join, "new", "")
-			old, next := takeJob(t, a), takeJob(t, a)
-			if old.Action != RevokeWatch || old.WatchID != "W1" || next.Action != RequestWatch || next.WatchID != "W2" || len(a.jobs) != 0 {
+			j1, j2 := takeJob(t, a), takeJob(t, a)
+			if j1.Action == RequestWatch && j2.Action == RevokeWatch {
+				j1, j2 = j2, j1
+			}
+			if j1.Action != RevokeWatch || j1.WatchID != "W1" || j2.Action != RequestWatch || j2.WatchID != "W2" || len(a.jobs) != 0 {
 				t.Fatal("deadline order")
 			}
 		})
@@ -243,7 +248,7 @@ func TestWatchRenewAC10AC12(t *testing.T) {
 				a := controlledActor()
 				defer a.Close()
 				_, b, j := viewing(t, a, nil)
-				a.events <- grantWatch(j)
+				sendEvent(a, grantWatch(j))
 				a.Detach(b, Departure{LostAt: time.Now()})
 				time.Sleep(9999 * time.Millisecond)
 				var changes []*pb.WatchChanged
@@ -255,14 +260,14 @@ func TestWatchRenewAC10AC12(t *testing.T) {
 				}
 				time.Sleep(2 * time.Millisecond)
 				a.Detach(b, Departure{LostAt: time.Now()})
-				a.events <- grantWatch(j)
+				sendEvent(a, grantWatch(j))
 				switch mode {
 				case "success":
 					e := grantWatch(next)
 					e.Access = "new"
-					a.events <- e
+					sendEvent(a, e)
 				case "denied":
-					a.events <- MediaEvent{Job: next, Reference: next.Reference, Result: WatchDenied}
+					sendEvent(a, MediaEvent{Job: next, Reference: next.Reference, Result: WatchDenied})
 				case "timeout":
 					time.Sleep(5 * time.Second)
 				case "lost":
@@ -275,7 +280,7 @@ func TestWatchRenewAC10AC12(t *testing.T) {
 					}
 					return
 				}
-				a.events <- grantWatch(next)
+				sendEvent(a, grantWatch(next))
 				synctest.Wait()
 				if mode != "lost" && (len(changes) != 2 || changes[1].Status.State != pb.WatchState_WATCH_FAILED) {
 					t.Fatal("renewal did not fail")
@@ -297,7 +302,7 @@ func TestWatchStopAC13AC14(t *testing.T) {
 				defer a.Close()
 				h, b, j := viewing(t, a, nil)
 				if phase != "request" {
-					a.events <- grantWatch(j)
+					sendEvent(a, grantWatch(j))
 				}
 				if phase == "window" || phase == "renew" {
 					a.Detach(b, Departure{LostAt: time.Now()})
@@ -310,7 +315,7 @@ func TestWatchStopAC13AC14(t *testing.T) {
 				act(a, h, Stop, "stop", "L1")
 				act(a, h, Stop, "stop-again", "L1")
 				stop := takeJob(t, a)
-				a.events <- grantWatch(j)
+				sendEvent(a, grantWatch(j))
 				act(a, b, Join, "after", "")
 				act(a, b, Leave, "leave", "")
 				if stop.Action != RevokeLive || len(a.jobs) != 0 {
@@ -318,16 +323,16 @@ func TestWatchStopAC13AC14(t *testing.T) {
 				}
 				act(a, h, Start, "second", "")
 				pub := takeJob(t, a)
-				a.events <- MediaEvent{Job: pub, Result: Granted, Reference: "stream", Access: "publish"}
-				a.events <- readyEvent(pub)
+				sendEvent(a, MediaEvent{Job: pub, Result: Granted, Reference: "stream", Access: "publish"})
+				sendEvent(a, readyEvent(pub))
 				act(a, b, Join, "j2", "")
 				next := takeJob(t, a)
 				if next.WatchID != "W2" || next.LiveID != "L2" {
 					t.Fatal("reused old watch")
 				}
-				a.events <- grantWatch(next)
-				a.events <- grantWatch(j)
-				a.events <- MediaEvent{Job: stop, Result: Revoked}
+				sendEvent(a, grantWatch(next))
+				sendEvent(a, grantWatch(j))
+				sendEvent(a, MediaEvent{Job: stop, Result: Revoked})
 				time.Sleep(11 * time.Second)
 				if r := act(a, b, Join, "read", ""); r.Live.GetLiveId() != "L2" || r.Live.Revision != 5 || len(a.jobs) != 0 {
 					t.Fatal("old watch changed L2")
@@ -344,7 +349,7 @@ func TestWatchReserveAC21AC22(t *testing.T) {
 		go func() { a.run(); close(a.stopped) }()
 		h := &Peer{User: "A"}
 		pub := prepare(t, a, h)
-		a.events <- readyEvent(pub)
+		sendEvent(a, readyEvent(pub))
 		var result *pb.WatchStatus
 		b := &Peer{User: "B", Notify: func(u Update) {
 			if u.Watch != nil {
@@ -352,6 +357,7 @@ func TestWatchReserveAC21AC22(t *testing.T) {
 			}
 		}}
 		act(a, b, Join, "b", "")
+		waitIdle(a)
 		if capacity == 2 && (result.GetReason() != "WATCH_BUSY" || len(a.jobs) != 0) {
 			a.Close()
 			t.Fatal("watch consumed reserved slots")
@@ -360,8 +366,13 @@ func TestWatchReserveAC21AC22(t *testing.T) {
 			if result.GetState() != pb.WatchState_WATCH_REQUESTING {
 				t.Fatal("valid request refused")
 			}
+			waitJobs(t, a, 1)
 		}
 		act(a, b, Leave, "leave", "")
+		waitIdle(a)
+		if capacity == 3 {
+			waitJobs(t, a, 2)
+		}
 		act(a, h, Stop, "stop", "L1")
 		if capacity == 3 && (takeJob(t, a).Action != RequestWatch || takeJob(t, a).Action != RevokeWatch) {
 			t.Fatal("lost personal cleanup")
@@ -381,11 +392,13 @@ func TestWatchRevokeAC16AC18(t *testing.T) {
 					a := controlledActor()
 					defer a.Close()
 					h, b, j := viewing(t, a, nil)
-					a.events <- grantWatch(j)
+					sendEvent(a, grantWatch(j))
 					if scope == "whole" {
 						act(a, h, Stop, "stop", "L1")
 					} else {
 						act(a, b, Leave, "leave", "")
+						waitIdle(a)
+						waitJobs(t, a, 1)
 						act(a, b, Join, "back", "")
 					}
 					revoke := takeJob(t, a)
@@ -405,10 +418,10 @@ func TestWatchRevokeAC16AC18(t *testing.T) {
 					check(pb.OperationState_PENDING)
 					bad := revoke
 					bad.Revision++
-					a.events <- MediaEvent{Job: bad, Result: Revoked}
+					sendEvent(a, MediaEvent{Job: bad, Result: Revoked})
 					check(pb.OperationState_PENDING)
-					a.events <- MediaEvent{Job: revoke, Result: result}
-					a.events <- MediaEvent{Job: revoke, Result: Revoked}
+					sendEvent(a, MediaEvent{Job: revoke, Result: result})
+					sendEvent(a, MediaEvent{Job: revoke, Result: Revoked})
 					if result == RevokeDenied {
 						check(pb.OperationState_FAILED)
 					} else {

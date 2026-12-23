@@ -11,6 +11,7 @@ message Envelope {
   string session_id = 3;
   uint64 room_id = 4;
   uint64 event_seq = 5; // Online Joined baseline or public control event only.
+  string command_id = 6; // Required 32-char lowercase hex on StartLive, StopLive, ApplyMic, DecideMic, LeaveMic only.
 
   oneof payload {
     JoinRoom join_room = 10;
@@ -34,6 +35,8 @@ message Envelope {
     OperationStatus operation_status = 43;
     LiveSnapshot live_snapshot = 44;
     PublishAccess publish_access = 45;
+    GetCommandResult get_command_result = 46;
+    CommandResult command_result = 47;
     GetWatchStatus watch_query = 50;
     WatchStatus watch_status = 51;
     WatchChanged watch_changed = 52;
@@ -284,6 +287,40 @@ message PublishAccess {
   string live_id = 1;
   string operation_id = 2;
   string access = 3;
+}
+
+enum CommandAction {
+  COMMAND_ACTION_UNSPECIFIED = 0;
+  COMMAND_START_LIVE = 1;
+  COMMAND_STOP_LIVE = 2;
+  COMMAND_APPLY_MIC = 3;
+  COMMAND_APPROVE_MIC = 4;
+  COMMAND_REJECT_MIC = 5;
+  COMMAND_LEAVE_MIC = 6;
+}
+
+enum CommandOutcome {
+  COMMAND_OUTCOME_UNSPECIFIED = 0;
+  COMMAND_ACCEPTED = 1;
+  COMMAND_REJECTED = 2;
+  COMMAND_STOP_PENDING = 3;
+  COMMAND_RESULT_UNKNOWN = 4;
+}
+
+message GetCommandResult {
+  string command_id = 1;
+}
+
+// Reply to GetCommandResult. Never carries private access tokens.
+message CommandResult {
+  string command_id = 1;
+  CommandAction action = 2;
+  CommandOutcome outcome = 3;
+  oneof detail {
+    OperationStatus operation = 4;
+    MicStatus mic = 5;
+    string error_code = 6;
+  }
 }
 
 message GetWatchStatus {

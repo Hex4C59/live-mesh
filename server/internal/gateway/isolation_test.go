@@ -223,6 +223,7 @@ func TestRoomIsolationAC12AC16(t *testing.T) {
 func stopLive(sid string) *pb.Envelope {
 	req := start(sid)
 	req.RequestId = "live-2"
+	req.CommandId = testCmdID("live-2")
 	req.Payload = &pb.Envelope_StopLive{StopLive: &pb.StopLive{LiveId: "L1"}}
 	return req
 }
@@ -495,6 +496,7 @@ func TestMicTransportAC23AC27AC30(t *testing.T) {
 				}
 				apply := start(b.sid)
 				apply.RequestId = "apply"
+				apply.CommandId = testCmdID("iso-apply")
 				apply.Payload = &pb.Envelope_ApplyMic{ApplyMic: &pb.ApplyMic{LiveId: "L1"}}
 				if b.exchange(apply).GetMicStatus().GetApplicationId() != "Q1" || (<-a.output).GetMicRequested() == nil {
 					t.Fatal("request not routed")
@@ -506,6 +508,7 @@ func TestMicTransportAC23AC27AC30(t *testing.T) {
 				}
 				yes := start(a.sid)
 				yes.RequestId = "yes"
+				yes.CommandId = testCmdID("iso-yes")
 				yes.Payload = &pb.Envelope_DecideMic{DecideMic: &pb.DecideMic{LiveId: "L1", ApplicationId: "Q1", Decision: pb.MicDecision_MIC_APPROVE}}
 				if a.exchange(yes).GetMicStatus().GetState() != pb.MicState_MIC_RESERVED {
 					t.Fatal("not reserved")
@@ -520,6 +523,7 @@ func TestMicTransportAC23AC27AC30(t *testing.T) {
 				if mode == "queued" {
 					leave := start(a.sid)
 					leave.RequestId = "remove"
+					leave.CommandId = testCmdID("iso-remove")
 					leave.Payload = &pb.Envelope_LeaveMic{LeaveMic: &pb.LeaveMic{LiveId: "L1", ApplicationId: "Q1"}}
 					a.input <- leave
 					synctest.Wait()

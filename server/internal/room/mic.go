@@ -1,10 +1,12 @@
 package room
 
 import (
-	"strconv"
+	"context"
+	"errors"
 	"time"
 
 	pb "github.com/Hex4C59/live-mesh/generated/go/client/v1"
+	"github.com/Hex4C59/live-mesh/server/internal/controlstore"
 )
 
 type micApplication struct {
@@ -32,6 +34,9 @@ func (q *micApplication) status() *pb.MicStatus {
 func (q *micApplication) result() Result { return Result{Code: "MIC_STATUS", Mic: q.status()} }
 
 func (s *state) micEligibility(user, live string) string {
+	if s.stopPending != nil {
+		return "ROOM_BUSY"
+	}
 	if user == s.profile.Owner {
 		return "VIEWER_REQUIRED"
 	}
@@ -50,63 +55,377 @@ func (s *state) micEligibility(user, live string) string {
 	return ""
 }
 
-func (s *state) micCommand(c command) Result {
-	user := c.peer.User
-	if c.Action == ApplyMic {
-		return s.applyMic(user, c.LiveID)
+type micTxOutcome struct {
+	resp controlstore.MicMutationResp
+	err  error
+}
+
+func (s *state) micCommandAsync(c command) {
+	p := c.peer
+	if old, ok := p.requests[c.RequestID]; ok {
+		s.finishCommand(c, old.replay(c))
+		return
 	}
-	q := s.micByID[c.Target]
-	if q == nil || q.live != c.LiveID || (user != s.profile.Owner && user != q.user) {
-		return Result{Code: "MIC_NOT_FOUND"}
+	if !controlstore.ValidCommandID(c.CommandID) {
+		s.finishCommand(c, Result{Code: "INVALID_ENVELOPE"})
+		return
 	}
-	if c.Action != LeaveMic && user != s.profile.Owner {
-		return Result{Code: "HOST_REQUIRED"}
-	}
-	if q.phase == pb.MicState_MIC_ENDED || (c.Action != LeaveMic && q.phase != pb.MicState_MIC_WAITING) {
-		return Result{Code: "MIC_CLOSED"}
+	if s.checkLocalConflict(p.User, c) {
+		s.finishCommand(c, Result{Code: "REQUEST_CONFLICT"})
+		return
 	}
 	switch c.Action {
-	case LeaveMic:
-		reason := "LEFT"
-		if q.phase == pb.MicState_MIC_WAITING {
-			if user == s.profile.Owner {
-				return Result{Code: "VIEWER_REQUIRED"}
-			}
-			reason = "WITHDRAWN"
-		} else if user == s.profile.Owner {
-			reason = "REMOVED"
+	case ApplyMic:
+		s.applyMicAsync(c)
+	case ApproveMic, RejectMic:
+		if p.User != s.profile.Owner {
+			s.finishCommand(c, Result{Code: "HOST_REQUIRED"})
+			return
 		}
-		s.endMic(q, reason, user)
-	case ApproveMic:
-		s.reserveMic(q)
-	case RejectMic:
-		s.endMic(q, "REJECTED", user)
+		s.decideMicAsync(c)
+	case LeaveMic:
+		s.leaveMicAsync(c)
 	default:
-		return Result{Code: "UNEXPECTED_PAYLOAD"}
+		s.finishCommand(c, Result{Code: "UNEXPECTED_PAYLOAD"})
 	}
-	return q.result()
 }
-func (s *state) applyMic(user, live string) Result {
-	if code := s.micEligibility(user, live); code != "" {
-		return Result{Code: code}
+
+func (s *state) applyMicAsync(c command) {
+	p := c.peer
+	user := p.User
+	if code := s.micEligibility(user, c.LiveID); code != "" {
+		// Allow idempotent replay only if we don't know this command failed locally;
+		// for non-conflict rejections when command_id might have already committed on a prior session,
+		// if stopPending is active we reject immediately.
+		if s.stopPending != nil {
+			s.finishCommand(c, Result{Code: "ROOM_BUSY"})
+			return
+		}
 	}
-	if s.seat != nil {
-		return Result{Code: "MIC_FULL"}
+	ok := s.enqueueTx(txTask{
+		priority: priorityNormal,
+		prepare: func(st *state) (func(context.Context) any, bool) {
+			if st.stopPending != nil {
+				return nil, false
+			}
+			var watchID string
+			var watchGen uint64
+			if w := st.activeWatchByUser[user]; w != nil && w.job.LiveID == c.LiveID && w.state == pb.WatchState_WATCH_GRANTED {
+				watchID = w.job.WatchID
+				watchGen = w.job.Generation
+			}
+			// Pre-check local eligibility if this isn't a known replay; pass empty watchID if ineligible
+			// so CommitApplyMic still honors command_id replay first before rejecting.
+			localErr := st.micEligibility(user, c.LiveID)
+			if localErr == "" && st.seat != nil {
+				localErr = "MIC_FULL"
+			}
+			if localErr == "" && st.micByUser[user] != nil {
+				localErr = "MIC_EXISTS"
+			}
+			if localErr != "" {
+				// Still check GetCommandResult via CommitApplyMic if user might be replaying,
+				// or handle local-only rejections (HOST_ABSENT, RTC_UNSUPPORTED, VIEWER_REQUIRED, WATCH_REQUIRED).
+				req := controlstore.ApplyMicReq{
+					RoomID:          st.profile.ID,
+					UserID:          user,
+					CommandID:       c.CommandID,
+					LiveID:          c.LiveID,
+					WatchID:         watchID,
+					WatchGeneration: watchGen,
+					ExpectedVersion: st.controlVersion,
+					ApprovalDue:     st.now().Add(30 * time.Second),
+				}
+				st.inFlightCmd = &uncertainCmd{userID: user, commandID: c.CommandID, action: controlstore.ActionApplyMic, liveID: c.LiveID}
+				return func(ctx context.Context) any {
+					if cr, err := st.store.GetCommandResult(ctx, st.profile.ID, user, c.CommandID); err == nil {
+						if cr.Action != controlstore.ActionApplyMic || cr.LiveID != c.LiveID {
+							return micTxOutcome{err: controlstore.ErrCommandConflict}
+						}
+						if cr.Outcome == "REJECTED" {
+							return micTxOutcome{resp: controlstore.MicMutationResp{Replayed: true, ErrorCode: cr.ErrorCode}}
+						}
+						if cr.Mic != nil {
+							return micTxOutcome{resp: controlstore.MicMutationResp{Replayed: true, Mic: *cr.Mic}}
+						}
+					}
+					if localErr == "HOST_ABSENT" || localErr == "RTC_UNSUPPORTED" || localErr == "VIEWER_REQUIRED" || localErr == "WATCH_REQUIRED" {
+						return micTxOutcome{resp: controlstore.MicMutationResp{ErrorCode: localErr}}
+					}
+					resp, err := st.store.CommitApplyMic(ctx, req)
+					return micTxOutcome{resp: resp, err: err}
+				}, true
+			}
+			req := controlstore.ApplyMicReq{
+				RoomID:          st.profile.ID,
+				UserID:          user,
+				CommandID:       c.CommandID,
+				LiveID:          c.LiveID,
+				WatchID:         watchID,
+				WatchGeneration: watchGen,
+				ExpectedVersion: st.controlVersion,
+				ApprovalDue:     st.now().Add(30 * time.Second),
+			}
+			st.inFlightCmd = &uncertainCmd{userID: user, commandID: c.CommandID, action: controlstore.ActionApplyMic, liveID: c.LiveID}
+			return func(ctx context.Context) any {
+				resp, err := st.store.CommitApplyMic(ctx, req)
+				return micTxOutcome{resp: resp, err: err}
+			}, true
+		},
+		skip: func(st *state) {
+			st.finishCommand(c, Result{Code: "ROOM_BUSY"})
+		},
+		apply: func(st *state, raw any) {
+			out := raw.(micTxOutcome)
+			if out.err != nil {
+				if errors.Is(out.err, controlstore.ErrCommitUnknown) || errors.Is(out.err, context.DeadlineExceeded) {
+					st.uncertainCmd = &uncertainCmd{userID: user, commandID: c.CommandID, action: controlstore.ActionApplyMic, liveID: c.LiveID}
+					st.scheduleReconcile()
+					st.finishCommand(c, Result{Code: "RESULT_UNKNOWN"})
+					return
+				}
+				st.finishCommand(c, Result{Code: controlErrorCode(out.err)})
+				return
+			}
+			if out.resp.ControlVersion > st.controlVersion {
+				st.controlVersion = out.resp.ControlVersion
+			}
+			st.recordSeen(user, c)
+			if out.resp.ErrorCode != "" {
+				p.remember(c, receipt{code: out.resp.ErrorCode})
+				st.finishCommand(c, Result{Code: out.resp.ErrorCode})
+				return
+			}
+			rec := out.resp.Mic
+			q := st.micByID[rec.ApplicationID]
+			if q == nil {
+				var joined uint64
+				if w := st.activeWatchByUser[user]; w != nil {
+					joined = w.joined
+				} else if m, ok := st.members[user]; ok {
+					joined = m.joined
+				}
+				q = &micApplication{
+					id:         rec.ApplicationID,
+					user:       rec.UserID,
+					live:       rec.LiveID,
+					watch:      rec.WatchID,
+					joined:     joined,
+					generation: rec.WatchGeneration,
+					revision:   rec.Revision,
+					phase:      protoMicState(rec.State),
+					deadline:   rec.Deadline,
+					reason:     rec.Reason,
+				}
+				st.micByID[q.id] = q
+				if q.phase == pb.MicState_MIC_WAITING {
+					st.micByUser[user] = q
+				}
+			}
+			if !out.resp.Replayed {
+				if h := st.members[st.profile.Owner]; h.peer != nil && h.peer.Notify != nil {
+					h.peer.Notify(Update{Requested: &pb.MicRequested{JoinedRevision: h.joined, Status: q.status()}})
+				}
+			}
+			p.remember(c, receipt{mic: q})
+			st.finishCommand(c, Result{Code: "MIC_STATUS", Mic: protoMicStatus(&rec, st.now())})
+		},
+	})
+	if !ok {
+		s.finishCommand(c, Result{Code: "ROOM_BUSY"})
 	}
-	if s.micByUser[user] != nil {
-		return Result{Code: "MIC_EXISTS"}
+}
+
+func (s *state) decideMicAsync(c command) {
+	p := c.peer
+	approve := c.Action == ApproveMic
+	action := controlstore.ActionRejectMic
+	if approve {
+		action = controlstore.ActionApproveMic
 	}
-	w := s.activeWatchByUser[user]
-	q := &micApplication{
-		id: "Q" + strconv.Itoa(len(s.micByID)+1), user: user, live: live,
-		watch: w.job.WatchID, joined: w.joined, generation: w.job.Generation,
-		revision: 1, phase: pb.MicState_MIC_WAITING, deadline: s.now().Add(30 * time.Second),
+	ok := s.enqueueTx(txTask{
+		priority: priorityNormal,
+		prepare: func(st *state) (func(context.Context) any, bool) {
+			if approve && st.stopPending != nil {
+				return nil, false
+			}
+			var rejectCode string
+			if approve {
+				if q := st.micByID[c.Target]; q != nil && q.live == c.LiveID && q.phase == pb.MicState_MIC_WAITING {
+					rejectCode = st.recheckMic(q)
+					if rejectCode == "" {
+						switch {
+						case st.seat != nil:
+							rejectCode = "MIC_FULL"
+						case st.freeJobs() < 2:
+							rejectCode = "MIC_BUSY"
+						}
+					}
+				}
+			}
+			now := st.now()
+			req := controlstore.DecideMicReq{
+				RoomID:          st.profile.ID,
+				UserID:          p.User,
+				CommandID:       c.CommandID,
+				LiveID:          c.LiveID,
+				ApplicationID:   c.Target,
+				Approve:         approve,
+				ExpectedVersion: st.controlVersion,
+				Now:             now,
+				OpDeadline:      now.Add(operationWait),
+				RejectCode:      rejectCode,
+			}
+			st.inFlightCmd = &uncertainCmd{userID: p.User, commandID: c.CommandID, action: action, liveID: c.LiveID, targetID: c.Target}
+			return func(ctx context.Context) any {
+				resp, err := st.store.CommitDecideMic(ctx, req)
+				return micTxOutcome{resp: resp, err: err}
+			}, true
+		},
+		skip: func(st *state) {
+			st.finishCommand(c, Result{Code: "ROOM_BUSY"})
+		},
+		apply: func(st *state, raw any) {
+			out := raw.(micTxOutcome)
+			if out.err != nil {
+				if errors.Is(out.err, controlstore.ErrCommitUnknown) || errors.Is(out.err, context.DeadlineExceeded) {
+					st.uncertainCmd = &uncertainCmd{userID: p.User, commandID: c.CommandID, action: action, liveID: c.LiveID, targetID: c.Target}
+					st.scheduleReconcile()
+					st.finishCommand(c, Result{Code: "RESULT_UNKNOWN"})
+					return
+				}
+				st.finishCommand(c, Result{Code: controlErrorCode(out.err)})
+				return
+			}
+			if out.resp.ControlVersion > st.controlVersion {
+				st.controlVersion = out.resp.ControlVersion
+			}
+			st.recordSeen(p.User, c)
+			if out.resp.ErrorCode != "" {
+				p.remember(c, receipt{code: out.resp.ErrorCode})
+				st.finishCommand(c, Result{Code: out.resp.ErrorCode})
+				return
+			}
+			rec := out.resp.Mic
+			q := st.micByID[rec.ApplicationID]
+			if q != nil && !out.resp.Replayed {
+				if rec.State == controlstore.MicReserved && out.resp.Operation != nil {
+					q.phase = pb.MicState_MIC_RESERVED
+					q.revision = rec.Revision
+					q.deadline = out.resp.Operation.Deadline
+					st.seat = q
+					var watchRef string
+					var watchRev uint64
+					if w := st.activeWatchByUser[q.user]; w != nil {
+						watchRef = w.job.Reference
+						watchRev = w.job.Revision
+					} else if stream := st.live.history[q.live]; stream != nil {
+						watchRef = stream.reference
+						watchRev = st.live.current.GetRevision()
+					}
+					q.job = MediaJob{
+						RoomID:        st.profile.ID,
+						LiveID:        q.live,
+						OperationID:   out.resp.Operation.OperationID,
+						ApplicationID: q.id,
+						Action:        RequestMic,
+						Reference:     watchRef,
+						Revision:      watchRev,
+					}
+					st.dispatchMedia(q.job)
+					st.notifyMic(q, q.user, "")
+				} else if rec.State == controlstore.MicEnded {
+					delete(st.micByUser, q.user)
+					q.phase = pb.MicState_MIC_ENDED
+					q.reason = rec.Reason
+					q.deadline = time.Time{}
+					q.revision = rec.Revision
+					st.notifyMic(q, q.user, "")
+				}
+			}
+			if q != nil {
+				p.remember(c, receipt{mic: q})
+			}
+			st.finishCommand(c, Result{Code: "MIC_STATUS", Mic: protoMicStatus(&rec, st.now())})
+		},
+	})
+	if !ok {
+		s.finishCommand(c, Result{Code: "ROOM_BUSY"})
 	}
-	s.micByID[q.id], s.micByUser[user] = q, q
-	if h := s.members[s.profile.Owner]; h.peer.Notify != nil {
-		h.peer.Notify(Update{Requested: &pb.MicRequested{JoinedRevision: h.joined, Status: q.status()}})
-	}
-	return q.result()
+}
+
+func (s *state) leaveMicAsync(c command) {
+	p := c.peer
+	s.enqueueTx(txTask{
+		priority: priorityCleanup,
+		prepare: func(st *state) (func(context.Context) any, bool) {
+			req := controlstore.LeaveMicReq{
+				RoomID:          st.profile.ID,
+				UserID:          p.User,
+				CommandID:       c.CommandID,
+				LiveID:          c.LiveID,
+				ApplicationID:   c.Target,
+				IsHost:          p.User == st.profile.Owner,
+				ExpectedVersion: st.controlVersion,
+				OpDeadline:      st.now().Add(operationWait),
+			}
+			st.inFlightCmd = &uncertainCmd{userID: p.User, commandID: c.CommandID, action: controlstore.ActionLeaveMic, liveID: c.LiveID, targetID: c.Target}
+			return func(ctx context.Context) any {
+				resp, err := st.store.CommitLeaveMic(ctx, req)
+				return micTxOutcome{resp: resp, err: err}
+			}, true
+		},
+		apply: func(st *state, raw any) {
+			out := raw.(micTxOutcome)
+			if out.err != nil {
+				if errors.Is(out.err, controlstore.ErrCommitUnknown) || errors.Is(out.err, context.DeadlineExceeded) {
+					st.uncertainCmd = &uncertainCmd{userID: p.User, commandID: c.CommandID, action: controlstore.ActionLeaveMic, liveID: c.LiveID, targetID: c.Target}
+					st.scheduleReconcile()
+					st.finishCommand(c, Result{Code: "RESULT_UNKNOWN"})
+					return
+				}
+				st.finishCommand(c, Result{Code: controlErrorCode(out.err)})
+				return
+			}
+			if out.resp.ControlVersion > st.controlVersion {
+				st.controlVersion = out.resp.ControlVersion
+			}
+			st.recordSeen(p.User, c)
+			if out.resp.ErrorCode != "" {
+				p.remember(c, receipt{code: out.resp.ErrorCode})
+				st.finishCommand(c, Result{Code: out.resp.ErrorCode})
+				return
+			}
+			rec := out.resp.Mic
+			q := st.micByID[rec.ApplicationID]
+			if q != nil && !out.resp.Replayed {
+				delete(st.micByUser, q.user)
+				if st.seat == q {
+					st.seat = nil
+					st.invalidate(q.user, speaking)
+					if out.resp.SeatChanged && st.live.current.GetPhase() == pb.LivePhase_LIVE {
+						st.announceSeatAt(out.resp.SeatRevision)
+					}
+					if out.resp.Operation != nil && q.revoke == nil {
+						j := q.job
+						j.Action, j.OperationID = RevokeMic, out.resp.Operation.OperationID
+						q.revoke = &operation{job: j, deadline: out.resp.Operation.Deadline, status: pb.OperationState_PROCESSING}
+						st.dispatchMedia(j)
+					}
+				}
+				q.phase, q.reason, q.deadline, q.revision = pb.MicState_MIC_ENDED, rec.Reason, time.Time{}, rec.Revision
+				for _, recipient := range []string{st.profile.Owner, q.user} {
+					if recipient != p.User {
+						st.notifyMic(q, recipient, "")
+					}
+				}
+			}
+			if q != nil {
+				p.remember(c, receipt{mic: q})
+			}
+			st.finishCommand(c, Result{Code: "MIC_STATUS", Mic: protoMicStatus(&rec, st.now())})
+		},
+	})
 }
 
 func (s *state) recheckMic(q *micApplication) string {
@@ -114,38 +433,10 @@ func (s *state) recheckMic(q *micApplication) string {
 		return code
 	}
 	w := s.activeWatchByUser[q.user]
-	if w.joined != q.joined || w.job.WatchID != q.watch || w.job.Generation != q.generation {
+	if w == nil || w.joined != q.joined || w.job.WatchID != q.watch || w.job.Generation != q.generation {
 		return "WATCH_REQUIRED"
 	}
 	return ""
-}
-
-// Admission and reservation share one actor turn, before the job becomes visible.
-func (s *state) reserveMic(q *micApplication) {
-	code := s.recheckMic(q)
-	if code == "" {
-		switch {
-		case s.seat != nil:
-			code = "MIC_FULL"
-		case s.freeJobs() < 2:
-			code = "MIC_BUSY"
-		}
-	}
-	if code != "" {
-		s.endMic(q, code, s.profile.Owner)
-		return
-	}
-	s.seat = q
-	q.phase = pb.MicState_MIC_RESERVED
-	q.revision++
-	q.deadline = s.now().Add(operationWait)
-	watch := s.activeWatchByUser[q.user].job
-	q.job = MediaJob{
-		RoomID: s.profile.ID, LiveID: q.live, OperationID: q.id, ApplicationID: q.id,
-		Action: RequestMic, Reference: watch.Reference, Revision: watch.Revision,
-	}
-	s.live.jobs <- q.job
-	s.notifyMic(q, q.user, "")
 }
 
 func (s *state) notifyMic(q *micApplication, recipient, access string) {
@@ -160,18 +451,12 @@ func (s *state) notifyMic(q *micApplication, recipient, access string) {
 	m.peer.Notify(u)
 }
 
-func (s *state) revokeMic(q *micApplication) {
-	j := q.job
-	j.Action, j.OperationID = RevokeMic, "R"+q.id
-	q.revoke = &operation{job: j, deadline: time.Now().Add(operationWait), status: pb.OperationState_PROCESSING}
-	s.live.jobs <- j
-}
-
-func (s *state) endMic(q *micApplication, reason, caller string) {
+func (s *state) endMic(q *micApplication, reason, caller string, persist bool) {
 	if q == nil || s.micByUser[q.user] != q {
 		return
 	}
 	delete(s.micByUser, q.user)
+	needRevoke := false
 	if s.seat == q {
 		s.seat = nil
 		s.invalidate(q.user, speaking)
@@ -179,7 +464,7 @@ func (s *state) endMic(q *micApplication, reason, caller string) {
 			s.announceSeat()
 		}
 		if q.revoke == nil && reason != "MIC_DENIED" {
-			s.revokeMic(q)
+			needRevoke = true
 		}
 	}
 	q.phase, q.reason, q.deadline = pb.MicState_MIC_ENDED, reason, time.Time{}
@@ -189,6 +474,47 @@ func (s *state) endMic(q *micApplication, reason, caller string) {
 			s.notifyMic(q, recipient, "")
 		}
 	}
+	if !persist {
+		return
+	}
+	s.enqueueTx(txTask{
+		priority: priorityCleanup,
+		prepare: func(st *state) (func(context.Context) any, bool) {
+			req := controlstore.MicEndReq{
+				RoomID:          st.profile.ID,
+				ApplicationID:   q.id,
+				ExpectedVersion: st.controlVersion,
+				Reason:          reason,
+				Revoke:          needRevoke,
+				OpDeadline:      st.now().Add(operationWait),
+			}
+			return func(ctx context.Context) any {
+				resp, err := st.store.CommitMicEnd(ctx, req)
+				return micTxOutcome{resp: resp, err: err}
+			}, true
+		},
+		apply: func(st *state, raw any) {
+			out := raw.(micTxOutcome)
+			if out.resp.ControlVersion > st.controlVersion {
+				st.controlVersion = out.resp.ControlVersion
+			}
+			if out.err != nil || out.resp.ErrorCode != "" {
+				return
+			}
+			if out.resp.Mic.Revision > q.revision {
+				q.revision = out.resp.Mic.Revision
+			}
+			if out.resp.SeatRevision > st.seatRevision {
+				st.seatRevision = out.resp.SeatRevision
+			}
+			if needRevoke && out.resp.Operation != nil && q.revoke == nil {
+				j := q.job
+				j.Action, j.OperationID = RevokeMic, out.resp.Operation.OperationID
+				q.revoke = &operation{job: j, deadline: out.resp.Operation.Deadline, status: pb.OperationState_PROCESSING}
+				st.dispatchMedia(j)
+			}
+		},
+	})
 }
 
 func (s *state) seatView() *pb.MicChanged {
@@ -204,7 +530,23 @@ func (s *state) seatView() *pb.MicChanged {
 
 func (s *state) announceSeat() {
 	s.seatRevision++
+	s.broadcastSeat()
+}
+
+func (s *state) announceSeatAt(rev uint64) {
+	if rev > s.seatRevision {
+		s.seatRevision = rev
+	} else {
+		s.seatRevision++
+	}
+	s.broadcastSeat()
+}
+
+func (s *state) broadcastSeat() {
 	seat := s.seatView()
+	if seat == nil {
+		return
+	}
 	seq := s.history.record(s.now(), &pb.ControlEvent{Change: &pb.ControlEvent_Mic{Mic: seat}})
 	for _, m := range s.members {
 		if m.peer.Notify != nil {
@@ -216,14 +558,39 @@ func (s *state) announceSeat() {
 func (s *state) consumeMic(e MediaEvent) {
 	q := s.micByID[e.Job.ApplicationID]
 	if q != nil && e.Job.Action == RevokeMic {
-		q.revoke.receiveRevoke(e)
+		succeeded := e.Result == Revoked
+		reason := ""
+		if e.Result == RevokeDenied {
+			reason = "REVOKE_DENIED"
+		} else if !succeeded {
+			return
+		}
+		s.enqueueTx(txTask{
+			priority: priorityCleanup,
+			prepare: func(st *state) (func(context.Context) any, bool) {
+				if q.revoke == nil || q.revoke.status != pb.OperationState_PROCESSING {
+					return nil, false
+				}
+				return func(ctx context.Context) any {
+					updated, err := st.store.RecordRevokeResult(ctx, st.profile.ID, e.Job.OperationID, succeeded, reason)
+					return revokeOutcome{updated: updated, err: err}
+				}, true
+			},
+			apply: func(st *state, raw any) {
+				out := raw.(revokeOutcome)
+				if out.err != nil {
+					return
+				}
+				q.revoke.receiveRevoke(e)
+			},
+		})
 		return
 	}
 	if q == nil || q != s.seat || q.job != e.Job || q.phase != pb.MicState_MIC_RESERVED || e.Reference != q.job.Reference {
 		return
 	}
 	if e.Result == MicDenied {
-		s.endMic(q, "MIC_DENIED", "")
+		s.endMic(q, "MIC_DENIED", "", true)
 		return
 	}
 	if e.Result != Granted || e.Access == "" {
@@ -232,10 +599,40 @@ func (s *state) consumeMic(e MediaEvent) {
 	if s.recheckMic(q) != "" {
 		return
 	}
-	q.phase = pb.MicState_MIC_ACTIVE
-	q.deadline = time.Time{}
-	q.revision++
-	s.notifyMic(q, q.user, e.Access)
-	s.notifyMic(q, s.profile.Owner, "")
-	s.announceSeat()
+	access := e.Access
+	s.enqueueTx(txTask{
+		priority: priorityNormal,
+		prepare: func(st *state) (func(context.Context) any, bool) {
+			if st.stopPending != nil || st.seat != q || q.phase != pb.MicState_MIC_RESERVED || st.recheckMic(q) != "" {
+				return nil, false
+			}
+			ver := st.controlVersion
+			return func(ctx context.Context) any {
+				resp, err := st.store.CommitMicGranted(ctx, st.profile.ID, ver, q.id, q.live)
+				return micTxOutcome{resp: resp, err: err}
+			}, true
+		},
+		apply: func(st *state, raw any) {
+			out := raw.(micTxOutcome)
+			if out.resp.ControlVersion > st.controlVersion {
+				st.controlVersion = out.resp.ControlVersion
+			}
+			if out.err != nil || out.resp.ErrorCode != "" {
+				return
+			}
+			// AC-52: Re-verify seat, viewer watch, host presence, and stopPending before delivering private access.
+			if st.stopPending != nil || st.seat != q || q.phase != pb.MicState_MIC_RESERVED || st.recheckMic(q) != "" {
+				if st.seat == q {
+					st.endMic(q, "WATCH_REQUIRED", "", true)
+				}
+				return
+			}
+			q.phase = pb.MicState_MIC_ACTIVE
+			q.deadline = time.Time{}
+			q.revision = out.resp.Mic.Revision
+			st.notifyMic(q, q.user, access)
+			st.notifyMic(q, st.profile.Owner, "")
+			st.announceSeatAt(out.resp.SeatRevision)
+		},
+	})
 }

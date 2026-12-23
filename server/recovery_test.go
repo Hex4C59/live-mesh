@@ -335,3 +335,83 @@ func TestRecoveryBudgetsAC23AC24AC25AC29AC40(t *testing.T) {
 		})
 	}
 }
+
+// AC-46, AC-48: drop a committed StartLive OperationStatus receipt on the wire,
+// verify the Windows client reconnects without auto-resending StartLive, and
+// confirms the committed L1/P1 outcome via explicit `result <command_id>`.
+func TestRecoveryLostWriteReceiptAC46AC48(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	defer cancel()
+	upstreamURL, stop := startTestServer(t, ctx, false)
+	defer stop()
+
+	var dropped atomic.Bool
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		down, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer down.CloseNow()
+		up, _, err := websocket.Dial(ctx, upstreamURL, nil)
+		if err != nil {
+			return
+		}
+		defer up.CloseNow()
+
+		pctx, pcancel := context.WithCancel(ctx)
+		defer pcancel()
+		go func() {
+			defer pcancel()
+			for {
+				typ, data, err := down.Read(pctx)
+				if err != nil {
+					return
+				}
+				if err := up.Write(pctx, typ, data); err != nil {
+					return
+				}
+			}
+		}()
+		for {
+			typ, data, err := up.Read(pctx)
+			if err != nil {
+				return
+			}
+			var env pb.Envelope
+			if proto.Unmarshal(data, &env) == nil && env.GetOperationStatus() != nil && env.GetOperationStatus().GetKind() == pb.OperationKind_START && dropped.CompareAndSwap(false, true) {
+				// Drop the committed StartLive receipt and sever the downstream socket.
+				return
+			}
+			if err := down.Write(pctx, typ, data); err != nil {
+				return
+			}
+		}
+	}))
+	defer proxy.Close()
+
+	via := "ws" + strings.TrimPrefix(proxy.URL, "http") + "/ws"
+	a := startConsole(t, ctx, via, testToken)
+	a.send(t, "join 1001")
+	a.expect(t, "JOINED")
+
+	a.send(t, "start")
+	issued := a.expect(t, "COMMAND start ")
+	fields := strings.Fields(issued)
+	if len(fields) < 3 {
+		t.Fatalf("unexpected COMMAND line: %q", issued)
+	}
+	cmdID := fields[2]
+
+	a.expect(t, "REJECTED RESULT_UNKNOWN")
+	a.expect(t, "RECONNECTING", "attempt=1")
+	a.expect(t, "SESSION_RESUMED")
+	a.expect(t, "RECOVERED")
+
+	a.send(t, "result "+cmdID)
+	a.expect(t, "COMMAND_RESULT "+cmdID+" start L1 P1")
+
+	a.send(t, "stop L1")
+	a.expect(t, "OP stop L1 S1")
+	a.expect(t, "LIVE id=L1 phase=ENDED")
+	a.quit(t)
+}

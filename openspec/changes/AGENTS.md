@@ -8,7 +8,6 @@
 | :--- | :--- | :--- |
 | `AGENTS.md` | 文件 | 目录索引与维护约定 |
 | [`archive/`](archive/AGENTS.md) | 目录 | 已验收的历史变更，详见其内部 AGENTS.md |
-| [`persist-live-control-state/`](persist-live-control-state/AGENTS.md) | 目录 | M2.6b 关键业务状态持久化草案，详见其内部 AGENTS.md |
 
 ## 模块约束
 

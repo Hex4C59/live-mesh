@@ -18,3 +18,4 @@ Go 后台的内部实现。
 | [`redisconfig/`](redisconfig/AGENTS.md) | 目录 | Redis 连接参数与独立访问预算，详见其内部 AGENTS.md |
 | [`ranking/`](ranking/AGENTS.md) | 目录 | 按场个人榜、分钟热度榜、批次去重与分别核账，详见其内部 AGENTS.md |
 | [`admission/`](admission/AGENTS.md) | 目录 | 握手和入房共用的滑动窗口，详见其内部 AGENTS.md |
+| [`controlstore/`](controlstore/AGENTS.md) | 目录 | 单房间直播控制面、命令账本与媒体派发意图的 PostgreSQL 事务存储与启动检查，详见其内部 AGENTS.md |

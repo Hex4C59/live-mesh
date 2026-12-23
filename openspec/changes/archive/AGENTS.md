@@ -22,6 +22,7 @@
 | [`2026-12-20-add-live-heat-rank/`](2026-12-20-add-live-heat-rank/AGENTS.md) | 目录 | M2.4b 已验收的场次热度榜、设计与验证记录，详见其内部 AGENTS.md |
 | [`2026-12-20-protect-hot-rooms/`](2026-12-20-protect-hot-rooms/AGENTS.md) | 目录 | M2.5 已验收的热点房间保护、设计与验证记录，详见其内部 AGENTS.md |
 | [`2026-12-21-add-client-session-recovery/`](2026-12-21-add-client-session-recovery/AGENTS.md) | 目录 | M2.6a 已验收的客户端断线恢复、补发与快照验证，详见其内部 AGENTS.md |
+| [`2026-12-23-persist-live-control-state/`](2026-12-23-persist-live-control-state/AGENTS.md) | 目录 | M2.6b 已验收的关键业务控制状态持久化、命令核对、关播隔离与跨端验证记录，详见其内部 AGENTS.md |
 
 ## 模块约束
 

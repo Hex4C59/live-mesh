@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/Hex4C59/live-mesh/server/internal/controlstore"
 	"github.com/Hex4C59/live-mesh/server/internal/room"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -64,6 +65,9 @@ func Init(ctx context.Context, dsn string) (bool, error) {
 		return false, errStorage
 	}
 	if _, err := read(tx.QueryRow(ctx, selectProfile, room.PresetID)); err != nil {
+		return false, err
+	}
+	if err := controlstore.InitTx(ctx, tx, room.PresetID); err != nil {
 		return false, err
 	}
 	if err := tx.Commit(ctx); err != nil {

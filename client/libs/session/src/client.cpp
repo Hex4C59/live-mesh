@@ -222,6 +222,12 @@ void Run(const std::string& endpoint, std::string token, std::optional<unsigned>
                         if (cmd->action == Action::Quit) break;
                         const auto data = state.Issue(*cmd, Clock::now());
                         if (!data.empty()) {
+                            if (!state.PendingCommandId().empty()) {
+                                Event issued{Kind::CommandIssued};
+                                issued.command_id = state.PendingCommandId();
+                                issued.receipt.kind = state.PendingCommandAction();
+                                ui.Present(issued);
+                            }
                             Send(socket.get(), *events, data);
                         } else if (cmd->action == Action::Hot) {
                             ui.Present({Kind::Rejected, {}, {}, state.HeatError()});
@@ -229,6 +235,8 @@ void Run(const std::string& endpoint, std::string token, std::optional<unsigned>
                             ui.Present({Kind::Rejected, {}, {}, state.RankError()});
                         } else if (cmd->action == Action::Chat || cmd->action == Action::Like) {
                             ui.Present({Kind::Rejected, {}, {}, state.InteractionError()});
+                        } else if (!state.CommandError().empty()) {
+                            ui.Present({Kind::Rejected, {}, {}, state.CommandError()});
                         } else if (cmd->action == Action::GetRoom && state.QueryPending()) {
                             ui.Present({Kind::Rejected, {}, {}, "PROFILE_QUERY_PENDING"});
                         } else {
@@ -291,7 +299,11 @@ void Run(const std::string& endpoint, std::string token, std::optional<unsigned>
                 (code != "DISCONNECTED" && code != "REMOTE_CLOSED" && code != "READ_FAILED" &&
                  code != "WRITE_FAILED" && code != "HEARTBEAT_TIMEOUT"))
                 throw;
-            if (state.Uncertain()) ui.Present({Kind::Rejected, {}, {}, "RESULT_UNKNOWN"});
+            if (state.Uncertain()) {
+                Event uncertain{Kind::Rejected, {}, {}, "RESULT_UNKNOWN"};
+                uncertain.command_id = state.PendingCommandId();
+                ui.Present(uncertain);
+            }
             if (!budget) budget.emplace(Clock::now());
             reason = code;
         }

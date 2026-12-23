@@ -29,6 +29,7 @@ enum class Action {
     Start,
     Stop,
     Query,
+    CommandResult,
     WatchQuery,
     MicApply,
     MicApprove,
@@ -42,6 +43,7 @@ struct Command {
     std::uint64_t room = 0;
     std::string nickname{}, target{}, live{}, text{};
     std::uint32_t limit = 10;
+    std::string command_id{};
 };
 struct Member {
     std::string id;
@@ -124,6 +126,13 @@ struct HeatSnapshot {
     std::vector<HeatEntry> entries;
 };
 
+struct CommandResultInfo {
+    std::string command_id, action, outcome;
+    std::optional<Receipt> receipt;
+    std::optional<Mic> mic;
+    std::string error_code;
+};
+
 enum class Kind {
     Protection,
     Heat,
@@ -144,6 +153,8 @@ enum class Kind {
     Snapshot,
     Live,
     Operation,
+    CommandIssued,
+    CommandResult,
     Access,
     WatchUpdate,
     Mic,
@@ -167,14 +178,20 @@ struct Event {
     std::uint32_t level = 0, retry_after_ms = 0;
     std::chrono::microseconds round_trip{};
     std::string recovery{};
+    std::string command_id{};
+    CommandResultInfo command_result{};
 };
 
 class Session {
 public:
     using EventIdSource = std::function<std::string()>;
-    explicit Session(Time start, EventIdSource event_id = {});
+    using CommandIdSource = std::function<std::string()>;
+    explicit Session(Time start, EventIdSource event_id = {}, CommandIdSource command_id = {});
     std::optional<Event> ExpireInteraction(Time now);
     const std::string& InteractionError() const { return interaction_error_; }
+    const std::string& CommandError() const { return command_error_; }
+    const std::string& PendingCommandId() const;
+    std::string PendingCommandAction() const;
     static std::string Connect(std::string credential);
     std::string BeginResume(Time now);
     std::string Control(Time now);
@@ -220,15 +237,17 @@ private:
     Event DisplayBatch(const client::v1::Envelope& msg);
     void ClearInteractions();
     EventIdSource event_id_;
+    CommandIdSource command_id_;
     Stream chats_, likes_;
     std::string interaction_error_;
+    std::string command_error_;
 
     struct Operation {
         Action action;
         std::string request;
         std::uint64_t room;
         Time expires;
-        std::string target, live;
+        std::string target, live, command_id;
     };
     struct RankRequest {
         std::string request;

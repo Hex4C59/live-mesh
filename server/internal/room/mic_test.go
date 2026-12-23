@@ -43,18 +43,24 @@ func newMicFixture(t *testing.T, enabled bool) *micFixture {
 	f.b = f.peer("B")
 	f.c = f.peer("C")
 	pub := prepare(t, f.a, f.host)
-	f.a.events <- readyEvent(pub)
+	sendEvent(f.a, readyEvent(pub))
+	waitIdle(f.a)
 	return f
 }
 
 func (f *micFixture) watch(t *testing.T, p *Peer) {
 	act(f.a, p, Join, "join", "")
-	f.a.events <- grantWatch(takeJob(t, f.a))
+	sendEvent(f.a, grantWatch(takeJob(t, f.a)))
+	waitIdle(f.a)
 	act(f.a, p, Join, "again", "")
 }
 
 func (f *micFixture) mic(p *Peer, action Action, id, q string) Result {
-	return f.a.Apply(p, Command{Action: action, RequestID: id, RoomID: PresetID, LiveID: "L1", Target: q}, nil)
+	cmd := Command{Action: action, RequestID: id, RoomID: PresetID, LiveID: "L1", Target: q}
+	if action == ApplyMic || action == ApproveMic || action == RejectMic || action == LeaveMic {
+		cmd.CommandID = testCommandID(p.User, id)
+	}
+	return f.a.Apply(p, cmd, nil)
 }
 
 func TestMicEligibilityAC02AC03(t *testing.T) {
@@ -70,7 +76,7 @@ func TestMicEligibilityAC02AC03(t *testing.T) {
 	act(f.a, f.b, Join, "j", "")
 	test(f.b, "waiting", "WATCH_REQUIRED")
 	job := takeJob(t, f.a)
-	f.a.events <- grantWatch(job)
+	sendEvent(f.a, grantWatch(job))
 	test(f.b, "off", "RTC_UNSUPPORTED")
 	if act(f.a, f.b, QueryWatch, "watch", job.WatchID).Watch.GetState() != pb.WatchState_WATCH_GRANTED || len(f.a.jobs) > 0 {
 		t.Fatal("watch affected")
@@ -105,7 +111,7 @@ func TestMicDecisionAC06AC07(t *testing.T) {
 				t.Fatal("C saw details")
 			}
 		}
-		if r := f.a.Apply(f.host, Command{Action: ApproveMic, RoomID: PresetID, LiveID: "wrong", Target: "Q1", RequestID: "bad"}, nil); r.Mic != nil {
+		if r := f.a.Apply(f.host, Command{Action: ApproveMic, RoomID: PresetID, LiveID: "wrong", Target: "Q1", RequestID: "bad", CommandID: testCommandID(f.host.User, "bad")}, nil); r.Mic != nil {
 			t.Fatal("wrong live")
 		}
 		p, op, reason := f.b, LeaveMic, "WITHDRAWN"
@@ -191,6 +197,7 @@ func TestMicLastSeatAC10AC11(t *testing.T) {
 		if r2.Mic.GetState() == pb.MicState_MIC_RESERVED {
 			r1, r2 = r2, r1
 		}
+		waitJobs(t, f.a, 1)
 		if r1.Mic.GetState() != pb.MicState_MIC_RESERVED || r2.Mic.GetReason() != "MIC_FULL" || len(f.a.jobs) != 1 {
 			t.Fatalf("overbooked or missing grant: %+v %+v", r1, r2)
 		}
@@ -225,6 +232,7 @@ func TestMicReserveCapacityAC28(t *testing.T) {
 	}
 	act(f.a, f.b, Leave, "leave", "")
 	act(f.a, f.host, Stop, "stop", "L1")
+	waitJobs(t, f.a, cap(f.a.jobs)-1)
 	if len(f.a.jobs) != cap(f.a.jobs)-1 {
 		t.Fatal("missing cleanup")
 	}
@@ -254,15 +262,15 @@ func TestMicConfirmAC12AC21AC23(t *testing.T) {
 	j := f.reserve(t)
 	wrong := micGrant(j)
 	wrong.Job.LiveID = "old"
-	f.a.events <- wrong
+	sendEvent(f.a, wrong)
 	wrong = micGrant(j)
 	wrong.Access = ""
-	f.a.events <- wrong
+	sendEvent(f.a, wrong)
 	if v := f.seatView(); v.GetUserId() != "" || v.GetRevision() != 1 {
 		t.Fatal("missing initial empty seat")
 	}
-	f.a.events <- micGrant(j)
-	f.a.events <- micGrant(j)
+	sendEvent(f.a, micGrant(j))
+	sendEvent(f.a, micGrant(j))
 	if v := f.seatView(); v.GetUserId() != "B" || v.Revision != 2 {
 		t.Fatal("missing active guest")
 	}
@@ -293,7 +301,7 @@ func TestMicDeniedAC13(t *testing.T) {
 	if f.mic(f.c, ApplyMic, "try", "").Code != "MIC_FULL" {
 		t.Fatal("no hold")
 	}
-	f.a.events <- MediaEvent{Job: j, Result: MicDenied, Reference: j.Reference}
+	sendEvent(f.a, MediaEvent{Job: j, Result: MicDenied, Reference: j.Reference})
 	if f.mic(f.c, ApplyMic, "next", "").Mic.GetApplicationId() != "Q2" || len(f.a.jobs) > 0 || f.seatView().Revision != 1 {
 		t.Fatal("denial stuck")
 	}
@@ -306,7 +314,7 @@ func TestMicDeadlineAC14(t *testing.T) {
 			f.watch(t, f.b)
 			j := f.reserve(t)
 			time.Sleep(delay)
-			f.a.events <- micGrant(j)
+			sendEvent(f.a, micGrant(j))
 			v := f.seatView()
 			if delay < 5*time.Second {
 				if v.GetUserId() != "B" {
@@ -329,7 +337,7 @@ func TestMicDeliveryAC15AC27(t *testing.T) {
 	f.watch(t, f.b)
 	f.watch(t, f.c)
 	j := f.reserve(t)
-	f.a.events <- micGrant(j)
+	sendEvent(f.a, micGrant(j))
 	f.seatView()
 	var watch, mic <-chan struct{}
 	for _, u := range f.events("B") {
@@ -373,7 +381,7 @@ func TestMicLeaveAC09AC15(t *testing.T) {
 		j := f.reserve(t)
 		revision := uint64(1)
 		if active {
-			f.a.events <- micGrant(j)
+			sendEvent(f.a, micGrant(j))
 			revision = 3
 		}
 		for range 2 {
@@ -381,7 +389,7 @@ func TestMicLeaveAC09AC15(t *testing.T) {
 				t.Fatalf("remove %+v", r)
 			}
 		}
-		f.a.events <- micGrant(j)
+		sendEvent(f.a, micGrant(j))
 		if seat := f.seatView(); seat.UserId != "" || seat.Revision != revision || takeJob(t, f.a).Action != RevokeMic || len(f.a.jobs) != 0 {
 			t.Fatal("release effects")
 		}
@@ -399,7 +407,7 @@ func TestMicDisconnectAC16(t *testing.T) {
 			} else {
 				j := f.reserve(t)
 				if phase == "active" {
-					f.a.events <- micGrant(j)
+					sendEvent(f.a, micGrant(j))
 				}
 			}
 			var exit Departure
@@ -407,16 +415,31 @@ func TestMicDisconnectAC16(t *testing.T) {
 				exit.LostAt = time.Now()
 			}
 			f.a.Detach(f.b, exit)
-			if phase != "waiting" && takeJob(t, f.a).Action != RevokeMic {
-				t.Fatal("wrong cleanup")
+			waitIdle(f.a)
+			wantMic, wantWatch := phase != "waiting", !lost
+			wantCount := 0
+			if wantMic {
+				wantCount++
 			}
-			if !lost && takeJob(t, f.a).Action != RevokeWatch {
-				t.Fatal("watch retained")
+			if wantWatch {
+				wantCount++
+			}
+			var gotMic, gotWatch bool
+			for range wantCount {
+				switch takeJob(t, f.a).Action {
+				case RevokeMic:
+					gotMic = true
+				case RevokeWatch:
+					gotWatch = true
+				}
+			}
+			if gotMic != wantMic || gotWatch != wantWatch {
+				t.Fatalf("wrong cleanup: mic=%v(want %v) watch=%v(want %v)", gotMic, wantMic, gotWatch, wantWatch)
 			}
 			if f.mic(f.c, ApplyMic, "c", "").Mic.GetApplicationId() != "Q2" || f.mic(f.host, ApproveMic, "allow", "Q2").Mic.GetState() != pb.MicState_MIC_RESERVED {
 				t.Fatal("C blocked")
 			}
-			f.a.events <- micGrant(takeJob(t, f.a))
+			sendEvent(f.a, micGrant(takeJob(t, f.a)))
 			back := f.peer("B")
 			act(f.a, back, Join, "join", "")
 			w := takeJob(t, f.a)
@@ -426,7 +449,7 @@ func TestMicDisconnectAC16(t *testing.T) {
 			if f.mic(back, ApplyMic, "early", "").Code != "WATCH_REQUIRED" {
 				t.Fatal("no renewed watch")
 			}
-			f.a.events <- grantWatch(w)
+			sendEvent(f.a, grantWatch(w))
 			f.a.Detach(f.b, exit)
 			if f.mic(back, ApplyMic, "again", "").Code != "MIC_FULL" || f.seatView().GetUserId() != "C" {
 				t.Fatal("restored wrong guest")
@@ -449,13 +472,13 @@ func TestMicHostAwayAC17(t *testing.T) {
 		f.mic(f.host, ApproveMic, "yes", "Q2")
 		j := takeJob(t, f.a)
 		if active {
-			f.a.events <- micGrant(j)
+			sendEvent(f.a, micGrant(j))
 		}
 		act(f.a, f.host, Leave, "out", "")
 		if f.mic(f.c, ApplyMic, "again", "").Code != "HOST_ABSENT" {
 			t.Fatal("accepted while absent")
 		}
-		f.a.events <- micGrant(j)
+		sendEvent(f.a, micGrant(j))
 		r := act(f.a, f.host, Join, "back", "")
 		if (r.Seat.GetUserId() == "B") != active || r.Live.GetPhase() != pb.LivePhase_LIVE || f.mic(f.host, ApproveMic, "old", "Q1").Code != "MIC_CLOSED" {
 			t.Fatal("wrong absence behavior")
@@ -475,7 +498,7 @@ func TestMicStopAC18(t *testing.T) {
 		f.watch(t, f.b)
 		j := f.reserve(t)
 		if confirmed {
-			f.a.events <- micGrant(j)
+			sendEvent(f.a, micGrant(j))
 		}
 		for range 2 {
 			act(f.a, f.host, Stop, "stop", "L1")
@@ -485,15 +508,15 @@ func TestMicStopAC18(t *testing.T) {
 		}
 		act(f.a, f.host, Start, "start2", "")
 		pub := takeJob(t, f.a)
-		f.a.events <- MediaEvent{Job: pub, Result: Granted, Reference: "stream", Access: "publish"}
-		f.a.events <- readyEvent(pub)
+		sendEvent(f.a, MediaEvent{Job: pub, Result: Granted, Reference: "stream", Access: "publish"})
+		sendEvent(f.a, readyEvent(pub))
 		f.seatView()
-		f.a.events <- grantWatch(takeJob(t, f.a))
-		f.a.events <- micGrant(j)
+		sendEvent(f.a, grantWatch(takeJob(t, f.a)))
+		sendEvent(f.a, micGrant(j))
 		if seat := f.seatView(); seat.LiveId != "L2" || seat.UserId != "" || seat.Revision != 1 {
 			t.Fatal("old seat")
 		}
-		r := f.a.Apply(f.b, Command{Action: ApplyMic, RoomID: PresetID, LiveID: "L2", RequestID: "next"}, nil)
+		r := f.a.Apply(f.b, Command{Action: ApplyMic, RoomID: PresetID, LiveID: "L2", RequestID: "next", CommandID: testCommandID(f.b.User, "next")}, nil)
 		if r.Mic.GetApplicationId() != "Q2" {
 			t.Fatal("old application survived")
 		}
@@ -508,7 +531,7 @@ func TestMicHistoryAC19AC20(t *testing.T) {
 				f.watch(t, f.b)
 				f.watch(t, f.c)
 				j := f.reserve(t)
-				f.a.events <- micGrant(j)
+				sendEvent(f.a, micGrant(j))
 				if whole {
 					act(f.a, f.host, Stop, "stop", "L1")
 				} else {
@@ -526,7 +549,7 @@ func TestMicHistoryAC19AC20(t *testing.T) {
 					t.Fatal("no processing result")
 				}
 				if deny {
-					f.a.events <- MediaEvent{Job: r, Result: RevokeDenied}
+					sendEvent(f.a, MediaEvent{Job: r, Result: RevokeDenied})
 				}
 				time.Sleep(5 * time.Second)
 				pending, final := pb.OperationState_PENDING, pb.OperationState_SUCCEEDED
@@ -536,7 +559,7 @@ func TestMicHistoryAC19AC20(t *testing.T) {
 				if query(f.host).GetRevoke() != pending {
 					t.Fatal("wrong pending result")
 				}
-				f.a.events <- MediaEvent{Job: r, Result: Revoked}
+				sendEvent(f.a, MediaEvent{Job: r, Result: Revoked})
 				if q := query(f.b); q.GetRevoke() != final || q.State != pb.MicState_MIC_ENDED || deny != (q.RevokeReason == "REVOKE_DENIED") {
 					t.Fatal("wrong final result")
 				}
@@ -553,7 +576,7 @@ func TestMicEligibilityChangesAC02AC08AC11(t *testing.T) {
 		f := newMicFixture(t, true)
 		act(f.a, f.b, Join, "join", "")
 		j := takeJob(t, f.a)
-		f.a.events <- MediaEvent{Job: j, Reference: j.Reference, Result: WatchDenied}
+		sendEvent(f.a, MediaEvent{Job: j, Reference: j.Reference, Result: WatchDenied})
 		if f.mic(f.b, ApplyMic, "denied", "").Code != "WATCH_REQUIRED" {
 			t.Fatal("denied watch admitted")
 		}
@@ -578,7 +601,7 @@ func TestMicOldResultsAC18AC20(t *testing.T) {
 	f.watch(t, f.b)
 	f.watch(t, f.c)
 	j := f.reserve(t)
-	f.a.events <- micGrant(j)
+	sendEvent(f.a, micGrant(j))
 	f.mic(f.b, LeaveMic, "exit", "Q1")
 	old := takeJob(t, f.a)
 	f.mic(f.b, ApplyMic, "one", "")
@@ -592,18 +615,18 @@ func TestMicOldResultsAC18AC20(t *testing.T) {
 	}
 	act(f.a, f.host, Start, "new", "")
 	pub := takeJob(t, f.a)
-	f.a.events <- MediaEvent{Job: pub, Result: Granted, Reference: "stream", Access: "secret"}
-	f.a.events <- readyEvent(pub)
+	sendEvent(f.a, MediaEvent{Job: pub, Result: Granted, Reference: "stream", Access: "secret"})
+	sendEvent(f.a, readyEvent(pub))
 	f.seatView()
 	for range 2 {
-		f.a.events <- grantWatch(takeJob(t, f.a))
+		sendEvent(f.a, grantWatch(takeJob(t, f.a)))
 	}
-	f.a.Apply(f.c, Command{Action: ApplyMic, RoomID: PresetID, LiveID: "L2", RequestID: "again"}, nil)
-	f.a.Apply(f.host, Command{Action: ApproveMic, RoomID: PresetID, LiveID: "L2", Target: "Q4", RequestID: "other"}, nil)
-	f.a.events <- micGrant(takeJob(t, f.a))
-	f.a.events <- micGrant(stale)
-	f.a.events <- MediaEvent{Job: stop, Result: RevokeDenied}
-	f.a.events <- MediaEvent{Job: old, Result: Revoked}
+	f.a.Apply(f.c, Command{Action: ApplyMic, RoomID: PresetID, LiveID: "L2", RequestID: "again", CommandID: testCommandID(f.c.User, "again")}, nil)
+	f.a.Apply(f.host, Command{Action: ApproveMic, RoomID: PresetID, LiveID: "L2", Target: "Q4", RequestID: "other", CommandID: testCommandID(f.host.User, "other")}, nil)
+	sendEvent(f.a, micGrant(takeJob(t, f.a)))
+	sendEvent(f.a, micGrant(stale))
+	sendEvent(f.a, MediaEvent{Job: stop, Result: RevokeDenied})
+	sendEvent(f.a, MediaEvent{Job: old, Result: Revoked})
 	if f.mic(f.host, LeaveMic, "stale-remove", "Q2").Code != "MIC_CLOSED" {
 		t.Fatal("removed new guest")
 	}

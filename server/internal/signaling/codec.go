@@ -28,6 +28,33 @@ func parse(data []byte) (*clientv1.Envelope, error) {
 	return &request, nil
 }
 
+// ValidCommandID checks whether id is a 32-character lowercase hexadecimal string.
+func ValidCommandID(id string) bool {
+	if len(id) != 32 {
+		return false
+	}
+	for i := 0; i < 32; i++ {
+		c := id[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func requiresCommandID(p any) bool {
+	switch p.(type) {
+	case *clientv1.Envelope_StartLive,
+		*clientv1.Envelope_StopLive,
+		*clientv1.Envelope_ApplyMic,
+		*clientv1.Envelope_DecideMic,
+		*clientv1.Envelope_LeaveMic:
+		return true
+	default:
+		return false
+	}
+}
+
 // DecodeRequest validates the wire format. Authentication belongs to the gateway.
 func DecodeRequest(data []byte) (*clientv1.Envelope, error) {
 	request, err := parse(data)
@@ -35,6 +62,13 @@ func DecodeRequest(data []byte) (*clientv1.Envelope, error) {
 		return nil, err
 	}
 	if request.EventSeq != 0 {
+		return nil, ErrInvalidEnvelope
+	}
+	if requiresCommandID(request.Payload) {
+		if !ValidCommandID(request.CommandId) {
+			return nil, ErrInvalidEnvelope
+		}
+	} else if request.CommandId != "" {
 		return nil, ErrInvalidEnvelope
 	}
 	switch request.Payload.(type) {
@@ -86,6 +120,10 @@ func DecodeRequest(data []byte) (*clientv1.Envelope, error) {
 		}
 	case *clientv1.Envelope_MicQuery:
 		if request.GetMicQuery().ApplicationId == "" {
+			return nil, ErrInvalidEnvelope
+		}
+	case *clientv1.Envelope_GetCommandResult:
+		if !ValidCommandID(request.GetGetCommandResult().CommandId) {
 			return nil, ErrInvalidEnvelope
 		}
 	case *clientv1.Envelope_GetRoom, *clientv1.Envelope_JoinRoom, *clientv1.Envelope_LeaveRoom,

@@ -27,7 +27,7 @@ func rankEnv(ns string) []string {
 	return []string{"LIVEMESH_REDIS_URL=" + os.Getenv("LIVEMESH_TEST_REDIS_URL"), "LIVEMESH_CACHE_NAMESPACE=" + ns}
 }
 
-func rankRoom(t *testing.T, ctx context.Context, dsn, ns string, third bool) (string, *console, *console, func() string) {
+func rankRoomAt(t *testing.T, ctx context.Context, dsn, ns string, third bool, liveID, pubOp, watchID string) (string, *console, *console, func() string) {
 	t.Helper()
 	url, stop := startConfigured(t, ctx, dsn, third, rankEnv(ns))
 	t.Cleanup(func() { stop() })
@@ -39,8 +39,12 @@ func rankRoom(t *testing.T, ctx context.Context, dsn, ns string, third bool) (st
 	a.expect(t, "SNAPSHOT", "count=2")
 	b.send(t, "rank")
 	b.expect(t, "REJECTED LIVE_NOT_ACTIVE")
-	startProfileLive(t, a, b)
+	startProfileLiveAt(t, a, b, liveID, pubOp, watchID)
 	return url, a, b, stop
+}
+
+func rankRoom(t *testing.T, ctx context.Context, dsn, ns string, third bool) (string, *console, *console, func() string) {
+	return rankRoomAt(t, ctx, dsn, ns, third, "L1", "P1", "W1")
 }
 
 // Starting before send gives a conservative bound including both console pipes.
@@ -224,13 +228,13 @@ func TestHeatWindowsAC01AC03AC07AC08AC18AC19(t *testing.T) {
 	a.expect(t, "SNAPSHOT")
 	a.quit(t)
 	stop()
-	_, a, b, stop = rankRoom(t, ctx, dsn, ns, false)
+	_, a, b, stop = rankRoomAt(t, ctx, dsn, ns, false, "L2", "P2", "W2")
 	defer stop()
 	if checkHeat(t, a, "", 0, time.Time{}) != first {
 		t.Fatal("restart crossed minute")
 	}
-	at = rankLike(t, "L1", 1, b, a, b)
-	checkHeat(t, b, "L1", 1, at)
+	at = rankLike(t, "L2", 1, b, a, b)
+	checkHeat(t, b, "L2", 1, at)
 	if n := len(r.Keys(ctx, ns+":heat:v1:*:scores").Val()); n != 2 {
 		t.Fatalf("expected preserved window keys, got %d", n)
 	}
@@ -238,11 +242,11 @@ func TestHeatWindowsAC01AC03AC07AC08AC18AC19(t *testing.T) {
 	if checkHeat(t, b, "", 0, time.Time{}) != first+60000 {
 		t.Fatal("missing cut")
 	}
-	checkRank(t, b, "rank", "L1", time.Time{}, "1 B 1", "1 B 1")
-	at = rankLike(t, "L1", 2, b, a, b)
-	checkHeat(t, b, "L1", 1, at)
-	checkRank(t, b, "rank", "L1", at, "1 B 2", "1 B 2")
-	stopFirst(t, a, b, "revision=3")
+	checkRank(t, b, "rank", "L2", time.Time{}, "1 B 1", "1 B 1")
+	at = rankLike(t, "L2", 2, b, a, b)
+	checkHeat(t, b, "L2", 1, at)
+	checkRank(t, b, "rank", "L2", at, "1 B 2", "1 B 2")
+	stopLiveAt(t, a, b, "L2", "S2", "revision=6")
 	checkHeat(t, b, "", 0, time.Time{})
 }
 
@@ -356,10 +360,11 @@ func TestRankLateReplyAC08AC14AC15AC17(t *testing.T) {
 func TestRankRestartAC12AC23(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	dsn := serviceDatabase(t)
 	r, ns := testdb.Redis(t)
 	var old string
+	// Preserve same-live-name (L1 vs L1) isolation across two independent databases sharing one Redis namespace.
 	for i, score := range []int{5, 1} {
+		dsn := serviceDatabase(t)
 		_, a, b, stop := rankRoom(t, ctx, dsn, ns, false)
 		checkRank(t, b, "rank", "L1", time.Time{}, "", "UNRANKED")
 		for n := 1; n <= score; n++ {
@@ -395,6 +400,60 @@ func TestRankRestartAC12AC23(t *testing.T) {
 				t.Fatal("wrong TTL", ttl)
 			}
 			t.Log("isolated L1 score", -want, "ttl", ttl)
+		}
+	}
+}
+
+// AC-12, AC-23: same database + same Redis namespace settles L1, restarts, and advances to L2
+// while preserving L1's rank key and 24-hour retention.
+func TestRankRestartSameDBAC12AC23(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 35*time.Second)
+	defer cancel()
+	dsn := serviceDatabase(t)
+	r, ns := testdb.Redis(t)
+	var old string
+	rounds := []struct {
+		live, pub, watch, stopOp, rev string
+		score                         int
+	}{
+		{"L1", "P1", "W1", "S1", "revision=3", 5},
+		{"L2", "P2", "W2", "S2", "revision=6", 1},
+	}
+	for i, rd := range rounds {
+		_, a, b, stop := rankRoomAt(t, ctx, dsn, ns, false, rd.live, rd.pub, rd.watch)
+		checkRank(t, b, "rank", rd.live, time.Time{}, "", "UNRANKED")
+		for n := 1; n <= rd.score; n++ {
+			at := rankLike(t, rd.live, n, b, a, b)
+			row := fmt.Sprintf("1 B %d", n)
+			checkRank(t, b, "rank", rd.live, at, row, row)
+		}
+		stopLiveAt(t, a, b, rd.live, rd.stopOp, rd.rev)
+		b.quit(t)
+		a.expect(t, "SNAPSHOT", "count=1")
+		a.quit(t)
+		log := stop()
+		if !strings.Contains(log, fmt.Sprintf(`"expected":%d,"actual":%d,"shortfall":0`, rd.score, rd.score)) {
+			t.Fatal("rank summary missing")
+		}
+		keys, err := r.Keys(ctx, ns+":rank:v1:*:scores").Result()
+		if err != nil || len(keys) != i+1 {
+			t.Fatal("rank keys", len(keys))
+		}
+		if i == 0 {
+			old = keys[0]
+		}
+		for _, key := range keys {
+			want := -1.0
+			if key == old {
+				want = -5
+			}
+			if got, err := r.ZScore(ctx, key, "B").Result(); err != nil || got != want {
+				t.Fatal("rank score", got)
+			}
+			ttl := r.PTTL(ctx, key).Val()
+			if ttl > 24*time.Hour || ttl < 24*time.Hour-time.Minute {
+				t.Fatal("wrong TTL", ttl)
+			}
 		}
 	}
 }

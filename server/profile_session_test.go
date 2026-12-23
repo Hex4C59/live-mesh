@@ -71,22 +71,46 @@ func TestProfileStartupAC12AC13AC14AC15AC16(t *testing.T) {
 		t.Fatal("fixture failed")
 	}
 	check(dsn, "INVALID_PROFILE")
+	if _, err := c.Exec(t.Context(), "DELETE FROM room_controls"); err != nil {
+		t.Fatal("fixture failed")
+	}
 	if _, err := c.Exec(t.Context(), "DELETE FROM room_profiles"); err != nil {
 		t.Fatal("fixture failed")
 	}
 	check(dsn, "ROOM_NOT_FOUND")
+
+	// AC-54: control table missing row must block startup with CONTROL_NOT_INITIALIZED.
+	ctrlDSN := serviceDatabase(t)
+	cc := testdb.Connect(t, ctrlDSN)
+	if _, err := cc.Exec(t.Context(), "DELETE FROM room_controls"); err != nil {
+		t.Fatal("fixture failed")
+	}
+	check(ctrlDSN, "CONTROL_NOT_INITIALIZED")
+}
+
+func startProfileLiveAt(t *testing.T, a, b *console, liveID, pubOp, watchID string) {
+	t.Helper()
+	a.send(t, "start")
+	a.expect(t, "OP start "+liveID+" "+pubOp+" PROCESSING")
+	a.expect(t, "LIVE id="+liveID+" phase=PREPARING")
+	a.expect(t, "MOCK_ACCESS_GRANTED")
+	a.expect(t, "LIVE id="+liveID+" phase=LIVE")
+	b.expect(t, "LIVE id="+liveID+" phase=PREPARING")
+	b.expect(t, "LIVE id="+liveID+" phase=LIVE")
+	expectGrant(t, b, watchID, liveID, "1")
+}
+
+func stopLiveAt(t *testing.T, a, b *console, liveID, stopOp, rev string) {
+	t.Helper()
+	a.send(t, "stop "+liveID)
+	a.expect(t, "OP stop "+liveID+" "+stopOp+" PROCESSING")
+	for _, p := range []*console{a, b} {
+		p.expect(t, "LIVE id="+liveID+" phase=ENDED", rev)
+	}
 }
 
 func startProfileLive(t *testing.T, a, b *console) {
-	t.Helper()
-	a.send(t, "start")
-	a.expect(t, "OP start L1 P1 PROCESSING")
-	a.expect(t, "LIVE id=L1 phase=PREPARING")
-	a.expect(t, "MOCK_ACCESS_GRANTED")
-	a.expect(t, "LIVE id=L1 phase=LIVE")
-	b.expect(t, "LIVE id=L1 phase=PREPARING")
-	b.expect(t, "LIVE id=L1 phase=LIVE")
-	expectGrant(t, b, "W1", "L1", "1")
+	startProfileLiveAt(t, a, b, "L1", "P1", "W1")
 }
 
 func verifyProfile(t *testing.T, dsn string) {
@@ -139,8 +163,40 @@ func TestProfileBlockedStorageAC17(t *testing.T) {
 
 func TestProfileRestartAC18(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithTimeout(t.Context(), 35*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Second)
 	defer cancel()
+
+	// AC-54: restarting while L1 is still active must be blocked by startup readiness.
+	t.Run("active_live_blocks_startup", func(t *testing.T) {
+		dsn := serviceDatabase(t)
+		first, stop := startWithProfile(t, ctx, dsn, false, "-mock-rtc", "normal")
+		a := startConsole(t, ctx, first, testToken)
+		b := startConsole(t, ctx, first, secondToken)
+		for _, p := range []*console{a, b} {
+			p.send(t, "join 1001")
+			p.expect(t, "JOINED", "晚间直播")
+		}
+		a.expect(t, "SNAPSHOT", "count=2")
+		startProfileLive(t, a, b)
+		stop()
+
+		checkCtx, checkCancel := context.WithTimeout(ctx, 8*time.Second)
+		defer checkCancel()
+		cmd := exec.CommandContext(checkCtx, executable(t, "LIVEMESH_SERVER"), "-listen", "127.0.0.1:0", "-stdin-stop")
+		cmd.Env = append(childEnv(), "LIVEMESH_TOKEN_A="+testToken, "LIVEMESH_TOKEN_B="+secondToken, "LIVEMESH_DATABASE_URL="+dsn)
+		out, err := cmd.CombinedOutput()
+		if err == nil || checkCtx.Err() != nil || bytes.Contains(out, []byte("READY")) || !bytes.Contains(out, []byte("START_FAILED CONTROL_RECOVERY_REQUIRED")) {
+			t.Fatalf("expected startup block CONTROL_RECOVERY_REQUIRED, err=%v out=%s", err, out)
+		}
+		for _, secret := range []string{testToken, secondToken, "postgres://", "SQLSTATE"} {
+			if bytes.Contains(out, []byte(secret)) {
+				t.Error("startup block leaked credentials or driver diagnostics")
+			}
+		}
+	})
+
+	// AC-18, AC-46: after stopping L1 cleanly, restart succeeds, historical W1/Q1 remain queryable,
+	// and new broadcast/mic IDs advance to L2/P2/W2/Q2 without reusing L1/Q1.
 	dsn := serviceDatabase(t)
 	first, stop := startWithProfile(t, ctx, dsn, false, "-mock-rtc", "normal")
 	a := startConsole(t, ctx, first, testToken)
@@ -162,7 +218,19 @@ func TestProfileRestartAC18(t *testing.T) {
 		p.send(t, "get-room 1001")
 		p.expect(t, "ROOM_PROFILE profile-1", "晚间直播", "profile_version=1")
 	}
+	a.send(t, "stop L1")
+	for _, p := range []*console{a, b} {
+		p.expect(t, "MOCK_MIC Q1 L1 ENDED user=B LIVE_ENDED")
+	}
+	a.expect(t, "OP stop L1 S1 PROCESSING")
+	for _, p := range []*console{a, b} {
+		p.expect(t, "LIVE id=L1 phase=ENDED", "revision=3")
+	}
+	b.quit(t)
+	a.expect(t, "SNAPSHOT", "count=1")
+	a.quit(t)
 	stop()
+
 	changeProfile(t, dsn)
 	out, err := maintenance(t, executable(t, "LIVEMESH_SERVER"), dsn, "init").CombinedOutput()
 	expectResult(t, out, err, true, "EXISTS")
@@ -174,18 +242,29 @@ func TestProfileRestartAC18(t *testing.T) {
 	b.send(t, "join 1001")
 	b.expect(t, "JOINED room-1", "周末直播", "revision=1 count=1", "B VIEWER")
 	b.send(t, "watch-status W1")
-	b.expect(t, "REJECTED WATCH_NOT_FOUND")
+	b.expect(t, "WATCH W1 L1 EXPIRED")
 	b.send(t, "mic-status Q1")
-	b.expect(t, "REJECTED MIC_NOT_FOUND")
+	b.expect(t, "MOCK_MIC Q1 L1 ENDED user=B")
 	a = startConsole(t, ctx, second, testToken)
 	a.send(t, "join 1001")
 	a.expect(t, "JOINED", "周末直播", "revision=2 count=2", "A HOST", "B VIEWER")
 	b.expect(t, "SNAPSHOT", "revision=2 count=2")
 	b.send(t, "start")
 	b.expect(t, "REJECTED HOST_REQUIRED")
-	startProfileLive(t, a, b)
+	startProfileLiveAt(t, a, b, "L2", "P2", "W2")
 	b.send(t, "join 1001")
 	b.expect(t, "JOINED", "mock_seat=empty")
-	applyMic(t, a, b, "Q1", "B")
+	b.send(t, "mic-apply L2")
+	for _, p := range []*console{a, b} {
+		p.expect(t, "MOCK_MIC Q2 L2 WAITING", "user=B")
+	}
+	a.send(t, "stop L2")
+	for _, p := range []*console{a, b} {
+		p.expect(t, "MOCK_MIC Q2 L2 ENDED user=B LIVE_ENDED")
+	}
+	a.expect(t, "OP stop L2 S2 PROCESSING")
+	for _, p := range []*console{a, b} {
+		p.expect(t, "LIVE id=L2 phase=ENDED", "revision=6")
+	}
 	verifyProfile(t, dsn)
 }

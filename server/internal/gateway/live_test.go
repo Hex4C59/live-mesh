@@ -2,6 +2,8 @@ package gateway
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"log/slog"
 	"net/http/httptest"
 	"strings"
@@ -13,8 +15,13 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+func testCmdID(tag string) string {
+	sum := sha256.Sum256([]byte(tag))
+	return hex.EncodeToString(sum[:16])
+}
+
 func start(sid string) *pb.Envelope {
-	return &pb.Envelope{Version: 1, RequestId: "live-1", SessionId: sid, RoomId: 1001, Payload: &pb.Envelope_StartLive{StartLive: &pb.StartLive{}}}
+	return &pb.Envelope{Version: 1, RequestId: "live-1", CommandId: testCmdID("live-1"), SessionId: sid, RoomId: 1001, Payload: &pb.Envelope_StartLive{StartLive: &pb.StartLive{}}}
 }
 
 func TestLiveSessionAC02(t *testing.T) {
@@ -55,8 +62,10 @@ func TestLiveHostAC01(t *testing.T) {
 		for i := range 3 {
 			switch i {
 			case 1:
+				req.CommandId = testCmdID("stop-host")
 				req.Payload = &pb.Envelope_StopLive{StopLive: &pb.StopLive{LiveId: "L1"}}
 			case 2:
+				req.CommandId = ""
 				req.Payload = &pb.Envelope_GetOperation{GetOperation: &pb.GetOperation{OperationId: "P1"}}
 			}
 			if got := roomRequest(t, tc.c, req).GetError().GetCode(); got != tc.want {
@@ -164,6 +173,7 @@ func TestLivePrivateAC06AC07AC23(t *testing.T) {
 		t.Fatal("missing expired record")
 	}
 	cmd := start(bs)
+	cmd.CommandId = ""
 	cmd.Payload = &pb.Envelope_GetOperation{GetOperation: &pb.GetOperation{OperationId: op.OperationId}}
 	if roomRequest(t, b, cmd).GetError().GetCode() != "HOST_REQUIRED" {
 		t.Fatal("leaked operation")
@@ -212,6 +222,7 @@ func TestMicGatewayAC02AC03(t *testing.T) {
 	c := dial(t, url)
 	sid := exchange(t, c, login("bravo")).SessionId
 	req := start(sid)
+	req.CommandId = testCmdID("apply-mic-gw")
 	req.Payload = &pb.Envelope_ApplyMic{ApplyMic: &pb.ApplyMic{LiveId: "L1"}}
 	if roomRequest(t, c, req).GetError().GetCode() != "NOT_IN_ROOM" {
 		t.Fatal("room membership not checked")

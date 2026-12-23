@@ -207,13 +207,52 @@ bool ValidRank(const client::v1::RankSnapshot& s) {
 
 bool ValidChatText(const std::string& text) { return ValidLine(text, 300); }
 
+bool ValidCommandId(const std::string& id) {
+    if (id.size() != 32) return false;
+    for (char c : id) {
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+    }
+    return true;
+}
+
+namespace {
+bool ValidCommandResult(const client::v1::CommandResult& cr) {
+    using namespace client::v1;
+    if (!ValidCommandId(cr.command_id()) || cr.action() == COMMAND_ACTION_UNSPECIFIED ||
+        cr.outcome() == COMMAND_OUTCOME_UNSPECIFIED)
+        return false;
+    switch (cr.outcome()) {
+        case COMMAND_ACCEPTED:
+            if (cr.action() == COMMAND_START_LIVE || cr.action() == COMMAND_STOP_LIVE) {
+                if (!cr.has_operation() || !ValidOperation(cr.operation())) return false;
+                return (cr.action() == COMMAND_START_LIVE) == (cr.operation().kind() == START);
+            }
+            return cr.has_mic() && ValidMic(cr.mic());
+        case COMMAND_REJECTED:
+            return cr.has_error_code() && !cr.error_code().empty();
+        case COMMAND_STOP_PENDING:
+        case COMMAND_RESULT_UNKNOWN:
+            return cr.detail_case() == CommandResult::DETAIL_NOT_SET;
+        default:
+            return false;
+    }
+}
+}  // namespace
+
 DecodeResult DecodeSession(const std::string& data) {
     auto result = Parse(data);
     const auto* response = std::get_if<Envelope>(&result);
     if (!response) return result;
+    if (!response->command_id().empty()) return DecodeError::InvalidEnvelope;
     const bool sequenced = response->has_joined() || response->has_room_snapshot() ||
                            response->has_live_snapshot() || response->has_mic_changed();
     if (sequenced != (response->event_seq() != 0)) return DecodeError::InvalidEnvelope;
+    if (response->has_command_result()) {
+        if (!response->room_id() || response->session_id().empty() ||
+            !ValidCommandResult(response->command_result()))
+            return DecodeError::InvalidEnvelope;
+        return result;
+    }
     if (response->has_degradation_changed()) {
         const auto& status = response->degradation_changed();
         if (!response->room_id() || response->session_id().empty() || status.live_id().empty() ||

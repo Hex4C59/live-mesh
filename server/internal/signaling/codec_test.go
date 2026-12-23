@@ -150,6 +150,7 @@ func TestSessionRequestAC01(t *testing.T) {
 }
 
 func TestMicDirectionAC26(t *testing.T) {
+	const validCmd = "0123456789abcdef0123456789abcdef"
 	e := joinRequest()
 	check := func(want error) {
 		t.Helper()
@@ -158,6 +159,7 @@ func TestMicDirectionAC26(t *testing.T) {
 			t.Errorf("got %v want %v", err, want)
 		}
 	}
+	e.CommandId = validCmd
 	e.Payload = &clientv1.Envelope_ApplyMic{ApplyMic: &clientv1.ApplyMic{LiveId: "L1"}}
 	check(nil)
 	d := &clientv1.DecideMic{LiveId: "L1", ApplicationId: "Q1"}
@@ -167,6 +169,7 @@ func TestMicDirectionAC26(t *testing.T) {
 	check(nil)
 	e.Payload = &clientv1.Envelope_LeaveMic{LeaveMic: &clientv1.LeaveMic{LiveId: "L1", ApplicationId: "Q1"}}
 	check(nil)
+	e.CommandId = ""
 	e.Payload = &clientv1.Envelope_MicQuery{MicQuery: &clientv1.GetMicStatus{ApplicationId: "Q1"}}
 	check(nil)
 	e.GetMicQuery().ApplicationId = ""
@@ -174,6 +177,44 @@ func TestMicDirectionAC26(t *testing.T) {
 	e.Payload = &clientv1.Envelope_MicUpdated{MicUpdated: &clientv1.MicUpdated{Access: "fake"}}
 	check(ErrUnexpectedPayload)
 }
+
+func TestCommandIDAndResultBoundaryAC49(t *testing.T) {
+	const validCmd = "0123456789abcdef0123456789abcdef"
+	check := func(e *clientv1.Envelope, want error) {
+		t.Helper()
+		_, err := DecodeRequest(marshal(t, e))
+		if err != want {
+			t.Errorf("got %v want %v", err, want)
+		}
+	}
+	// Missing or invalid command_id on StartLive / StopLive must fail.
+	start := &clientv1.Envelope{Version: 1, RequestId: "live-1", SessionId: "s1", RoomId: 1001, Payload: &clientv1.Envelope_StartLive{StartLive: &clientv1.StartLive{}}}
+	check(start, ErrInvalidEnvelope)
+	start.CommandId = "0123456789ABCDEF0123456789abcdef" // uppercase rejected
+	check(start, ErrInvalidEnvelope)
+	start.CommandId = "short"
+	check(start, ErrInvalidEnvelope)
+	start.CommandId = validCmd
+	check(start, nil)
+
+	// Ping carrying command_id must fail.
+	ping := &clientv1.Envelope{Version: 1, RequestId: "ping-1", SessionId: "s1", CommandId: validCmd, Payload: &clientv1.Envelope_Ping{Ping: &clientv1.Ping{}}}
+	check(ping, ErrInvalidEnvelope)
+
+	// GetCommandResult valid & invalid cases.
+	q := &clientv1.Envelope{Version: 1, RequestId: "res-1", SessionId: "s1", RoomId: 1001, Payload: &clientv1.Envelope_GetCommandResult{GetCommandResult: &clientv1.GetCommandResult{CommandId: validCmd}}}
+	check(q, nil)
+	q.CommandId = validCmd // top-level command_id forbidden on query
+	check(q, ErrInvalidEnvelope)
+	q.CommandId = ""
+	q.GetGetCommandResult().CommandId = "not-hex"
+	check(q, ErrInvalidEnvelope)
+
+	// Wrong direction: client sending CommandResult must be rejected.
+	wrongDir := &clientv1.Envelope{Version: 1, RequestId: "res-2", SessionId: "s1", RoomId: 1001, Payload: &clientv1.Envelope_CommandResult_{CommandResult_: &clientv1.CommandResult{CommandId: validCmd}}}
+	check(wrongDir, ErrUnexpectedPayload)
+}
+
 func TestGetRoomDirectionAC04(t *testing.T) {
 	req := joinRequest()
 	req.Payload = &clientv1.Envelope_GetRoom{GetRoom: &clientv1.GetRoom{}}

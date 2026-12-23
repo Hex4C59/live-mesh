@@ -1,4 +1,5 @@
 #include "console.hpp"
+#include "livemesh/signaling/codec.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -63,6 +64,12 @@ std::optional<Command> Parse(const std::string& line) {
     }
     if (verb == "watch-status" && (input >> number) && !(input >> tail))
         return Command{Action::WatchQuery, 0, {}, number};
+    if (verb == "result" && (input >> number) && !(input >> tail)) {
+        if (signaling::ValidCommandId(number))
+            return Command{Action::CommandResult, 0, {}, number, {}, {}, 10, number};
+        Print("REJECTED INVALID_COMMAND_ID");
+        return {};
+    }
     if ((verb == "stop" || verb == "op") && (input >> number) && !(input >> tail))
         return Command{verb == "stop" ? Action::Stop : Action::Query, 0, {}, number};
     if ((verb == "join" || verb == "leave" || verb == "get-room") && input >> number) {
@@ -77,7 +84,7 @@ std::optional<Command> Parse(const std::string& line) {
     }
     Print(
         "COMMANDS  chat <text> | like | rank [K] | hot [K] | get-room <room> | join <room> [nickname] | leave <room> | start | stop <live_id> | "
-        "op <operation_id> | watch-status <watch_id> | mic-apply <live> | mic-approve <live> <id> | mic-reject <live> <id> | "
+        "op <operation_id> | result <command_id> | watch-status <watch_id> | mic-apply <live> | mic-approve <live> <id> | mic-reject <live> <id> | "
         "mic-leave <live> <id> | mic-status <id> | quit");
     return {};
 }
@@ -239,6 +246,7 @@ void Console::Present(const Event& e) {
             break;
         case Kind::Rejected:
             out << "REJECTED " << e.error;
+            if (!e.command_id.empty()) out << " " << e.command_id;
             if (e.retry_after_ms) {
                 const auto operation = e.request.starts_with("hot-") ? "hot" :
                                        e.request.starts_with("rank-") ? "rank" : "join";
@@ -276,10 +284,37 @@ void Console::Present(const Event& e) {
                 << e.receipt.status;
             if (!e.receipt.reason.empty()) out << " " << e.receipt.reason;
             break;
+        case Kind::CommandIssued:
+            out << "COMMAND " << e.receipt.kind << " " << e.command_id;
+            break;
+        case Kind::CommandResult: {
+            const auto& cr = e.command_result;
+            out << "COMMAND_RESULT " << cr.command_id << " " << cr.action;
+            if (cr.outcome == "ACCEPTED") {
+                if (cr.receipt) {
+                    out << " " << cr.receipt->live << " " << cr.receipt->operation << " "
+                        << cr.receipt->status;
+                    if (!cr.receipt->reason.empty()) out << " " << cr.receipt->reason;
+                } else if (cr.mic) {
+                    out << " " << cr.mic->id << " " << cr.mic->live << " " << cr.mic->state
+                        << " user=" << cr.mic->user;
+                    if (!cr.mic->reason.empty()) out << " " << cr.mic->reason;
+                    if (cr.mic->revoke != "NONE") out << " revoke=" << cr.mic->revoke;
+                    if (!cr.mic->revoke_reason.empty()) out << " " << cr.mic->revoke_reason;
+                }
+            } else if (cr.outcome == "REJECTED") {
+                out << " REJECTED " << cr.error_code;
+            } else {
+                out << " " << cr.outcome;
+            }
+            break;
+        }
         case Kind::Ignored:
             return;
     }
-    if (e.kind != Kind::Rank && e.kind != Kind::Heat && !e.request.empty()) out << " " << e.request;
+    if (e.kind != Kind::Rank && e.kind != Kind::Heat && e.kind != Kind::CommandIssued &&
+        e.kind != Kind::CommandResult && !e.request.empty())
+        out << " " << e.request;
     if (e.kind == Kind::Pong) out << " rtt_us=" << e.round_trip.count();
     if (e.kind == Kind::Profile)
         out << " room=" << e.profile.room << " title=" << std::quoted(e.profile.title)

@@ -64,13 +64,14 @@ TEST(Signaling, HotRetryAC03AC19) {
 TEST(Signaling, PayloadContract) {
     const auto* payload = Envelope::descriptor()->FindOneofByName("payload");
     ASSERT_NE(payload, nullptr);
-    ASSERT_EQ(payload->field_count(), 41);
+    ASSERT_EQ(payload->field_count(), 43);
     for (auto [number, name] : {std::pair{25,"resume"}, {26,"resumed"}, {27,"ack_events"},
-                                {5,"event_seq"}}) {
+                                {5,"event_seq"}, {6,"command_id"},
+                                {46,"get_command_result"}, {47,"command_result"}}) {
         const auto* f = Envelope::descriptor()->FindFieldByNumber(number);
         ASSERT_NE(f, nullptr);
         EXPECT_EQ(f->name(), name);
-        EXPECT_EQ(f->containing_oneof(), number == 5 ? nullptr : payload);
+        EXPECT_EQ(f->containing_oneof(), (number == 5 || number == 6) ? nullptr : payload);
     }
     auto* level = Envelope::descriptor()->FindFieldByNumber(84);
     ASSERT_NE(level, nullptr);
@@ -107,7 +108,7 @@ TEST(Signaling, PayloadContract) {
     EXPECT_TRUE(snapshot->message_type()->field(3)->is_repeated());
     EXPECT_EQ(snapshot->message_type()->field(4)->message_type()->name(), "RankEntry");
     EXPECT_EQ(snapshot->message_type()->field(5)->name(), "as_of_ms");
-    ASSERT_EQ(Envelope::descriptor()->field_count(), 46);
+    ASSERT_EQ(Envelope::descriptor()->field_count(), 49);
     for (int id : {12, 100}) EXPECT_EQ(Envelope::descriptor()->FindFieldByNumber(id), nullptr);
     int chat_tag = 70;
     for (const auto* name : {"send_chat", "interaction_ack", "interaction_batch", "like"}) {
@@ -586,4 +587,91 @@ TEST(Signaling, RankBoundaryAC17AC18) {
     EXPECT_TRUE(valid(e));
     s->mutable_self()->set_position(3);
     EXPECT_FALSE(valid(e));
+}
+
+TEST(Signaling, CommandResultAndIdAC49) {
+    using namespace livemesh::signaling;
+    namespace pb = livemesh::client::v1;
+    using pb::Envelope;
+    const std::string valid_id = "0123456789abcdef0123456789abcdef";
+    EXPECT_TRUE(ValidCommandId(valid_id));
+    EXPECT_FALSE(ValidCommandId(""));
+    EXPECT_FALSE(ValidCommandId("0123456789abcdef0123456789abcde"));
+    EXPECT_FALSE(ValidCommandId("0123456789abcdef0123456789abcdef0"));
+    EXPECT_FALSE(ValidCommandId("0123456789ABCDEF0123456789abcdef"));
+    EXPECT_FALSE(ValidCommandId("0123456789abcdeg0123456789abcdef"));
+
+    auto base_env = [&]() {
+        Envelope e;
+        e.set_version(1);
+        e.set_request_id("live-1");
+        e.set_session_id("s1");
+        e.set_room_id(1001);
+        return e;
+    };
+    auto ok = [](const Envelope& e) {
+        return std::holds_alternative<Envelope>(DecodeSession(e.SerializeAsString()));
+    };
+
+    // Valid accepted start live result
+    auto e1 = base_env();
+    auto* cr1 = e1.mutable_command_result();
+    cr1->set_command_id(valid_id);
+    cr1->set_action(pb::COMMAND_START_LIVE);
+    cr1->set_outcome(pb::COMMAND_ACCEPTED);
+    auto* op = cr1->mutable_operation();
+    op->set_live_id("L1");
+    op->set_operation_id("P1");
+    op->set_kind(pb::START);
+    op->set_status(pb::SUCCEEDED);
+    EXPECT_TRUE(ok(e1));
+
+    // Top-level command_id on server response is rejected
+    auto bad_top = e1;
+    bad_top.set_command_id(valid_id);
+    EXPECT_FALSE(ok(bad_top));
+
+    // Mismatched operation kind vs action is rejected
+    auto bad_kind = e1;
+    bad_kind.mutable_command_result()->mutable_operation()->set_kind(pb::STOP);
+    EXPECT_FALSE(ok(bad_kind));
+
+    // Valid accepted mic result
+    auto e2 = base_env();
+    auto* cr2 = e2.mutable_command_result();
+    cr2->set_command_id(valid_id);
+    cr2->set_action(pb::COMMAND_APPLY_MIC);
+    cr2->set_outcome(pb::COMMAND_ACCEPTED);
+    auto* mic = cr2->mutable_mic();
+    mic->set_application_id("Q1");
+    mic->set_live_id("L1");
+    mic->set_user_id("B");
+    mic->set_state(pb::MIC_WAITING);
+    mic->set_revision(1);
+    EXPECT_TRUE(ok(e2));
+
+    // Valid rejected result
+    auto e3 = base_env();
+    auto* cr3 = e3.mutable_command_result();
+    cr3->set_command_id(valid_id);
+    cr3->set_action(pb::COMMAND_STOP_LIVE);
+    cr3->set_outcome(pb::COMMAND_REJECTED);
+    cr3->set_error_code("LIVE_ENDED");
+    EXPECT_TRUE(ok(e3));
+
+    auto bad_rej = e3;
+    bad_rej.mutable_command_result()->set_error_code("");
+    EXPECT_FALSE(ok(bad_rej));
+
+    // Valid STOP_PENDING and RESULT_UNKNOWN without detail
+    for (auto outcome : {pb::COMMAND_STOP_PENDING, pb::COMMAND_RESULT_UNKNOWN}) {
+        auto e4 = base_env();
+        auto* cr4 = e4.mutable_command_result();
+        cr4->set_command_id(valid_id);
+        cr4->set_action(pb::COMMAND_STOP_LIVE);
+        cr4->set_outcome(outcome);
+        EXPECT_TRUE(ok(e4));
+        cr4->set_error_code("EXTRA");
+        EXPECT_FALSE(ok(e4));
+    }
 }

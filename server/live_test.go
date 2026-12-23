@@ -74,7 +74,7 @@ func TestLiveNormalAC03AC06AC07(t *testing.T) {
 	a.send(t, "start")
 	a.expect(t, "OP start L1 P1 SUCCEEDED")
 	b.send(t, "stop L1")
-	b.expect(t, "REJECTED HOST_REQUIRED live-1")
+	b.expect(t, "REJECTED HOST_REQUIRED", "live-1")
 	stopFirst(t, a, b, "revision=3")
 	a.send(t, "stop L1")
 	a.expect(t, "OP stop L1 S1 ")
@@ -134,7 +134,7 @@ func TestLiveRestartAC12AC13AC14AC15AC23(t *testing.T) {
 	a.send(t, "stop L1")
 	a.expect(t, "OP stop L1 S1 PROCESSING live-4")
 	a.send(t, "stop L99")
-	a.expect(t, "REJECTED LIVE_NOT_FOUND live-5")
+	a.expect(t, "REJECTED LIVE_NOT_FOUND", "live-5")
 	a.send(t, "op S99")
 	a.expect(t, "REJECTED OPERATION_NOT_FOUND live-6")
 	// A second heartbeat crosses the revoke deadline without a fixed sleep.
@@ -347,8 +347,11 @@ func TestLivePeerAC20AC21AC24(t *testing.T) {
 				}
 				return
 			}
-			for range p.lines {
-				t.Error("unexpected client output")
+			for line := range p.lines {
+				if strings.HasPrefix(line, "COMMAND ") {
+					continue
+				}
+				t.Errorf("unexpected client output: %s", line)
 			}
 			if p.cmd.Wait() == nil || strings.TrimSpace(p.stderr.String()) != "DISCONNECTED "+tc.reason {
 				t.Errorf("expected disconnect with %s", tc.reason)

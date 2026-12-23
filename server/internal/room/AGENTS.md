@@ -22,6 +22,8 @@
 | [`interaction.go`](interaction.go) | 文件 | 发布最小资格快照，接入弹幕、点赞和本场查榜，区分主播与获准观众 |
 | [`likes_test.go`](likes_test.go) | 文件 | 观众身份、观看资格、换发、进房计数及离房重进上麦后的榜分 |
 | `history.go` | 文件 | 房间公开控制序号、30 秒历史及同场补发 |
+| `control.go` | 文件 | 控制状态持久化事务队列、异步读写与结果查询、`STOP_PENDING` 故障隔离与后台自动收敛、派发租约校验 |
+| `control_test.go` | 文件 | 验证 `GetCommandResult`、`STOP_PENDING` 隔离与冲突恢复、条件派发租约门禁 |
 
 ## 模块约束
 

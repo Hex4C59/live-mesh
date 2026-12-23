@@ -1,6 +1,8 @@
 package room
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"sync"
 	"testing"
@@ -11,8 +13,17 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+func testCommandID(user, reqID string) string {
+	sum := sha256.Sum256([]byte(user + ":" + reqID))
+	return hex.EncodeToString(sum[:16])
+}
+
 func act(a *Actor, p *Peer, action Action, id, target string) Result {
-	return a.Apply(p, Command{Action: action, RoomID: PresetID, RequestID: id, Target: target}, nil)
+	cmd := Command{Action: action, RoomID: PresetID, RequestID: id, Target: target}
+	if action == Start || action == Stop || action == ApplyMic || action == ApproveMic || action == RejectMic || action == LeaveMic {
+		cmd.CommandID = testCommandID(p.User, id)
+	}
+	return a.Apply(p, cmd, nil)
 }
 
 func TestLiveAdmissionAC01AC03AC19(t *testing.T) {
@@ -33,7 +44,8 @@ func TestLiveAdmissionAC01AC03AC19(t *testing.T) {
 		t.Fatal("side effect from rejected command")
 	}
 	var before int
-	result := a.Apply(host, Command{Action: Start, RoomID: PresetID, RequestID: "one"}, func(r Result) { before = len(out) })
+	result := a.Apply(host, Command{Action: Start, RoomID: PresetID, RequestID: "one", CommandID: testCommandID(host.User, "one")}, func(r Result) { before = len(out) })
+	waitIdle(a)
 	if result.Operation.GetLiveId() == "" || before != 0 || len(out) != 1 || out[0].Live.GetPhase() != pb.LivePhase_PREPARING {
 		t.Fatal("no ordered start receipt and snapshot")
 	}
@@ -130,15 +142,39 @@ func TestLiveDeadlinesAC09AC12(t *testing.T) {
 
 func controlledActor() *Actor {
 	a := newTestActor()
+	a.idle = make(chan chan struct{})
 	go func() { a.run(); close(a.stopped) }()
 	return a
 }
+
+func waitIdle(a *Actor) {
+	if a.idle == nil {
+		return
+	}
+	ch := make(chan struct{})
+	a.idle <- ch
+	<-ch
+}
+
+func sendEvent(a *Actor, e MediaEvent) {
+	a.events <- e
+	waitIdle(a)
+}
+
+func waitJobs(t *testing.T, a *Actor, want int) {
+	t.Helper()
+	deadline := time.Now().Add(time.Second)
+	for len(a.jobs) < want && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func takeJob(t *testing.T, a *Actor) MediaJob {
 	t.Helper()
 	select {
 	case j := <-a.jobs:
 		return j
-	default:
+	case <-time.After(time.Second):
 		t.Fatal("no media request")
 		return MediaJob{}
 	}
@@ -163,9 +199,9 @@ func TestLiveEventsAC04AC06AC07AC14(t *testing.T) {
 	}
 	grant := MediaEvent{Job: job, Result: Granted, Reference: "ref", Access: "private"}
 	ready := MediaEvent{Job: job, Result: Ready, Reference: "ref"}
-	a.events <- ready
-	a.events <- grant
-	a.events <- grant
+	sendEvent(a, ready)
+	sendEvent(a, grant)
+	sendEvent(a, grant)
 	for i := range 5 {
 		bad := ready
 		switch i {
@@ -180,13 +216,13 @@ func TestLiveEventsAC04AC06AC07AC14(t *testing.T) {
 		case 4:
 			bad.Reference = "other"
 		}
-		a.events <- bad
+		sendEvent(a, bad)
 	}
 	if act(a, host, Query, "op1", job.OperationID).Operation.GetStatus() != pb.OperationState_PROCESSING || len(mine) != 2 || len(theirs) != 1 || mine[1].Access.GetAccess() != "private" || theirs[0].Access != nil {
 		t.Fatal("grant or wrong callback advanced live, or private access leaked")
 	}
-	a.events <- ready
-	a.events <- ready
+	sendEvent(a, ready)
+	sendEvent(a, ready)
 	if act(a, host, Query, "op2", job.OperationID).Operation.GetStatus() != pb.OperationState_SUCCEEDED || len(mine) != 3 || len(theirs) != 3 || theirs[2].Watch.GetStatus().GetState() != pb.WatchState_WATCH_REQUESTING || theirs[1].Live.GetPhase() != pb.LivePhase_LIVE {
 		t.Fatal("bad readiness")
 	}
@@ -214,9 +250,9 @@ func TestLiveEventsAC04AC06AC07AC14(t *testing.T) {
 	}
 	next := act(a, host, Start, "new", "").Operation
 	takeJob(t, a)
-	a.events <- ready
-	a.events <- grant
-	a.events <- MediaEvent{Job: closed, Result: Revoked}
+	sendEvent(a, ready)
+	sendEvent(a, grant)
+	sendEvent(a, MediaEvent{Job: closed, Result: Revoked})
 	if act(a, host, Query, "op3", stop.OperationId).Operation.GetStatus() != pb.OperationState_SUCCEEDED {
 		t.Fatal("lost old receipt")
 	}
@@ -232,7 +268,7 @@ func TestLiveDeniedAC08AC12AC15(t *testing.T) {
 	host := &Peer{User: "A"}
 	act(a, host, Join, "j", "")
 	op := act(a, host, Start, "one", "").Operation
-	a.events <- MediaEvent{Job: takeJob(t, a), Result: PublishDenied}
+	sendEvent(a, MediaEvent{Job: takeJob(t, a), Result: PublishDenied})
 	if act(a, host, Query, "q", op.OperationId).Operation.GetReason() != "PUBLISH_DENIED" || act(a, host, Join, "view", "").Live.GetPhase() != pb.LivePhase_ENDED {
 		t.Fatal("not rejected")
 	}
@@ -243,8 +279,8 @@ func TestLiveDeniedAC08AC12AC15(t *testing.T) {
 	takeJob(t, a)
 	stop := act(a, host, Stop, "s", next.LiveId).Operation
 	job := takeJob(t, a)
-	a.events <- MediaEvent{Job: job, Result: RevokeDenied}
-	a.events <- MediaEvent{Job: job, Result: Revoked}
+	sendEvent(a, MediaEvent{Job: job, Result: RevokeDenied})
+	sendEvent(a, MediaEvent{Job: job, Result: Revoked})
 	if act(a, host, Query, "q2", stop.OperationId).Operation.GetReason() != "REVOKE_DENIED" {
 		t.Fatal("false success")
 	}
@@ -273,7 +309,7 @@ func TestLiveLateResultsAC09AC10AC12AC13(t *testing.T) {
 				time.Sleep(4 * time.Second)
 				granted := delayed == "ready" || delayed == "cancel-before-ready"
 				if granted {
-					a.events <- grant
+					sendEvent(a, grant)
 				}
 				time.Sleep(time.Second)
 				if act(a, host, Query, "q", op.OperationId).Operation.GetStatus() != pb.OperationState_PENDING {
@@ -282,9 +318,9 @@ func TestLiveLateResultsAC09AC10AC12AC13(t *testing.T) {
 				cancelled := delayed == "cancel-before-grant" || delayed == "cancel-before-ready"
 				if !cancelled {
 					if !granted {
-						a.events <- grant
+						sendEvent(a, grant)
 					}
-					a.events <- ready
+					sendEvent(a, ready)
 					if act(a, host, Query, "q2", op.OperationId).Operation.GetStatus() != pb.OperationState_SUCCEEDED || private != 1 {
 						t.Fatal("late success not applied")
 					}
@@ -295,8 +331,8 @@ func TestLiveLateResultsAC09AC10AC12AC13(t *testing.T) {
 					t.Fatal("revoke missing")
 				}
 				before := private
-				a.events <- grant
-				a.events <- ready
+				sendEvent(a, grant)
+				sendEvent(a, ready)
 				old := act(a, host, Query, "q3", op.OperationId).Operation
 				if private != before || cancelled != (old.Status == pb.OperationState_CANCELLED) {
 					t.Fatal("issued after cancellation")
@@ -307,11 +343,11 @@ func TestLiveLateResultsAC09AC10AC12AC13(t *testing.T) {
 				}
 				next := act(a, host, Start, "new", "").Operation
 				nextJob := takeJob(t, a)
-				a.events <- MediaEvent{Job: nextJob, Result: Granted, Reference: "next", Access: "secret2"}
-				a.events <- MediaEvent{Job: nextJob, Result: Ready, Reference: "next"}
-				a.events <- grant
-				a.events <- ready
-				a.events <- MediaEvent{Job: revoke, Result: Revoked}
+				sendEvent(a, MediaEvent{Job: nextJob, Result: Granted, Reference: "next", Access: "secret2"})
+				sendEvent(a, MediaEvent{Job: nextJob, Result: Ready, Reference: "next"})
+				sendEvent(a, grant)
+				sendEvent(a, ready)
+				sendEvent(a, MediaEvent{Job: revoke, Result: Revoked})
 				if act(a, host, Query, "late", stop.OperationId).Operation.GetStatus() != pb.OperationState_SUCCEEDED {
 					t.Fatal("lost late revoke")
 				}
@@ -361,8 +397,8 @@ func TestLiveReturnAC16AC17AC18(t *testing.T) {
 					t.Fatal("lost preparation")
 				}
 			}
-			a.events <- MediaEvent{Job: job, Result: Granted, Reference: "ref", Access: "private"}
-			a.events <- MediaEvent{Job: job, Result: Ready, Reference: "ref"}
+			sendEvent(a, MediaEvent{Job: job, Result: Granted, Reference: "ref", Access: "private"})
+			sendEvent(a, MediaEvent{Job: job, Result: Ready, Reference: "ref"})
 			if old != host {
 				a.Detach(old, Departure{})
 			}
@@ -411,6 +447,7 @@ func TestLiveReservedStopAC22(t *testing.T) {
 			t.Fatal("ordinary saturation blocked reserved stop")
 		}
 		// The worker has consumed nothing. It must see exactly one grant job and one revoke.
+		synctest.Wait()
 		if len(a.jobs) != 2 || act(a, host, Start, "busy", "").Code != "ROOM_BUSY" {
 			t.Fatal("job admission failed")
 		}

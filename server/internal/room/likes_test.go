@@ -25,11 +25,11 @@ func TestLikeAccessAC02AC03AC10AC15(t *testing.T) {
 		if _, code := a.Rank(viewer, PresetID, &pb.GetRoomRank{LiveId: "L1", JoinedRevision: m.JoinedRevision}); code != "LIVE_NOT_ACTIVE" {
 			t.Fatal(code)
 		}
-		a.events <- readyEvent(pub)
+		sendEvent(a, readyEvent(pub))
 		if act(a, viewer, Join, "live", "").Live.GetPhase() != pb.LivePhase_LIVE {
 			t.Fatal("not live")
 		}
-		a.events <- grantWatch(takeJob(t, a))
+		sendEvent(a, grantWatch(takeJob(t, a)))
 		r := act(a, viewer, Join, "repeat", "")
 		if r.LikeTotal == nil || *r.LikeTotal != 0 {
 			t.Fatal(r)
@@ -60,15 +60,15 @@ func TestLikeAccessAC02AC03AC10AC15(t *testing.T) {
 	check(f.b, j, 1, "WATCH_REQUIRED")
 	denied := grantWatch(job)
 	denied.Result = WatchDenied
-	f.a.events <- denied
+	sendEvent(f.a, denied)
 	join(f.b)
 	check(f.b, j, 1, "WATCH_REQUIRED")
-	f.a.events <- grantWatch(job)
+	sendEvent(f.a, grantWatch(job))
 	join(f.b)
 	check(f.b, j, 1, "WATCH_REQUIRED")
 	act(f.a, f.b, Leave, "bye", "")
 	j = join(f.b)
-	f.a.events <- grantWatch(takeJob(t, f.a))
+	sendEvent(f.a, grantWatch(takeJob(t, f.a)))
 	join(f.b)
 	check(f.b, j, 1, "LIKE_ACCEPTED")
 	f.a.Detach(f.b, Departure{LostAt: time.Now()})
@@ -82,7 +82,7 @@ func TestLikeAccessAC02AC03AC10AC15(t *testing.T) {
 	check(old, j, 1, "NOT_IN_ROOM")
 	check(f.b, j, 1, "STALE_MEMBERSHIP")
 	check(f.b, j2, 1, "WATCH_REQUIRED")
-	f.a.events <- grantWatch(renew)
+	sendEvent(f.a, grantWatch(renew))
 	join(f.b)
 	check(f.b, j2, 1, "LIKE_DUPLICATE")
 	act(f.a, f.host, Leave, "bye", "")
@@ -160,7 +160,7 @@ func TestRankMembershipAC04AC07AC11(t *testing.T) {
 	if read(f.b, join.Roster.Revision) != 0 {
 		t.Fatal("observer")
 	}
-	a.events <- grantWatch(takeJob(t, a))
+	sendEvent(a, grantWatch(takeJob(t, a)))
 	act(a, f.b, Join, "repeat", "")
 	m := &pb.Like{JoinedRevision: 2, LiveId: "L1", EventId: make([]byte, 16)}
 	if a.SendLike(f.b, PresetID, m) != "LIKE_ACCEPTED" {
@@ -178,7 +178,7 @@ func TestRankMembershipAC04AC07AC11(t *testing.T) {
 	if _, code := a.Rank(f.b, PresetID, &pb.GetRoomRank{LiveId: "L1", JoinedRevision: 2}); code != "STALE_MEMBERSHIP" {
 		t.Fatal(code)
 	}
-	a.events <- micGrant(f.reserve(t))
+	sendEvent(a, micGrant(f.reserve(t)))
 	if f.seatView().GetUserId() != "B" {
 		t.Fatal("guest")
 	}

@@ -87,6 +87,9 @@ func (p *console) expect(t *testing.T, prefix string, want ...string) string {
 			if strings.HasPrefix(line, "PONG ") && !strings.HasPrefix(prefix, "PONG") {
 				continue
 			}
+			if strings.HasPrefix(line, "COMMAND ") && !strings.HasPrefix(prefix, "COMMAND") {
+				continue
+			}
 			if !strings.HasPrefix(line, prefix) {
 				t.Fatalf("wanted %s, got %s", prefix, line)
 			}

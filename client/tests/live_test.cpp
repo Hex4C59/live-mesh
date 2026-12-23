@@ -304,4 +304,84 @@ TEST_F(BroadcastTest, InvalidRepliesAC20) {
     EXPECT_EQ(feed(Access()).kind, Kind::Access);
 }
 
+TEST_F(BroadcastTest, CommandIdAndResultAC48AC49) {
+    // 1. Write commands auto-generate valid unique 32-char lowercase hex command_id.
+    auto start1 = command(Action::Start);
+    ASSERT_TRUE(livemesh::signaling::ValidCommandId(start1.command_id()));
+    EXPECT_EQ(s.PendingCommandId(), start1.command_id());
+    EXPECT_EQ(s.PendingCommandAction(), "start");
+    EXPECT_TRUE(s.Uncertain());
+    feed(Status());
+    EXPECT_TRUE(s.PendingCommandId().empty());
+
+    // 2. Non-write queries never carry top-level command_id.
+    auto op_q = command(Action::Query, "P1");
+    EXPECT_TRUE(op_q.command_id().empty());
+    EXPECT_FALSE(s.Uncertain());
+    auto op_reply = Status();
+    op_reply.set_request_id(op_q.request_id());
+    feed(op_reply);
+
+    // 3. Invalid command_id is rejected locally before send.
+    Command bad_res{Action::CommandResult, 0, {}, "BAD_ID", {}, {}, 10, "BAD_ID"};
+    EXPECT_TRUE(s.Issue(bad_res, base).empty());
+    EXPECT_EQ(s.CommandError(), "INVALID_COMMAND_ID");
+
+    // 4. Valid result query returns CommandResult without altering current live view.
+    const std::string cid = start1.command_id();
+    Command res_cmd{Action::CommandResult, 0, {}, cid, {}, {}, 10, cid};
+    Envelope q_env;
+    ASSERT_TRUE(q_env.ParseFromString(s.Issue(res_cmd, base)));
+    EXPECT_TRUE(q_env.command_id().empty());
+    EXPECT_EQ(q_env.get_command_result().command_id(), cid);
+    EXPECT_FALSE(s.Uncertain());
+
+    // Wrong command_id in reply must fail correlation.
+    auto wrong_cr = Message(q_env.request_id());
+    auto* wcr = wrong_cr.mutable_command_result();
+    wcr->set_command_id("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    wcr->set_action(pb::COMMAND_START_LIVE);
+    wcr->set_outcome(pb::COMMAND_RESULT_UNKNOWN);
+    mismatch(wrong_cr);
+
+    auto good_cr = Message(q_env.request_id());
+    auto* cr = good_cr.mutable_command_result();
+    cr->set_command_id(cid);
+    cr->set_action(pb::COMMAND_START_LIVE);
+    cr->set_outcome(pb::COMMAND_ACCEPTED);
+    auto* op = cr->mutable_operation();
+    op->set_live_id("L1");
+    op->set_operation_id("P1");
+    op->set_kind(pb::START);
+    op->set_status(pb::SUCCEEDED);
+    auto ev = feed(good_cr);
+    EXPECT_EQ(ev.kind, Kind::CommandResult);
+    EXPECT_EQ(ev.command_result.command_id, cid);
+    EXPECT_EQ(ev.command_result.action, "start");
+    EXPECT_EQ(ev.command_result.outcome, "ACCEPTED");
+    ASSERT_TRUE(ev.command_result.receipt.has_value());
+    EXPECT_EQ(ev.command_result.receipt->status, "SUCCEEDED");
+
+    // 5. Stop receiving STOP_PENDING preserves command_id on Rejected event.
+    auto stop_env = command(Action::Stop, "L1");
+    ASSERT_TRUE(livemesh::signaling::ValidCommandId(stop_env.command_id()));
+    EXPECT_NE(stop_env.command_id(), cid);
+    auto stop_err = Message(stop_env.request_id());
+    stop_err.clear_room_id();
+    stop_err.clear_session_id();
+    stop_err.mutable_error()->set_code("STOP_PENDING");
+    auto err_ev = feed(stop_err);
+    EXPECT_EQ(err_ev.kind, Kind::Rejected);
+    EXPECT_EQ(err_ev.error, "STOP_PENDING");
+    EXPECT_EQ(err_ev.command_id, stop_env.command_id());
+
+    // 6. Interrupting result query via BeginResume cancels wait without auto-replay.
+    ASSERT_FALSE(s.Issue(res_cmd, base).empty());
+    EXPECT_FALSE(s.Uncertain());
+    auto resume_bytes = s.BeginResume(base + 1s);
+    EXPECT_FALSE(resume_bytes.empty());
+    EXPECT_FALSE(s.Busy());
+    EXPECT_TRUE(s.PendingCommandId().empty());
+}
+
 }  // namespace

@@ -258,7 +258,7 @@ func (s *Server) dispatch(ctx context.Context, x *session, req *pb.Envelope, now
 		res.Payload = &pb.Envelope_Pong{Pong: &pb.Pong{}}
 		return reply("PONG", true)
 	default:
-		return s.roomCommand(x, req, sent)
+		return s.roomCommand(ctx, x, req, sent)
 	}
 }
 
@@ -287,6 +287,9 @@ func (s *Server) readProfile(ctx context.Context, x *session, request string, id
 }
 
 func roomFields(id uint64, r room.Result) []any {
+	if cr := r.CommandResult; cr != nil {
+		return []any{"room_id", id, "action", cr.Action.String(), "outcome", cr.Outcome.String(), "error_code", cr.GetErrorCode()}
+	}
 	if m := r.Mic; m != nil {
 		return []any{"room_id", id, "live_id", m.LiveId, "application_id", m.ApplicationId, "status", m.State.String(), "revoke", m.Revoke.String()}
 	}
@@ -302,8 +305,39 @@ func roomFields(id uint64, r room.Result) []any {
 	return []any{"room_id", id, "revision", r.Roster.Revision, "members", len(r.Roster.Members)}
 }
 
-func (s *Server) roomCommand(x *session, req *pb.Envelope, sent chan struct{}) disposition {
-	cmd := room.Command{RoomID: req.RoomId, RequestID: req.RequestId}
+func (s *Server) buildRoomReply(x *session, req *pb.Envelope, cmd room.Command, r room.Result) *pb.Envelope {
+	res := &pb.Envelope{Version: 1, RequestId: req.RequestId}
+	if r.CommandResult != nil {
+		res.SessionId, res.RoomId = x.id, req.RoomId
+		res.Payload = &pb.Envelope_CommandResult_{CommandResult_: r.CommandResult}
+	} else if r.Mic != nil {
+		res.SessionId, res.RoomId = x.id, req.RoomId
+		res.Payload = &pb.Envelope_MicStatus{MicStatus: r.Mic}
+	} else if r.Watch != nil {
+		res.SessionId, res.RoomId = x.id, req.RoomId
+		res.Payload = &pb.Envelope_WatchStatus{WatchStatus: r.Watch}
+	} else if r.Operation != nil {
+		res.SessionId, res.RoomId = x.id, req.RoomId
+		res.Payload = &pb.Envelope_OperationStatus{OperationStatus: r.Operation}
+	} else if r.Roster == nil {
+		res.Payload = &pb.Envelope_Error{Error: businessError(r.Code, r.RetryAfter)}
+	} else {
+		res.SessionId, res.RoomId = x.id, req.RoomId
+		if cmd.Action == room.Join {
+			res.EventSeq = r.Seq
+			res.Payload = &pb.Envelope_Joined{Joined: &pb.Joined{
+				Recovery: r.Recovery, Protection: r.Protection,
+				LikeTotal: r.LikeTotal, RoomTitle: s.profile.Title, SelfUserId: x.user, Roster: r.Roster, Live: r.Live, Mic: r.Seat,
+			}}
+		} else {
+			res.Payload = &pb.Envelope_Left{Left: &pb.Left{Revision: r.Roster.Revision}}
+		}
+	}
+	return res
+}
+
+func (s *Server) roomCommand(ctx context.Context, x *session, req *pb.Envelope, sent chan struct{}) disposition {
+	cmd := room.Command{RoomID: req.RoomId, RequestID: req.RequestId, CommandID: req.CommandId}
 	switch v := req.Payload.(type) {
 	case *pb.Envelope_JoinRoom:
 		cmd.Action, cmd.Nickname = room.Join, v.JoinRoom.Nickname
@@ -333,38 +367,42 @@ func (s *Server) roomCommand(x *session, req *pb.Envelope, sent chan struct{}) d
 		cmd.Action, cmd.Target = room.QueryWatch, v.WatchQuery.WatchId
 	case *pb.Envelope_GetOperation:
 		cmd.Action, cmd.Target = room.Query, v.GetOperation.OperationId
+	case *pb.Envelope_GetCommandResult:
+		cmd.Action, cmd.Target = room.QueryCommandResult, v.GetCommandResult.CommandId
 	default:
 		return disposition{code: "UNEXPECTED_PAYLOAD"}
 	}
-	if req.RoomId == 0 || (cmd.Action == room.Stop || cmd.Action == room.Query || cmd.Action == room.QueryWatch) && cmd.Target == "" {
+	if req.RoomId == 0 || (cmd.Action == room.Stop || cmd.Action == room.Query || cmd.Action == room.QueryWatch || cmd.Action == room.QueryCommandResult) && cmd.Target == "" {
 		return disposition{code: "INVALID_ENVELOPE"}
+	}
+	// Control writes and queries may wait on PostgreSQL; submit non-blockingly so
+	// owner.mu and this connection's read loop (Ping, LeaveRoom, Detach) are never blocked.
+	if cmd.Action != room.Join && cmd.Action != room.Leave {
+		x.reads.Add(1)
+		s.lobby.Submit(x.peer, cmd, func(r room.Result) {
+			if ctx.Err() != nil {
+				x.reads.Done()
+				return
+			}
+			res := s.buildRoomReply(x, req, cmd, r)
+			x.out.enqueue(res, nil, ctx.Done())
+			go func() {
+				defer x.reads.Done()
+				if summary := r.LikeSummary; summary != nil {
+					log := s.log.With("room_id", req.RoomId, "live_id", summary.Live)
+					for user, n := range summary.Contributions {
+						log.Info("like_contribution", "user", user, "contribution", n)
+					}
+					log.Info("like_summary", "total", summary.Total)
+				}
+				s.event(x, 0, req.RequestId, r.Code, roomFields(req.RoomId, r)...)
+			}()
+		})
+		return disposition{keep: true, code: "CONTROL_SUBMITTED", fields: []any{"room_id", req.RoomId}}
 	}
 	var recoveryFields []any
 	result := s.lobby.Apply(x.peer, cmd, func(r room.Result) {
-		res := &pb.Envelope{Version: 1, RequestId: req.RequestId}
-		if r.Mic != nil {
-			res.SessionId, res.RoomId = x.id, req.RoomId
-			res.Payload = &pb.Envelope_MicStatus{MicStatus: r.Mic}
-		} else if r.Watch != nil {
-			res.SessionId, res.RoomId = x.id, req.RoomId
-			res.Payload = &pb.Envelope_WatchStatus{WatchStatus: r.Watch}
-		} else if r.Operation != nil {
-			res.SessionId, res.RoomId = x.id, req.RoomId
-			res.Payload = &pb.Envelope_OperationStatus{OperationStatus: r.Operation}
-		} else if r.Roster == nil {
-			res.Payload = &pb.Envelope_Error{Error: businessError(r.Code, r.RetryAfter)}
-		} else {
-			res.SessionId, res.RoomId = x.id, req.RoomId
-			if cmd.Action == room.Join {
-				res.EventSeq = r.Seq
-				res.Payload = &pb.Envelope_Joined{Joined: &pb.Joined{
-					Recovery: r.Recovery, Protection: r.Protection,
-					LikeTotal: r.LikeTotal, RoomTitle: s.profile.Title, SelfUserId: x.user, Roster: r.Roster, Live: r.Live, Mic: r.Seat,
-				}}
-			} else {
-				res.Payload = &pb.Envelope_Left{Left: &pb.Left{Revision: r.Roster.Revision}}
-			}
-		}
+		res := s.buildRoomReply(x, req, cmd, r)
 		if res.GetJoined() != nil && !fitJoin(res) {
 			x.out.cancel(errors.New("MESSAGE_TOO_LARGE"))
 			return

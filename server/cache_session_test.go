@@ -198,3 +198,90 @@ func TestStartupNeverUsesRedisAC22AC23(t *testing.T) {
 		t.Fatal("startup used hot cache or leaked database error")
 	}
 }
+
+func lockControls(t *testing.T, ctx context.Context, dsn string) (wait, unlock func()) {
+	t.Helper()
+	c := testdb.Connect(t, dsn)
+	tx, err := c.Begin(ctx)
+	if err != nil {
+		t.Fatal("begin")
+	}
+	t.Cleanup(func() { tx.Rollback(context.Background()) })
+	if _, err = tx.Exec(ctx, "lock table room_controls in access exclusive mode"); err != nil {
+		t.Fatal("lock controls")
+	}
+	return func() {
+			limit := time.Now().Add(3 * time.Second)
+			for {
+				var waiting bool
+				if err := tx.QueryRow(ctx, "select exists(select 1 from pg_locks where relation='room_controls'::regclass and not granted)").Scan(&waiting); err != nil {
+					t.Fatal("inspect blocked control writes")
+				}
+				if waiting {
+					return
+				}
+				if time.Now().After(limit) {
+					t.Fatal("no blocked control write")
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+		}, func() {
+			if tx.Rollback(ctx) != nil {
+				t.Fatal("unlock controls")
+			}
+		}
+}
+
+// AC-19, AC-21, AC-22, AC-58: locking room_controls isolates control writes from profile reads
+// and already-authorized interactions, transitions StopLive to STOP_PENDING without premature ENDED,
+// and finishes stopping automatically once unlocked.
+func TestControlLockIsolationAC19AC21AC22AC58(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	dsn := serviceDatabase(t)
+	_, scope := testdb.Redis(t)
+	env := []string{"LIVEMESH_REDIS_URL=" + os.Getenv("LIVEMESH_TEST_REDIS_URL"), "LIVEMESH_CACHE_NAMESPACE=" + scope}
+	url, stop := startConfigured(t, ctx, dsn, false, env)
+	a, b := startConsole(t, ctx, url, testToken), startConsole(t, ctx, url, secondToken)
+	a.send(t, "join 1001")
+	a.expect(t, "JOINED")
+	b.send(t, "join 1001")
+	b.expect(t, "JOINED")
+	a.expect(t, "SNAPSHOT", "count=2")
+	startProfileLive(t, a, b)
+
+	waitCtrl, unlockCtrl := lockControls(t, ctx, dsn)
+	// Already-authorized interactions and profile reads stay available while control writes are locked.
+	b.send(t, "like")
+	b.expect(t, "LIKE_ACCEPTED like-1")
+	for _, p := range []*console{a, b} {
+		p.expect(t, "LIKES live=L1 batch=1 delta=1 total=1")
+	}
+	b.send(t, "chat 控表锁期间")
+	b.expect(t, "CHAT_ACCEPTED")
+	for _, p := range []*console{a, b} {
+		p.expect(t, "CHAT live=L1 batch=1 user=B", "控表锁期间")
+	}
+	b.send(t, "get-room 1001")
+	b.expect(t, "ROOM_PROFILE")
+
+	// StopLive enters STOP_PENDING while room_controls is locked, then reconciles after unlock.
+	a.send(t, "stop L1")
+	waitCtrl()
+	a.expect(t, "REJECTED STOP_PENDING")
+	unlockCtrl()
+	for _, p := range []*console{a, b} {
+		p.expect(t, "LIVE id=L1 phase=ENDED")
+	}
+	b.quit(t)
+	a.expect(t, "SNAPSHOT", "count=1")
+	a.quit(t)
+	since := time.Now()
+	log := stop()
+	if time.Since(since) >= 5*time.Second {
+		t.Fatal("shutdown exceeded 5s budget")
+	}
+	if strings.Contains(log, "控表锁期间") || strings.Contains(log, testToken) || strings.Contains(log, secondToken) {
+		t.Fatal("sensitive content leaked in logs")
+	}
+}

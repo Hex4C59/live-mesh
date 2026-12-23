@@ -246,12 +246,14 @@ func exerciseDelivery(t *testing.T, likes bool) {
 					// C's first batch is still blocked.
 					req := start(b.sid)
 					req.RequestId = "apply"
+					req.CommandId = testCmdID("chat-apply")
 					req.Payload = &pb.Envelope_ApplyMic{ApplyMic: &pb.ApplyMic{LiveId: "L1"}}
 					if b.exchange(req).GetMicStatus().GetApplicationId() != "Q1" || (<-a.output).GetMicRequested() == nil {
 						t.Fatal("apply")
 					}
 					yes := start(a.sid)
 					yes.RequestId = "yes"
+					yes.CommandId = testCmdID("chat-yes")
 					yes.Payload = &pb.Envelope_DecideMic{DecideMic: &pb.DecideMic{ApplicationId: "Q1", LiveId: "L1", Decision: pb.MicDecision_MIC_APPROVE}}
 					if a.exchange(yes).GetMicStatus().GetState() != pb.MicState_MIC_RESERVED {
 						t.Fatal("approval")
@@ -268,6 +270,7 @@ func exerciseDelivery(t *testing.T, likes bool) {
 					}
 					remove := start(a.sid)
 					remove.RequestId = "remove"
+					remove.CommandId = testCmdID("chat-remove")
 					remove.Payload = &pb.Envelope_LeaveMic{LeaveMic: &pb.LeaveMic{LiveId: "L1", ApplicationId: "Q1"}}
 					a.input <- remove
 					if (<-a.output).GetMicChanged().GetRevision() != 3 || (<-a.output).GetMicStatus().GetReason() != "REMOVED" {
@@ -304,6 +307,7 @@ func exerciseDelivery(t *testing.T, likes bool) {
 					}
 					again := start(a.sid)
 					again.RequestId = "again"
+					again.CommandId = testCmdID("chat-again")
 					if a.exchange(again).GetOperationStatus().GetLiveId() != "L2" {
 						t.Fatal("reopen")
 					}

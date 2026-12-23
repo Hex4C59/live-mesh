@@ -7,13 +7,16 @@ import (
 	"time"
 
 	pb "github.com/Hex4C59/live-mesh/generated/go/client/v1"
+	"github.com/Hex4C59/live-mesh/server/internal/controlstore"
 	"github.com/Hex4C59/live-mesh/server/internal/interaction"
 	"google.golang.org/protobuf/proto"
 )
 
 func newTestActor() *Actor {
 	profile := testProfile()
-	return newActor(profile, interaction.New(profile.ID, nil))
+	a := newActor(profile, interaction.New(profile.ID, nil), nil, controlstore.RoomState{RoomID: profile.ID})
+	a.idle = make(chan chan struct{})
+	return a
 }
 
 func TestHotJoinAC03AC04(t *testing.T) {

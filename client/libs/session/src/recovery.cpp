@@ -41,7 +41,8 @@ bool Session::Uncertain() const {
     if (!chats_.pending.empty() || !likes_.pending.empty()) return true;
     if (!operation_) return false;
     const auto a = operation_->action;
-    return a != Action::Query && a != Action::WatchQuery && a != Action::MicQuery;
+    return a != Action::Query && a != Action::WatchQuery && a != Action::MicQuery &&
+           a != Action::CommandResult;
 }
 
 std::string Session::BeginResume(Time now) {
@@ -62,7 +63,7 @@ std::string Session::BeginResume(Time now) {
     }
     // Replace the entire connection state, including private approvals, reads
     // and pending writes. Only the frozen public baseline crosses the boundary.
-    Session fresh(now, std::move(event_id_));
+    Session fresh(now, std::move(event_id_), std::move(command_id_));
     fresh.room_sequence_ = room_sequence_;
     fresh.frozen_ = Frozen{return_to_room ? std::move(view_) : View{}, joined_, gap_ ? 0 : control_seq_,
                            std::move(id_), std::move(credential_)};
@@ -85,7 +86,7 @@ std::string Session::Control(Time now) {
         msg.set_room_id(old.room);
         msg.mutable_join_room()->set_recover(true);
         msg.mutable_join_room()->set_nickname(self->nickname);
-        operation_ = Operation{Action::Join, msg.request_id(), old.room, now + 5s, {}, {}};
+        operation_ = Operation{Action::Join, msg.request_id(), old.room, now + 5s, {}, {}, {}};
     } else if (gap_) {
         if (!refresh_.empty() || (operation_ && operation_->action == Action::Leave)) return {};
         refresh_ = "refresh-" + std::to_string(++control_request_);

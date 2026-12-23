@@ -24,7 +24,7 @@ func TestChatAccessAC02AC03AC04AC09AC12(t *testing.T) {
 	job := takeJob(t, f.a)
 	send(f.b, j, 1, "WATCH_REQUIRED")
 	send(f.host, 1, 1, "CHAT_ACCEPTED")
-	f.a.events <- grantWatch(job)
+	sendEvent(f.a, grantWatch(job))
 	join(f.b)
 	for n := byte(1); n <= 3; n++ {
 		send(f.b, j, n, "CHAT_ACCEPTED")
@@ -40,7 +40,7 @@ func TestChatAccessAC02AC03AC04AC09AC12(t *testing.T) {
 	send(old, j2, 1, "NOT_IN_ROOM")
 	send(f.b, j, 1, "STALE_MEMBERSHIP")
 	send(f.b, j2, 1, "WATCH_REQUIRED")
-	f.a.events <- grantWatch(renew)
+	sendEvent(f.a, grantWatch(renew))
 	join(f.b)
 	send(f.b, j2, 1, "CHAT_DUPLICATE")
 	send(f.b, j2, 4, "CHAT_RATE_LIMITED")
@@ -59,7 +59,7 @@ func TestChatUnderPressureAC02AC09AC22(t *testing.T) {
 	j := join()
 	denied := grantWatch(takeJob(t, f.a))
 	denied.Result = WatchDenied
-	f.a.events <- denied
+	sendEvent(f.a, denied)
 	join()
 	m := &pb.SendChat{LiveId: "L1", JoinedRevision: j, EventId: make([]byte, 16), Text: "a"}
 	if f.a.SendChat(p, PresetID, m) != "WATCH_REQUIRED" {
@@ -67,7 +67,7 @@ func TestChatUnderPressureAC02AC09AC22(t *testing.T) {
 	}
 	act(f.a, p, Leave, "bye", "")
 	m.JoinedRevision = join()
-	f.a.events <- grantWatch(takeJob(t, f.a))
+	sendEvent(f.a, grantWatch(takeJob(t, f.a)))
 	join()
 	blocked, release := make(chan struct{}), make(chan struct{})
 	go f.a.Apply(p, Command{Action: Join, RoomID: PresetID}, func(Result) { close(blocked); <-release })
@@ -97,7 +97,7 @@ func TestChatUnderPressureAC02AC09AC22(t *testing.T) {
 	if job.Action != RequestWatch {
 		t.Fatal(job.Action)
 	}
-	f.a.events <- grantWatch(job)
+	sendEvent(f.a, grantWatch(job))
 	join()
 	if f.a.SendChat(p, PresetID, m) != "CHAT_DUPLICATE" {
 		t.Fatal("lost same-live event")
@@ -132,7 +132,7 @@ func TestChatAtNotificationAC02AC11(t *testing.T) {
 			}
 		}
 		pub := prepare(t, a, host)
-		a.events <- readyEvent(pub)
+		sendEvent(a, readyEvent(pub))
 		act(a, viewer, Join, "viewer", "")
 		time.Sleep(51 * time.Millisecond)
 		synctest.Wait()

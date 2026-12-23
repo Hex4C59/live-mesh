@@ -1,7 +1,11 @@
 #include "livemesh/session/session.hpp"
 #include "livemesh/signaling/codec.hpp"
 
+#include <windows.h>
+#include <bcrypt.h>
+
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <stdexcept>
 #include <utility>
@@ -29,6 +33,59 @@ bool WasIssued(const std::string& id, const std::string& prefix, std::uint64_t l
     return err == std::errc{} && ptr == end && n && n <= last && id == prefix + std::to_string(n);
 }
 
+std::string RandomCommandId() {
+    std::array<unsigned char, 16> raw{};
+    if (BCryptGenRandom(nullptr, raw.data(), static_cast<ULONG>(raw.size()),
+                        BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0)
+        return {};
+    static constexpr char hex[] = "0123456789abcdef";
+    std::string out(32, '0');
+    for (std::size_t i = 0; i < raw.size(); ++i) {
+        out[2 * i] = hex[raw[i] >> 4];
+        out[2 * i + 1] = hex[raw[i] & 0x0f];
+    }
+    return out;
+}
+
+bool RequiresCommandId(Action action) {
+    return action == Action::Start || action == Action::Stop || action == Action::MicApply ||
+           action == Action::MicApprove || action == Action::MicReject || action == Action::MicLeave;
+}
+
+std::string ActionLabel(Action action) {
+    switch (action) {
+        case Action::Start: return "start";
+        case Action::Stop: return "stop";
+        case Action::MicApply: return "mic-apply";
+        case Action::MicApprove: return "mic-approve";
+        case Action::MicReject: return "mic-reject";
+        case Action::MicLeave: return "mic-leave";
+        default: return {};
+    }
+}
+
+std::string CommandActionLabel(client::v1::CommandAction action) {
+    switch (action) {
+        case client::v1::COMMAND_START_LIVE: return "start";
+        case client::v1::COMMAND_STOP_LIVE: return "stop";
+        case client::v1::COMMAND_APPLY_MIC: return "mic-apply";
+        case client::v1::COMMAND_APPROVE_MIC: return "mic-approve";
+        case client::v1::COMMAND_REJECT_MIC: return "mic-reject";
+        case client::v1::COMMAND_LEAVE_MIC: return "mic-leave";
+        default: return {};
+    }
+}
+
+std::string CommandOutcomeLabel(client::v1::CommandOutcome outcome) {
+    switch (outcome) {
+        case client::v1::COMMAND_ACCEPTED: return "ACCEPTED";
+        case client::v1::COMMAND_REJECTED: return "REJECTED";
+        case client::v1::COMMAND_STOP_PENDING: return "STOP_PENDING";
+        case client::v1::COMMAND_RESULT_UNKNOWN: return "RESULT_UNKNOWN";
+        default: return {};
+    }
+}
+
 bool IsMicCommand(Action action) {
     return action == Action::MicApply || action == Action::MicApprove || action == Action::MicReject ||
            action == Action::MicLeave || action == Action::MicQuery;
@@ -36,7 +93,7 @@ bool IsMicCommand(Action action) {
 bool MicError(const std::string& code) {
     for (auto known : {"MIC_NOT_FOUND", "MIC_FULL", "MIC_CLOSED", "MIC_EXISTS", "RTC_UNSUPPORTED",
                        "WATCH_REQUIRED", "LIVE_NOT_ACTIVE", "HOST_ABSENT", "VIEWER_REQUIRED", "HOST_REQUIRED",
-                       "NOT_IN_ROOM", "REQUEST_CONFLICT"}) {
+                       "NOT_IN_ROOM", "REQUEST_CONFLICT", "CONTROL_UNAVAILABLE", "RESULT_UNKNOWN"}) {
         if (code == known) return true;
     }
     return false;
@@ -90,8 +147,20 @@ View MakeView(const client::v1::Roster& roster, std::uint64_t room, std::string 
 }
 }  // namespace
 
-Session::Session(Time start, EventIdSource event_id)
-    : event_id_(std::move(event_id)), expires_(start + interval), next_ping_(expires_) {}
+Session::Session(Time start, EventIdSource event_id, CommandIdSource command_id)
+    : event_id_(std::move(event_id)),
+      command_id_(std::move(command_id)),
+      expires_(start + interval),
+      next_ping_(expires_) {}
+
+const std::string& Session::PendingCommandId() const {
+    static const std::string empty;
+    return operation_ ? operation_->command_id : empty;
+}
+
+std::string Session::PendingCommandAction() const {
+    return operation_ ? ActionLabel(operation_->action) : std::string{};
+}
 
 std::string Session::Connect(std::string credential) {
     auto request = Request("connect-1");
@@ -104,7 +173,9 @@ void Session::CheckDeadline(Time now) const {
     if (operation_ && operation_->expires < expires_ && now >= operation_->expires)
         throw std::runtime_error(IsMicCommand(operation_->action)           ? "MIC_REQUEST_TIMEOUT"
                                  : operation_->action == Action::WatchQuery ? "WATCH_REQUEST_TIMEOUT"
-                                 : IsLiveCommand(operation_->action)        ? "LIVE_REQUEST_TIMEOUT"
+                                 : (IsLiveCommand(operation_->action) ||
+                                    operation_->action == Action::CommandResult)
+                                                                            ? "LIVE_REQUEST_TIMEOUT"
                                                                             : "ROOM_REQUEST_TIMEOUT");
     if (now >= expires_) throw std::runtime_error(id_.empty() ? "AUTH_TIMEOUT" : "HEARTBEAT_TIMEOUT");
 }
@@ -148,17 +219,42 @@ std::string Session::Issue(const Command& cmd, Time now) {
         msg.set_room_id(cmd.room);
         msg.set_session_id(id_);
         msg.mutable_get_room();
-        query_ = Operation{cmd.action, msg.request_id(), cmd.room, now + 5s, {}, {}};
+        query_ = Operation{cmd.action, msg.request_id(), cmd.room, now + 5s, {}, {}, {}};
         return msg.SerializeAsString();
     }
-    const bool live =
-        IsMicCommand(cmd.action) || IsLiveCommand(cmd.action) || cmd.action == Action::WatchQuery;
+    command_error_.clear();
+    const bool live = IsMicCommand(cmd.action) || IsLiveCommand(cmd.action) ||
+                      cmd.action == Action::WatchQuery || cmd.action == Action::CommandResult;
     const auto room = live ? view_.room : cmd.room;
     if (!room) return {};
+    std::string cid;
+    std::string target = cmd.target;
+    if (cmd.action == Action::CommandResult) {
+        target = !cmd.command_id.empty() ? cmd.command_id : cmd.target;
+        if (!signaling::ValidCommandId(target)) {
+            command_error_ = "INVALID_COMMAND_ID";
+            return {};
+        }
+    } else if (RequiresCommandId(cmd.action)) {
+        if (!cmd.command_id.empty()) {
+            if (!signaling::ValidCommandId(cmd.command_id)) {
+                command_error_ = "INVALID_COMMAND_ID";
+                return {};
+            }
+            cid = cmd.command_id;
+        } else {
+            cid = command_id_ ? command_id_() : RandomCommandId();
+            if (!signaling::ValidCommandId(cid)) {
+                command_error_ = "COMMAND_ID_FAILED";
+                return {};
+            }
+        }
+    }
     auto msg = Request(live ? "live-" + std::to_string(++live_sequence_)
                             : "room-" + std::to_string(++room_sequence_));
     msg.set_room_id(room);
     msg.set_session_id(id_);
+    if (!cid.empty()) msg.set_command_id(cid);
     switch (cmd.action) {
         case Action::Join:
             msg.mutable_join_room()->set_nickname(cmd.nickname);
@@ -170,7 +266,7 @@ std::string Session::Issue(const Command& cmd, Time now) {
             msg.mutable_start_live();
             break;
         case Action::Stop:
-            msg.mutable_stop_live()->set_live_id(cmd.target);
+            msg.mutable_stop_live()->set_live_id(target);
             break;
         case Action::MicApply:
             msg.mutable_apply_mic()->set_live_id(cmd.live);
@@ -178,7 +274,7 @@ std::string Session::Issue(const Command& cmd, Time now) {
         case Action::MicApprove:
         case Action::MicReject: {
             auto* d = msg.mutable_decide_mic();
-            d->set_application_id(cmd.target);
+            d->set_application_id(target);
             d->set_live_id(cmd.live);
             d->set_decision(cmd.action == Action::MicApprove ? client::v1::MIC_APPROVE
                                                              : client::v1::MIC_REJECT);
@@ -186,16 +282,19 @@ std::string Session::Issue(const Command& cmd, Time now) {
         }
         case Action::MicLeave:
             msg.mutable_leave_mic()->set_live_id(cmd.live);
-            msg.mutable_leave_mic()->set_application_id(cmd.target);
+            msg.mutable_leave_mic()->set_application_id(target);
             break;
         case Action::MicQuery:
-            msg.mutable_mic_query()->set_application_id(cmd.target);
+            msg.mutable_mic_query()->set_application_id(target);
             break;
         case Action::WatchQuery:
-            msg.mutable_watch_query()->set_watch_id(cmd.target);
+            msg.mutable_watch_query()->set_watch_id(target);
             break;
         case Action::Query:
-            msg.mutable_get_operation()->set_operation_id(cmd.target);
+            msg.mutable_get_operation()->set_operation_id(target);
+            break;
+        case Action::CommandResult:
+            msg.mutable_get_command_result()->set_command_id(target);
             break;
         case Action::Chat:
         case Action::Like:
@@ -205,7 +304,7 @@ std::string Session::Issue(const Command& cmd, Time now) {
         case Action::Quit:
             return {};
     }
-    operation_ = Operation{cmd.action, msg.request_id(), room, now + 5s, cmd.target, cmd.live};
+    operation_ = Operation{cmd.action, msg.request_id(), room, now + 5s, std::move(target), cmd.live, std::move(cid)};
     return msg.SerializeAsString();
 }
 
@@ -456,6 +555,32 @@ Event Session::Handle(const Envelope& msg, Time now) {
         const auto& c = msg.watch_changed();
         return WatchUpdate(DescribeWatch(c.status()), c.joined_revision());
     }
+    if (msg.has_command_result()) {
+        const auto& cr = msg.command_result();
+        if (!operation_ || operation_->action != Action::CommandResult || request != operation_->request ||
+            msg.session_id() != id_ || msg.room_id() != operation_->room ||
+            cr.command_id() != operation_->target)
+            throw std::runtime_error("CORRELATION_MISMATCH");
+        CommandResultInfo info{cr.command_id(), CommandActionLabel(cr.action()),
+                               CommandOutcomeLabel(cr.outcome()), std::nullopt, std::nullopt, {}};
+        if (cr.outcome() == client::v1::COMMAND_ACCEPTED) {
+            if (cr.has_operation()) {
+                const auto& op = cr.operation();
+                info.receipt = Receipt{op.kind() == client::v1::START ? "start" : "stop", op.live_id(),
+                                       op.operation_id(), client::v1::OperationState_Name(op.status()),
+                                       op.reason()};
+            } else if (cr.has_mic()) {
+                info.mic = DescribeMic(cr.mic());
+            }
+        } else if (cr.outcome() == client::v1::COMMAND_REJECTED) {
+            info.error_code = cr.error_code();
+        }
+        operation_.reset();
+        Event event{Kind::CommandResult, request};
+        event.command_id = info.command_id;
+        event.command_result = std::move(info);
+        return event;
+    }
     if (msg.has_operation_status()) {
         if (!operation_ || !IsLiveCommand(operation_->action) || request != operation_->request ||
             msg.session_id() != id_ || msg.room_id() != operation_->room)
@@ -468,7 +593,8 @@ Event Session::Handle(const Envelope& msg, Time now) {
             (action == Action::Query && op.operation_id() != operation_->target))
             throw std::runtime_error("CORRELATION_MISMATCH");
         if (action == Action::Start &&
-            (op.status() == client::v1::PROCESSING || op.status() == client::v1::PENDING)) {
+            (op.status() == client::v1::PROCESSING || op.status() == client::v1::PENDING) &&
+            (view_.live.id.empty() || view_.live.phase == "ENDED" || view_.live.id == op.live_id())) {
             publishing_ = op.live_id();
             publish_operation_ = op.operation_id();
         }
@@ -585,13 +711,24 @@ Event Session::Handle(const Envelope& msg, Time now) {
         const bool liveError =
             IsLiveCommand(operation_->action) &&
             (code == "HOST_REQUIRED" || code == "NOT_IN_ROOM" || code == "REQUEST_CONFLICT" ||
-             code == "LIVE_ENDED" || code == "LIVE_NOT_FOUND" || code == "OPERATION_NOT_FOUND");
+             code == "LIVE_ENDED" || code == "LIVE_NOT_FOUND" || code == "OPERATION_NOT_FOUND" ||
+             code == "CONTROL_UNAVAILABLE" || code == "RESULT_UNKNOWN" ||
+             (operation_->action == Action::Stop && code == "STOP_PENDING"));
+        const bool resultError =
+            operation_->action == Action::CommandResult &&
+            (code == "NOT_IN_ROOM" || code == "COMMAND_NOT_FOUND" || code == "CONTROL_UNAVAILABLE" ||
+             code == "RESULT_UNKNOWN");
         if (code != "ROOM_BUSY" && code != "ROOM_NOT_FOUND" && code != "INVALID_NICKNAME" && !liveError &&
-            !watchError && !(IsMicCommand(operation_->action) && MicError(code)))
+            !watchError && !resultError && !(IsMicCommand(operation_->action) && MicError(code)))
             throw std::runtime_error("INVALID_ENVELOPE");
-        operation_.reset();
         Event rejection{Kind::Rejected, request, {}, code};
         rejection.retry_after_ms = msg.error().retry_after_ms();
+        if (!operation_->command_id.empty()) {
+            rejection.command_id = operation_->command_id;
+        } else if (operation_->action == Action::CommandResult) {
+            rejection.command_id = operation_->target;
+        }
+        operation_.reset();
         return rejection;
     }
     const auto pending = std::find_if(pending_.begin(), pending_.end(), [&](const auto& item) {

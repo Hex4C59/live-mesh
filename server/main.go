@@ -9,6 +9,7 @@ import (
 	"os/signal"
 
 	"github.com/Hex4C59/live-mesh/server/internal/adapters"
+	"github.com/Hex4C59/live-mesh/server/internal/controlstore"
 	"github.com/Hex4C59/live-mesh/server/internal/gateway"
 	"github.com/Hex4C59/live-mesh/server/internal/ranking"
 	"github.com/Hex4C59/live-mesh/server/internal/room"
@@ -40,17 +41,26 @@ func main() {
 	if token, ok := os.LookupEnv("LIVEMESH_TOKEN_C"); ok {
 		tokens["C"] = token
 	}
+	dsn := os.Getenv("LIVEMESH_DATABASE_URL")
 	loadCtx, cancelLoad := context.WithTimeout(context.Background(), roomstore.Budget)
-	profile, err := roomstore.Load(loadCtx, os.Getenv("LIVEMESH_DATABASE_URL"), room.PresetID, nil)
+	profile, err := roomstore.Load(loadCtx, dsn, room.PresetID, nil)
 	cancelLoad()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "START_FAILED", err)
 		os.Exit(1)
 	}
+	ctrlCtx, cancelCtrl := context.WithTimeout(context.Background(), controlstore.StartupBudget)
+	ctrlStore, ctrlState, err := controlstore.Open(ctrlCtx, dsn, room.PresetID)
+	cancelCtrl()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "START_FAILED", err)
+		os.Exit(1)
+	}
+	defer ctrlStore.Close()
 	raw, ns := os.Getenv("LIVEMESH_REDIS_URL"), os.Getenv("LIVEMESH_CACHE_NAMESPACE")
 	cache := roomquery.OpenCache(raw, ns, logger)
 	defer cache.Close()
-	reader := roomquery.New(os.Getenv("LIVEMESH_DATABASE_URL"), profile, cache, logger)
+	reader := roomquery.New(dsn, profile, cache, logger)
 	defer reader.Close()
 	reader.Subscribe()
 	var ranks *ranking.Service
@@ -60,7 +70,7 @@ func main() {
 		defer heat.Close()
 		ranks = ranking.New(store, heat, logger)
 	}
-	g, err := gateway.New(profile, reader.Get, tokens, logger, media, ranks)
+	g, err := gateway.NewWithControl(profile, reader.Get, tokens, logger, media, ranks, ctrlStore, ctrlState)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "START_FAILED", err)
 		os.Exit(1)
