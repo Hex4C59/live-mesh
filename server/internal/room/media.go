@@ -13,6 +13,13 @@ type Media interface {
 	Run(context.Context, <-chan MediaJob, chan<- MediaEvent)
 }
 
+// SeededMedia is optionally implemented by local/test media adapters so
+// recovered active broadcasts keep their persisted media_ref without
+// issuing a duplicate Publish call on restart (AC-64, AC-65).
+type SeededMedia interface {
+	WithSeededLive(liveID, mediaRef string) Media
+}
+
 type MediaAction uint8
 
 const (
@@ -53,8 +60,12 @@ type MediaEvent struct {
 	Reference, Access string
 }
 
+func opActive(st pb.OperationState) bool {
+	return st == pb.OperationState_PROCESSING || st == pb.OperationState_PENDING
+}
+
 func (o *operation) receiveRevoke(e MediaEvent) {
-	if o == nil || o.job != e.Job || o.status != pb.OperationState_PROCESSING {
+	if o == nil || o.job != e.Job || !opActive(o.status) {
 		return
 	}
 	switch e.Result {
@@ -87,45 +98,28 @@ type revokeOutcome struct {
 // operation even when another broadcast is already on the air.
 func (s *state) consume(e MediaEvent) {
 	if e.Job.ApplicationID != "" {
+		if e.Job.Action == RevokeMic && s.micByID[e.Job.ApplicationID] == nil {
+			s.consumeRecoveredRevoke(e)
+			return
+		}
 		s.consumeMic(e)
 		return
 	}
 	if e.Job.WatchID != "" {
+		if e.Job.Action == RevokeWatch && s.watchByID[e.Job.WatchID] == nil {
+			s.consumeRecoveredRevoke(e)
+			return
+		}
 		s.consumeWatch(e)
 		return
 	}
 	b := &s.live
 	op := b.operations[e.Job.OperationID]
-	if op == nil || op.job != e.Job || op.status != pb.OperationState_PROCESSING {
+	if op == nil || op.job != e.Job || !opActive(op.status) {
 		return
 	}
 	if e.Job.Action == RevokeLive {
-		succeeded := e.Result == Revoked
-		reason := ""
-		if e.Result == RevokeDenied {
-			reason = "REVOKE_DENIED"
-		} else if !succeeded {
-			return
-		}
-		s.enqueueTx(txTask{
-			priority: priorityCleanup,
-			prepare: func(st *state) (func(context.Context) any, bool) {
-				if op.status != pb.OperationState_PROCESSING {
-					return nil, false
-				}
-				return func(ctx context.Context) any {
-					updated, err := st.store.RecordRevokeResult(ctx, st.profile.ID, e.Job.OperationID, succeeded, reason)
-					return revokeOutcome{updated: updated, err: err}
-				}, true
-			},
-			apply: func(st *state, raw any) {
-				out := raw.(revokeOutcome)
-				if out.err != nil {
-					return
-				}
-				op.receiveRevoke(e)
-			},
-		})
+		s.consumeRecoveredRevoke(e)
 		return
 	}
 	if s.stopPending != nil || b.current.GetLiveId() != e.Job.LiveID || b.current.GetPhase() != pb.LivePhase_PREPARING {

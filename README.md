@@ -2,6 +2,10 @@
 
 **分布式实时互动直播应用**　目标是用 Go 处理直播间、场次、权限、长连接和高并发互动，用 C/C++ 开发 Windows 主播端与观众端。客户端直接连接外部媒体服务，音视频数据不经过业务后台。
 
+> **M2.6c 单实例重启恢复已于 2026-12-24 验收。** 后台强杀重启后自动从 PostgreSQL 单事务收敛旧在线观看与麦位、装载未决操作并接续原场次（不重发发布、不恢复旧在线名单），`LIVE` 场次自动重绑互动与新榜单实例。详见[正式规格](openspec/specs/single-instance-restart-recovery/spec.md)与[归档记录](openspec/changes/archive/2026-12-24-recover-single-instance-restart/tasks.md)。
+
+> **M2.6b 关键业务状态持久化已于 2026-12-23 验收。** 场次、授权、麦位、媒体引用与写命令结果原子落库 PostgreSQL，支持 `result <command_id>` 跨会话核对与启动门禁。详见[正式规格](openspec/specs/live-control-persistence/spec.md)与[归档记录](openspec/changes/archive/2026-12-23-persist-live-control-state/tasks.md)。
+
 > **M2.6a [客户端断线恢复](#客户端断线恢复)已于 2026-12-21 验收。** 原交互窗口可恢复登录、重新进房并追上公开变化。详见[会话规格](openspec/specs/websocket-session/spec.md)、[房间恢复规格](openspec/specs/room-control-recovery/spec.md)和[验证记录](openspec/changes/archive/2026-12-21-add-client-session-recovery/tasks.md#验证记录)。
 
 > **M2.4b [场次热度榜](#场次热度榜)与 M2.5 [热点房间保护](#热点房间保护)已于 2026-12-20 验收。** 登录后输入 `hot 10` 查看当前自然分钟的直播热度。过载时先限制重复查榜，再暂停新点赞，最后暂停新弹幕。见[热度榜验证记录](openspec/changes/archive/2026-12-20-add-live-heat-rank/tasks.md#验证记录)和[热点房间验证记录](openspec/changes/archive/2026-12-20-protect-hot-rooms/tasks.md#验证记录)。

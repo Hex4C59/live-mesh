@@ -294,6 +294,15 @@ func (s *Store) GetOperation(ctx context.Context, roomID uint64, opID string) (*
 	return loadOperationTx(ctx, tx, roomID, opID)
 }
 
+func (s *Store) GetLive(ctx context.Context, roomID uint64, liveID string) (*LiveRecord, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, ErrControlUnavailable
+	}
+	defer tx.Rollback(ctx)
+	return loadLiveTx(ctx, tx, roomID, liveID)
+}
+
 func (s *Store) GetMic(ctx context.Context, roomID uint64, appID string) (*MicRecord, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {

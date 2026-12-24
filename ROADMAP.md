@@ -144,10 +144,10 @@ Go 负责计分，使用 Redis 有序集合（ZSet）异步批写，按目标榜
 | 提案 | 交付 | 可独立验收的结果 |
 | --- | --- | --- |
 | [M2.6a 客户端断线恢复](openspec/changes/archive/2026-12-21-add-client-session-recovery/proposal.md)（2026-12-21 [已验收](openspec/changes/archive/2026-12-21-add-client-session-recovery/tasks.md#验证记录)） | 后台持续运行。核验恢复凭据和最后确认的控制事件序号，保留有限的补发窗口。互动批次独立编号 | B 短暂断线后按序补发，重复事件不重复生效。缺口超出窗口时先取完整快照再接增量。凭据过期重新认证，旧连接不能继续操作，不重放私有接入值 |
-| [M2.6b 关键业务状态持久化](openspec/changes/persist-live-control-state/proposal.md)（草案待确认） | 在 M2.1 的持久库中原子提交场次、版本、权限、麦位、媒体引用、请求结果和未决操作。调用外部适配器前先记录意图 | 注入事务失败、提交后回复丢失和重复请求。未提交的决定不对外报成功，已提交请求可查到原结果，重复请求不会再开一场 |
-| M2.6c 单实例重启恢复 | 从 M2.6b 的记录恢复，重新核对成员、授权、麦位及未完成的操作，接入 M2.6a 的快照流程 | 分别在发布结果未回、已开播、已关播但撤权未确认时终止后台。重启后保留原场次标识，不重复发布，不恢复旧在线名单。已关播场次拒绝新授权，未知结果保持未决，迟到通知只更新原操作 |
+| [M2.6b 关键业务状态持久化](openspec/changes/archive/2026-12-23-persist-live-control-state/proposal.md)（2026-12-23 [已验收](openspec/changes/archive/2026-12-23-persist-live-control-state/tasks.md)） | 在 M2.1 的持久库中原子提交场次、版本、权限、麦位、媒体引用、请求结果和未决操作。调用外部适配器前先记录意图 | 注入事务失败、提交后回复丢失和重复请求。未提交的决定不对外报成功，已提交请求可查到原结果，重复请求不会再开一场 |
+| [M2.6c 单实例重启恢复](openspec/changes/archive/2026-12-24-recover-single-instance-restart/proposal.md)（2026-12-24 [已验收](openspec/changes/archive/2026-12-24-recover-single-instance-restart/tasks.md)） | 从 M2.6b 的记录恢复，重新核对成员、授权、麦位及未完成的操作，接入 M2.6a 的快照流程 | 分别在发布结果未回、已开播、已关播但撤权未确认时终止后台。重启后保留原场次标识，不重复发布，不恢复旧在线名单。已关播场次拒绝新授权，未知结果保持未决，迟到通知只更新原操作 |
 
-沿用已验收的规则。活跃身份拒绝第二条普通连接，观众异常断开立即释放麦位，原场次观看资格只保留 10 秒。恢复凭据和事件补发窗口分别定期限，都不能延长观看资格或自动恢复麦位。M2.6b 按身份、房间和稳定命令号跨会话核对。控制库故障时先阻止新接入，关播在提交后才确认。具体启动限制见[设计草案](openspec/changes/persist-live-control-state/design.md)，原场次的重启接续由 M2.6c 单独验收。
+沿用已验收的规则。活跃身份拒绝第二条普通连接，观众异常断开立即释放麦位，原场次观看资格只保留 10 秒。恢复凭据和事件补发窗口分别定期限，都不能延长观看资格或自动恢复麦位。M2.6b 按身份、房间和稳定命令号跨会话核对；控制库故障时先阻止新接入，关播在提交后才确认，详见[正式规格](openspec/specs/live-control-persistence/spec.md)。M2.6c 单实例重启恢复已于 2026-12-24 验收，详见[单实例重启恢复规格](openspec/specs/single-instance-restart-recovery/spec.md)与[归档记录](openspec/changes/archive/2026-12-24-recover-single-instance-restart/tasks.md)。
 
 ### M2 联合验收与 M3 准入
 

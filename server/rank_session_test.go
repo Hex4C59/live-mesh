@@ -759,3 +759,55 @@ func TestRecoveryRankAC29AC35AC39AC42(t *testing.T) {
 		t.Fatal("missing recovery diagnostics")
 	}
 }
+
+func TestRestartRecoveryLiveInteractionAndRankAC72(t *testing.T) {
+	if remaining := time.Until(time.Now().Truncate(time.Minute).Add(time.Minute)); remaining < 8*time.Second {
+		time.Sleep(remaining + 100*time.Millisecond)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	_, ns := testdb.Redis(t)
+	dsn := serviceDatabase(t)
+
+	first, stop1 := startConfigured(t, ctx, dsn, false, rankEnv(ns))
+	a := startConsole(t, ctx, first, testToken)
+	b := startConsole(t, ctx, first, secondToken)
+	a.send(t, "join 1001")
+	a.expect(t, "JOINED")
+	b.send(t, "join 1001")
+	b.expect(t, "JOINED")
+	a.expect(t, "SNAPSHOT", "count=2")
+	startProfileLive(t, a, b)
+	at1 := rankLike(t, "L1", 1, b, a, b)
+	checkRank(t, b, "rank", "L1", at1, "1 B 1", "1 B 1")
+	stop1()
+
+	// Restart while L1 is LIVE: like_total starts fresh at 0, while chat, like, rank, and hot all work on recovered L1.
+	second, stop2 := startConfigured(t, ctx, dsn, false, rankEnv(ns))
+	defer stop2()
+	b2 := startConsole(t, ctx, second, secondToken)
+	b2.send(t, "join 1001")
+	b2.expect(t, "JOINED", "count=1", "id=L1 phase=LIVE", "LIKES live=L1 total=0")
+	expectGrant(t, b2, "W2", "L1", "1")
+
+	a2 := startConsole(t, ctx, second, testToken)
+	a2.send(t, "join 1001")
+	a2.expect(t, "JOINED", "count=2", "id=L1 phase=LIVE")
+	b2.expect(t, "SNAPSHOT", "count=2")
+
+	b2.send(t, "chat 重启后继续互动")
+	b2.expect(t, "CHAT_ACCEPTED")
+	for _, p := range []*console{a2, b2} {
+		p.expect(t, "CHAT live=L1", "重启后继续互动")
+	}
+
+	at2 := rankLike(t, "L1", 1, b2, a2, b2)
+	// Recovered LIVE binds a fresh ranking instance (AC-72): chat (3) + 1 like = 4 points.
+	checkRank(t, b2, "rank", "L1", at2, "1 B 4", "1 B 4")
+	checkHeat(t, b2, "L1", 4, at2)
+
+	stopLiveAt(t, a2, b2, "L1", "S1", "revision=3")
+	b2.quit(t)
+	a2.expect(t, "SNAPSHOT", "count=1")
+	a2.quit(t)
+}

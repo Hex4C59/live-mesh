@@ -131,6 +131,7 @@ type Actor struct {
 	profile      Profile
 	store        ControlStore
 	initial      controlstore.RoomState
+	recovery     *controlstore.RecoverySnapshot
 	supportsRTC  func() bool
 	commands     chan command
 	stops        chan command
@@ -166,8 +167,21 @@ func New(profile Profile, media Media, interactions *interaction.Hub, now func()
 }
 
 func NewWithStore(profile Profile, media Media, interactions *interaction.Hub, now func() time.Time, store ControlStore, initial controlstore.RoomState) *Actor {
-	a := newActor(profile, interactions, store, initial)
+	return NewWithRecovery(profile, media, interactions, now, store, controlstore.RecoverySnapshot{Room: initial})
+}
+
+// NewWithRecovery constructs a room Actor hydrated from a single-instance
+// startup RecoverySnapshot (M2.6c).
+func NewWithRecovery(profile Profile, media Media, interactions *interaction.Hub, now func() time.Time, store ControlStore, recovery controlstore.RecoverySnapshot) *Actor {
+	a := newActor(profile, interactions, store, recovery.Room)
+	cp := recovery
+	a.recovery = &cp
 	a.now = now
+	if recovery.ActiveLive != nil && recovery.ActiveLive.MediaRef != "" {
+		if sm, ok := media.(SeededMedia); ok {
+			media = sm.WithSeededLive(recovery.ActiveLive.LiveID, recovery.ActiveLive.MediaRef)
+		}
+	}
 	a.supportsRTC = media.SupportsRTC
 	go func() {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -304,6 +318,7 @@ func (a *Actor) run() {
 	if a.initial.LiveRevision > 0 {
 		s.live.lastRevision = a.initial.LiveRevision
 	}
+	s.hydrateRecovery(a.recovery)
 	var idleWaiters []chan struct{}
 	notifyIdle := func() {
 		if s.txInFlight || len(s.txQueue) > 0 || len(idleWaiters) == 0 {

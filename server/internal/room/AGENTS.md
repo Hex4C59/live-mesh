@@ -24,6 +24,8 @@
 | `history.go` | 文件 | 房间公开控制序号、30 秒历史及同场补发 |
 | `control.go` | 文件 | 控制状态持久化事务队列、异步读写与结果查询、`STOP_PENDING` 故障隔离与后台自动收敛、派发租约校验 |
 | `control_test.go` | 文件 | 验证 `GetCommandResult`、`STOP_PENDING` 隔离与冲突恢复、条件派发租约门禁 |
+| `recovery.go` | 文件 | 单实例重启恢复水合（`hydrateRecovery`）与恢复后孤立撤权完成事件收敛（`consumeRecoveredRevoke`） |
+| `recovery_unit_test.go` | 文件 | 单实例重启恢复单元测试：PREPARING 迟到 Ready 校验、LIVE 撤权派发与新观看申请、ENDED 未决 S1 不阻塞 L2 |
 
 ## 模块约束
 

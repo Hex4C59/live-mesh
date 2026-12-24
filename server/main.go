@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"time"
 
 	"github.com/Hex4C59/live-mesh/server/internal/adapters"
 	"github.com/Hex4C59/live-mesh/server/internal/controlstore"
@@ -50,7 +51,7 @@ func main() {
 		os.Exit(1)
 	}
 	ctrlCtx, cancelCtrl := context.WithTimeout(context.Background(), controlstore.StartupBudget)
-	ctrlStore, ctrlState, err := controlstore.Open(ctrlCtx, dsn, room.PresetID)
+	ctrlStore, recovery, err := controlstore.OpenAndRecover(ctrlCtx, dsn, room.PresetID, time.Now().UTC())
 	cancelCtrl()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "START_FAILED", err)
@@ -70,7 +71,7 @@ func main() {
 		defer heat.Close()
 		ranks = ranking.New(store, heat, logger)
 	}
-	g, err := gateway.NewWithControl(profile, reader.Get, tokens, logger, media, ranks, ctrlStore, ctrlState)
+	g, err := gateway.NewWithRecovery(profile, reader.Get, tokens, logger, media, ranks, ctrlStore, recovery)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "START_FAILED", err)
 		os.Exit(1)

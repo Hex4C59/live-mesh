@@ -166,27 +166,21 @@ func TestProfileRestartAC18(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Second)
 	defer cancel()
 
-	// AC-54: restarting while L1 is still active must be blocked by startup readiness.
-	t.Run("active_live_blocks_startup", func(t *testing.T) {
+	// AC-54: structurally invalid control state must still block startup with CONTROL_INVALID_STATE.
+	t.Run("corrupt_control_blocks_startup", func(t *testing.T) {
 		dsn := serviceDatabase(t)
-		first, stop := startWithProfile(t, ctx, dsn, false, "-mock-rtc", "normal")
-		a := startConsole(t, ctx, first, testToken)
-		b := startConsole(t, ctx, first, secondToken)
-		for _, p := range []*console{a, b} {
-			p.send(t, "join 1001")
-			p.expect(t, "JOINED", "晚间直播")
+		c := testdb.Connect(t, dsn)
+		if _, err := c.Exec(ctx, "UPDATE room_controls SET active_live_id = 'L99' WHERE room_id = 1001"); err != nil {
+			t.Fatal(err)
 		}
-		a.expect(t, "SNAPSHOT", "count=2")
-		startProfileLive(t, a, b)
-		stop()
 
 		checkCtx, checkCancel := context.WithTimeout(ctx, 8*time.Second)
 		defer checkCancel()
 		cmd := exec.CommandContext(checkCtx, executable(t, "LIVEMESH_SERVER"), "-listen", "127.0.0.1:0", "-stdin-stop")
 		cmd.Env = append(childEnv(), "LIVEMESH_TOKEN_A="+testToken, "LIVEMESH_TOKEN_B="+secondToken, "LIVEMESH_DATABASE_URL="+dsn)
 		out, err := cmd.CombinedOutput()
-		if err == nil || checkCtx.Err() != nil || bytes.Contains(out, []byte("READY")) || !bytes.Contains(out, []byte("START_FAILED CONTROL_RECOVERY_REQUIRED")) {
-			t.Fatalf("expected startup block CONTROL_RECOVERY_REQUIRED, err=%v out=%s", err, out)
+		if err == nil || checkCtx.Err() != nil || bytes.Contains(out, []byte("READY")) || !bytes.Contains(out, []byte("START_FAILED INVALID_CONTROL_STATE")) {
+			t.Fatalf("expected startup block INVALID_CONTROL_STATE, err=%v out=%s", err, out)
 		}
 		for _, secret := range []string{testToken, secondToken, "postgres://", "SQLSTATE"} {
 			if bytes.Contains(out, []byte(secret)) {
@@ -240,14 +234,14 @@ func TestProfileRestartAC18(t *testing.T) {
 	b.send(t, "get-room 1001")
 	b.expect(t, "ROOM_PROFILE profile-1", "周末直播", "profile_version=2")
 	b.send(t, "join 1001")
-	b.expect(t, "JOINED room-1", "周末直播", "revision=1 count=1", "B VIEWER")
+	b.expect(t, "JOINED room-1", "周末直播", "revision=1", "id=L1 phase=ENDED", "count=1", "B VIEWER")
 	b.send(t, "watch-status W1")
 	b.expect(t, "WATCH W1 L1 EXPIRED")
 	b.send(t, "mic-status Q1")
 	b.expect(t, "MOCK_MIC Q1 L1 ENDED user=B")
 	a = startConsole(t, ctx, second, testToken)
 	a.send(t, "join 1001")
-	a.expect(t, "JOINED", "周末直播", "revision=2 count=2", "A HOST", "B VIEWER")
+	a.expect(t, "JOINED", "周末直播", "revision=2", "id=L1 phase=ENDED", "count=2", "A HOST", "B VIEWER")
 	b.expect(t, "SNAPSHOT", "revision=2 count=2")
 	b.send(t, "start")
 	b.expect(t, "REJECTED HOST_REQUIRED")

@@ -23,6 +23,7 @@
 | [`live-heat-rank/`](live-heat-rank/AGENTS.md) | 目录 | 已验收的 M2.4b 场次热度榜规格，详见其内部 AGENTS.md |
 | [`hot-room-protection/`](hot-room-protection/AGENTS.md) | 目录 | 已验收的 M2.5 热点房间保护规格，详见其内部 AGENTS.md |
 | [`live-control-persistence/`](live-control-persistence/AGENTS.md) | 目录 | 已验收的 M2.6b 关键业务控制状态持久化、命令核对与启动检查规格，详见其内部 AGENTS.md |
+| [`single-instance-restart-recovery/`](single-instance-restart-recovery/AGENTS.md) | 目录 | 已验收的 M2.6c 单实例重启恢复、在线授权/麦位收敛、未决操作核对与互动重绑规格，详见其内部 AGENTS.md |
 
 ## 模块约束
 

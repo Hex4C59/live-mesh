@@ -305,3 +305,161 @@ func TestCommandVerifyWaitsForInFlightTxAC45(t *testing.T) {
 		t.Fatalf("expected ErrControlUnavailable while blocked, got %v", err)
 	}
 }
+
+func TestRecoverRoomStatesAC54AC64AC66AC67AC68AC69(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now().UTC()
+
+	// 1. Uninitialized DB -> ErrNotInitialized (AC-67).
+	dsnEmpty := testdb.New(t)
+	if _, _, err := OpenAndRecover(ctx, dsnEmpty, testRoomID, now); !errors.Is(err, ErrNotInitialized) {
+		t.Fatalf("empty DB expected ErrNotInitialized, got %v", err)
+	}
+
+	// 2. PREPARING with DISPATCHED P1 -> recovers L1 PREPARING, P1 PENDING/UNCERTAIN (AC-64).
+	dsnPrep := testdb.New(t)
+	initTestDB(t, ctx, dsnPrep)
+	stPrep, snapInit, err := OpenAndRecover(ctx, dsnPrep, testRoomID, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sr, err := stPrep.CommitStartLive(ctx, StartLiveReq{
+		RoomID: testRoomID, UserID: "A", CommandID: "11111111111111111111111111111111",
+		ExpectedVersion: snapInit.Room.ControlVersion, Now: now, OpDeadline: now.Add(5 * time.Second),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimed, err := stPrep.ClaimDispatch(ctx, testRoomID, sr.Operation.OperationID); err != nil || !claimed {
+		t.Fatalf("claim P1: %v %v", claimed, err)
+	}
+	stPrep.Close()
+
+	stPrep2, snapPrep, err := OpenAndRecover(ctx, dsnPrep, testRoomID, now.Add(2*time.Second))
+	if err != nil {
+		t.Fatalf("recover preparing: %v", err)
+	}
+	defer stPrep2.Close()
+	if snapPrep.ActiveLive == nil || snapPrep.ActiveLive.LiveID != "L1" || snapPrep.ActiveLive.Phase != PhasePreparing {
+		t.Fatalf("expected active L1 PREPARING, got %+v", snapPrep.ActiveLive)
+	}
+	if len(snapPrep.PendingRevokes) != 0 {
+		t.Fatalf("expected 0 pending revokes, got %+v", snapPrep.PendingRevokes)
+	}
+	p1, err := stPrep2.GetOperation(ctx, testRoomID, "P1")
+	if err != nil || p1 == nil || p1.Status != StatusPending || p1.DispatchState != DispatchUncertain {
+		t.Fatalf("expected P1 PENDING/UNCERTAIN, got %+v err=%v", p1, err)
+	}
+
+	// 3. LIVE with GRANTED watch W1 and ACTIVE mic Q1 -> converges both and queues INTENT revokes (AC-65, AC-68, AC-69).
+	v, ok, err := stPrep2.RecordPublishGranted(ctx, testRoomID, snapPrep.Room.ControlVersion, "L1", "P1", "ref-L1")
+	if err != nil || !ok {
+		t.Fatalf("publish granted: %v %v %v", v, ok, err)
+	}
+	v, _, ok, err = stPrep2.RecordPublishReady(ctx, testRoomID, v, "L1", "P1", "ref-L1")
+	if err != nil || !ok {
+		t.Fatalf("publish ready: %v %v %v", v, ok, err)
+	}
+	wr, err := stPrep2.CommitWatchRequest(ctx, WatchRequestReq{
+		RoomID: testRoomID, LiveID: "L1", UserID: "B", ExpectedVersion: v, OpDeadline: now.Add(5 * time.Second),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = stPrep2.ClaimDispatch(ctx, testRoomID, wr.Operation.OperationID)
+	wg, err := stPrep2.CommitWatchGranted(ctx, testRoomID, wr.ControlVersion, wr.Watch.WatchID, "L1", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ma, err := stPrep2.CommitApplyMic(ctx, ApplyMicReq{
+		RoomID: testRoomID, UserID: "B", CommandID: "22222222222222222222222222222222",
+		LiveID: "L1", WatchID: "W1", WatchGeneration: 1, ExpectedVersion: wg.ControlVersion, ApprovalDue: now.Add(30 * time.Second),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	md, err := stPrep2.CommitDecideMic(ctx, DecideMicReq{
+		RoomID: testRoomID, UserID: "A", CommandID: "33333333333333333333333333333333",
+		LiveID: "L1", ApplicationID: ma.Mic.ApplicationID, Approve: true,
+		ExpectedVersion: ma.ControlVersion, Now: now, OpDeadline: now.Add(5 * time.Second),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = stPrep2.ClaimDispatch(ctx, testRoomID, md.Operation.OperationID)
+	mg, err := stPrep2.CommitMicGranted(ctx, testRoomID, md.ControlVersion, ma.Mic.ApplicationID, "L1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stPrep2.Close()
+
+	stLive, snapLive, err := OpenAndRecover(ctx, dsnPrep, testRoomID, now.Add(3*time.Second))
+	if err != nil {
+		t.Fatalf("recover live: %v", err)
+	}
+	defer stLive.Close()
+	if snapLive.ActiveLive == nil || snapLive.ActiveLive.LiveID != "L1" || snapLive.ActiveLive.Phase != PhaseLive || snapLive.ActiveLive.MediaRef != "ref-L1" {
+		t.Fatalf("expected active L1 LIVE ref-L1, got %+v", snapLive.ActiveLive)
+	}
+	if snapLive.ActiveLive.SeatRevision <= mg.SeatRevision {
+		t.Fatalf("expected seat_revision > %d, got %d", mg.SeatRevision, snapLive.ActiveLive.SeatRevision)
+	}
+	if len(snapLive.PendingRevokes) != 2 {
+		t.Fatalf("expected 2 pending revokes, got %+v", snapLive.PendingRevokes)
+	}
+
+	// 4. ENDED with unsettled S1 (INTENT -> dispatched -> UNCERTAIN) (AC-66).
+	stopRes, err := stLive.CommitStopLive(ctx, StopLiveReq{
+		RoomID: testRoomID, UserID: "A", CommandID: "44444444444444444444444444444444", LiveID: "L1",
+		ExpectedVersion: snapLive.Room.ControlVersion, Now: now.Add(4 * time.Second), OpDeadline: now.Add(9 * time.Second),
+	})
+	if err != nil || !stopRes.EndedNew {
+		t.Fatalf("stop live: %+v err=%v", stopRes, err)
+	}
+	stLive.Close()
+
+	stEnd1, snapEnd1, err := OpenAndRecover(ctx, dsnPrep, testRoomID, now.Add(5*time.Second))
+	if err != nil {
+		t.Fatalf("recover ended INTENT: %v", err)
+	}
+	if snapEnd1.ActiveLive != nil || snapEnd1.LatestLive == nil || snapEnd1.LatestLive.LiveID != "L1" {
+		t.Fatalf("expected LatestLive L1 ENDED, got active=%+v latest=%+v", snapEnd1.ActiveLive, snapEnd1.LatestLive)
+	}
+	foundS1 := false
+	for _, op := range snapEnd1.PendingRevokes {
+		if op.OperationID == stopRes.Operation.OperationID {
+			foundS1 = true
+		}
+	}
+	if !foundS1 {
+		t.Fatalf("expected S1 in PendingRevokes, got %+v", snapEnd1.PendingRevokes)
+	}
+	if claimed, err := stEnd1.ClaimDispatch(ctx, testRoomID, stopRes.Operation.OperationID); err != nil || !claimed {
+		t.Fatalf("claim S1: %v %v", claimed, err)
+	}
+	stEnd1.Close()
+
+	stEnd2, snapEnd2, err := OpenAndRecover(ctx, dsnPrep, testRoomID, now.Add(6*time.Second))
+	if err != nil {
+		t.Fatalf("recover ended DISPATCHED: %v", err)
+	}
+	defer stEnd2.Close()
+	for _, op := range snapEnd2.PendingRevokes {
+		if op.OperationID == stopRes.Operation.OperationID {
+			t.Fatalf("already-dispatched S1 must not be in PendingRevokes")
+		}
+	}
+	s1, err := stEnd2.GetOperation(ctx, testRoomID, stopRes.Operation.OperationID)
+	if err != nil || s1 == nil || s1.Status != StatusPending || s1.DispatchState != DispatchUncertain {
+		t.Fatalf("expected S1 PENDING/UNCERTAIN, got %+v err=%v", s1, err)
+	}
+
+	// 5. Corrupted state (active_live_id pointing to ENDED live) -> ErrInvalidState (AC-67).
+	c := testdb.Connect(t, dsnPrep)
+	if _, err := c.Exec(ctx, `UPDATE room_controls SET active_live_id = 'L1' WHERE room_id = 1001`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := OpenAndRecover(ctx, dsnPrep, testRoomID, now.Add(7*time.Second)); !errors.Is(err, ErrInvalidState) {
+		t.Fatalf("corrupted DB expected ErrInvalidState, got %v", err)
+	}
+}

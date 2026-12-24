@@ -361,7 +361,8 @@ func (s *Store) RecordPublishGranted(ctx context.Context, roomID uint64, expecte
 	if err != nil {
 		return 0, false, err
 	}
-	if live == nil || op == nil || live.Phase != PhasePreparing || live.MediaRef != "" || op.Status != StatusProcessing {
+	if live == nil || op == nil || live.Phase != PhasePreparing || live.MediaRef != "" ||
+		(op.Status != StatusProcessing && op.Status != StatusPending) {
 		return st.ControlVersion, false, nil
 	}
 	if _, err := tx.Exec(ctx, `UPDATE live_broadcasts SET media_ref = $3 WHERE room_id = $1 AND live_id = $2`,

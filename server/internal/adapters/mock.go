@@ -11,6 +11,22 @@ type Mock struct {
 	RTC     string
 	Mode    string
 	Address string
+	Seeded  map[string]string
+}
+
+// WithSeededLive returns a copy of Mock pre-seeded with a recovered active
+// broadcast's media reference (no Publish call or event is emitted).
+func (m Mock) WithSeededLive(liveID, mediaRef string) room.Media {
+	if liveID == "" || mediaRef == "" {
+		return m
+	}
+	cp := make(map[string]string, len(m.Seeded)+1)
+	for k, v := range m.Seeded {
+		cp[k] = v
+	}
+	cp[liveID] = mediaRef
+	m.Seeded = cp
+	return m
 }
 
 const (
@@ -55,9 +71,13 @@ type simulation struct {
 }
 
 func newSimulation(m Mock) *simulation {
+	live := make(map[string]string, len(m.Seeded))
+	for k, v := range m.Seeded {
+		live[k] = v
+	}
 	return &simulation{
 		Mock:      m,
-		live:      make(map[string]string),
+		live:      live,
 		mics:      make(map[string]string),
 		watches:   make(map[string]simulatedWatch),
 		cancelled: make(map[string]bool),

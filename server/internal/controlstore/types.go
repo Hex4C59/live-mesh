@@ -125,6 +125,16 @@ type RoomState struct {
 	MicSeq         uint64
 }
 
+// RecoverySnapshot holds the persisted room control state reconstructed
+// during single-instance startup recovery (M2.6c).
+type RecoverySnapshot struct {
+	Room           RoomState
+	ActiveLive     *LiveRecord
+	LatestLive     *LiveRecord
+	UnsettledOps   []OperationRecord
+	PendingRevokes []OperationRecord
+}
+
 type OperationRecord struct {
 	RoomID        uint64
 	OperationID   string

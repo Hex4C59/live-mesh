@@ -16,6 +16,7 @@ import (
 
 	pb "github.com/Hex4C59/live-mesh/generated/go/client/v1"
 	"github.com/Hex4C59/live-mesh/server/internal/gateway"
+	"github.com/Hex4C59/live-mesh/server/internal/testdb"
 	"github.com/coder/websocket"
 	"google.golang.org/protobuf/proto"
 )
@@ -414,4 +415,181 @@ func TestRecoveryLostWriteReceiptAC46AC48(t *testing.T) {
 	a.expect(t, "OP stop L1 S1")
 	a.expect(t, "LIVE id=L1 phase=ENDED")
 	a.quit(t)
+}
+
+func assertResumeRejectedAfterRestart(t *testing.T, ctx context.Context, wsURL string) {
+	t.Helper()
+	conn, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial restarted server: %v", err)
+	}
+	defer conn.Close(websocket.StatusNormalClosure, "")
+	env := &pb.Envelope{
+		Version:   1,
+		RequestId: "resume-after-restart",
+		Payload: &pb.Envelope_Resume{Resume: &pb.Resume{
+			PreviousSessionId: "pre-restart-session",
+			ResumeCredential:  []byte(strings.Repeat("R", 32)),
+		}},
+	}
+	raw, err := proto.Marshal(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Write(ctx, websocket.MessageBinary, raw); err != nil {
+		t.Fatal(err)
+	}
+	_, replyRaw, err := conn.Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reply pb.Envelope
+	if err := proto.Unmarshal(replyRaw, &reply); err != nil {
+		t.Fatal(err)
+	}
+	if reply.GetError() == nil || reply.GetError().GetCode() != "REAUTH_REQUIRED" {
+		t.Fatalf("expected REAUTH_REQUIRED for pre-restart Resume, got %+v", reply.GetError())
+	}
+}
+
+func TestSingleInstanceRestartRecoveryAC41AC71AC73AC74(t *testing.T) {
+	t.Parallel()
+
+	// Drill 1: restart while L1 is PREPARING (hold-ready) -> no auto-publish, P1 stays PENDING, host can stop L1.
+	t.Run("preparing_no_auto_publish_then_stop", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
+		defer cancel()
+		dsn := serviceDatabase(t)
+
+		first, stop1 := startWithProfile(t, ctx, dsn, false, "-mock-media", "hold-ready")
+		a := startConsole(t, ctx, first, testToken)
+		a.send(t, "join 1001")
+		a.expect(t, "JOINED", "晚间直播")
+		a.send(t, "start")
+		a.expect(t, "OP start L1 P1 PROCESSING")
+		a.expect(t, "LIVE id=L1 phase=PREPARING")
+		a.expect(t, "MOCK_ACCESS_GRANTED")
+		stop1()
+
+		second, stop2 := startWithProfile(t, ctx, dsn, false, "-mock-media", "normal")
+		defer stop2()
+
+		assertResumeRejectedAfterRestart(t, ctx, second)
+
+		a2 := startConsole(t, ctx, second, testToken)
+		a2.send(t, "join 1001")
+		a2.expect(t, "JOINED", "count=1", "id=L1 phase=PREPARING")
+		a2.send(t, "op P1")
+		a2.expect(t, "OP start L1 P1 PENDING")
+
+		a2.send(t, "stop L1")
+		a2.expect(t, "OP stop L1 S1 PROCESSING")
+		a2.expect(t, "LIVE id=L1 phase=ENDED")
+		a2.quit(t)
+	})
+
+	// Drill 2: restart while L1 is LIVE with active W1 & Q1 -> stale watch/mic converged, fresh W2 granted, no ghost members.
+	t.Run("live_converge_watch_and_mic_then_l2", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Second)
+		defer cancel()
+		dsn := serviceDatabase(t)
+
+		first, stop1 := startWithProfile(t, ctx, dsn, false, "-mock-rtc", "normal")
+		a := startConsole(t, ctx, first, testToken)
+		b := startConsole(t, ctx, first, secondToken)
+		for _, p := range []*console{a, b} {
+			p.send(t, "join 1001")
+			p.expect(t, "JOINED", "晚间直播")
+		}
+		a.expect(t, "SNAPSHOT", "count=2")
+		startProfileLive(t, a, b)
+		applyMic(t, a, b, "Q1", "B")
+		approveMic(t, a, b, "Q1")
+		for _, p := range []*console{a, b} {
+			p.expect(t, "MOCK_MIC Q1 L1 ACTIVE")
+			p.expect(t, "MOCK_SEAT L1 guest=B")
+		}
+		stop1()
+
+		second, stop2 := startWithProfile(t, ctx, dsn, false, "-mock-rtc", "normal")
+		defer stop2()
+
+		assertResumeRejectedAfterRestart(t, ctx, second)
+
+		b2 := startConsole(t, ctx, second, secondToken)
+		b2.send(t, "join 1001")
+		b2.expect(t, "JOINED", "count=1", "id=L1 phase=LIVE", "mock_seat=empty", "LIKES live=L1 total=0")
+		expectGrant(t, b2, "W2", "L1", "1")
+
+		b2.send(t, "watch-status W1")
+		b2.expect(t, "WATCH W1 L1 EXPIRED")
+		b2.send(t, "mic-status Q1")
+		b2.expect(t, "MOCK_MIC Q1 L1 ENDED user=B DEPARTED")
+
+		a2 := startConsole(t, ctx, second, testToken)
+		a2.send(t, "join 1001")
+		a2.expect(t, "JOINED", "count=2", "id=L1 phase=LIVE")
+		b2.expect(t, "SNAPSHOT", "count=2")
+
+		stopLiveAt(t, a2, b2, "L1", "S1", "revision=3")
+		startProfileLiveAt(t, a2, b2, "L2", "P2", "W3")
+		stopLiveAt(t, a2, b2, "L2", "S2", "revision=6")
+		b2.quit(t)
+		a2.expect(t, "SNAPSHOT", "count=1")
+		a2.quit(t)
+	})
+
+	// Drill 3: restart while L1 is ENDED with unsettled S1 (hold-revoke) -> S1 stays PENDING and does not block L2.
+	t.Run("ended_unsettled_revoke_does_not_block_l2", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
+		defer cancel()
+		dsn := serviceDatabase(t)
+
+		first, stop1 := startWithProfile(t, ctx, dsn, false, "-mock-media", "hold-revoke")
+		a := startConsole(t, ctx, first, testToken)
+		a.send(t, "join 1001")
+		a.expect(t, "JOINED", "晚间直播")
+		a.send(t, "start")
+		a.expect(t, "OP start L1 P1 PROCESSING")
+		a.expect(t, "LIVE id=L1 phase=PREPARING")
+		a.expect(t, "MOCK_ACCESS_GRANTED")
+		a.expect(t, "LIVE id=L1 phase=LIVE")
+		a.send(t, "stop L1")
+		a.expect(t, "OP stop L1 S1 PROCESSING")
+		a.expect(t, "LIVE id=L1 phase=ENDED")
+		// Wait until S1 has been claimed & dispatched to hold-revoke before crashing Server 1.
+		c := testdb.Connect(t, dsn)
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			var disp string
+			if err := c.QueryRow(ctx, "SELECT dispatch_state FROM control_operations WHERE room_id = 1001 AND operation_id = 'S1'").Scan(&disp); err == nil && disp == "DISPATCHED" {
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		stop1()
+
+		second, stop2 := startConfigured(t, ctx, dsn, false, nil, "-mock-media", "normal")
+		a2 := startConsole(t, ctx, second, testToken)
+		a2.send(t, "join 1001")
+		a2.expect(t, "JOINED", "count=1", "id=L1 phase=ENDED")
+		a2.send(t, "op S1")
+		a2.expect(t, "OP stop L1 S1 PENDING")
+
+		a2.send(t, "start")
+		a2.expect(t, "OP start L2 P2 PROCESSING")
+		a2.expect(t, "LIVE id=L2 phase=PREPARING")
+		a2.expect(t, "MOCK_ACCESS_GRANTED")
+		a2.expect(t, "LIVE id=L2 phase=LIVE")
+		a2.send(t, "stop L2")
+		a2.expect(t, "OP stop L2 S2 PROCESSING")
+		a2.expect(t, "LIVE id=L2 phase=ENDED")
+		a2.quit(t)
+		logs := stop2()
+		for _, secret := range []string{testToken, secondToken, dsn, "postgres://", "SQLSTATE"} {
+			if secret != "" && strings.Contains(logs, secret) {
+				t.Errorf("restart recovery logs leaked sensitive value")
+			}
+		}
+	})
 }

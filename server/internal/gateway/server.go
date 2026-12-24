@@ -45,14 +45,18 @@ type Server struct {
 type Credentials map[string]string
 
 func New(profile room.Profile, query ProfileQuery, tokens Credentials, log *slog.Logger, media room.Media, ranks *ranking.Service) (*Server, error) {
-	return newServer(profile, query, tokens, log, media, ranks, nil, controlstore.RoomState{RoomID: profile.ID}, time.Now)
+	return newServer(profile, query, tokens, log, media, ranks, nil, controlstore.RecoverySnapshot{Room: controlstore.RoomState{RoomID: profile.ID}}, time.Now)
 }
 
 func NewWithControl(profile room.Profile, query ProfileQuery, tokens Credentials, log *slog.Logger, media room.Media, ranks *ranking.Service, ctrlStore room.ControlStore, ctrlState controlstore.RoomState) (*Server, error) {
-	return newServer(profile, query, tokens, log, media, ranks, ctrlStore, ctrlState, time.Now)
+	return newServer(profile, query, tokens, log, media, ranks, ctrlStore, controlstore.RecoverySnapshot{Room: ctrlState}, time.Now)
 }
 
-func newServer(profile room.Profile, query ProfileQuery, tokens Credentials, log *slog.Logger, media room.Media, ranks *ranking.Service, ctrlStore room.ControlStore, ctrlState controlstore.RoomState, now func() time.Time) (*Server, error) {
+func NewWithRecovery(profile room.Profile, query ProfileQuery, tokens Credentials, log *slog.Logger, media room.Media, ranks *ranking.Service, ctrlStore room.ControlStore, recovery controlstore.RecoverySnapshot) (*Server, error) {
+	return newServer(profile, query, tokens, log, media, ranks, ctrlStore, recovery, time.Now)
+}
+
+func newServer(profile room.Profile, query ProfileQuery, tokens Credentials, log *slog.Logger, media room.Media, ranks *ranking.Service, ctrlStore room.ControlStore, recovery controlstore.RecoverySnapshot, now func() time.Time) (*Server, error) {
 	if query == nil {
 		return nil, errors.New("missing profile query")
 	}
@@ -74,7 +78,7 @@ func newServer(profile room.Profile, query ProfileQuery, tokens Credentials, log
 	}
 	if ctrlStore == nil {
 		ctrlStore = controlstore.NewMemory(profile.ID)
-		ctrlState = controlstore.RoomState{RoomID: profile.ID}
+		recovery = controlstore.RecoverySnapshot{Room: controlstore.RoomState{RoomID: profile.ID}}
 	}
 	owners := make(map[string]*ownership)
 	for _, user := range identity {
@@ -82,7 +86,7 @@ func newServer(profile room.Profile, query ProfileQuery, tokens Credentials, log
 	}
 	interactions := interaction.New(profile.ID, ranks)
 	return &Server{
-		ranks: ranks, hub: interactions, query: query, profile: profile, lobby: room.NewWithStore(profile, media, interactions, now, ctrlStore, ctrlState),
+		ranks: ranks, hub: interactions, query: query, profile: profile, lobby: room.NewWithRecovery(profile, media, interactions, now, ctrlStore, recovery),
 		owners: owners, issued: make(map[string]*ownership), now: now,
 		identity: identity, active: make(map[string]*session), log: log,
 	}, nil

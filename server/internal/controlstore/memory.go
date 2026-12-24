@@ -121,6 +121,195 @@ func (m *MemoryStore) GetOperation(ctx context.Context, roomID uint64, opID stri
 	return &cp, nil
 }
 
+func (m *MemoryStore) GetLive(ctx context.Context, roomID uint64, liveID string) (*LiveRecord, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, ErrControlUnavailable
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	l := m.lives[roomID][liveID]
+	if l == nil {
+		return nil, nil
+	}
+	cp := *l
+	return &cp, nil
+}
+
+func (m *MemoryStore) RecoverRoom(ctx context.Context, roomID uint64, now time.Time) (RecoverySnapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return RecoverySnapshot{}, ErrStorageUnavailable
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	st, ok := m.rooms[roomID]
+	if !ok {
+		return RecoverySnapshot{}, ErrNotInitialized
+	}
+	var activeLive, latestEnded *LiveRecord
+	for _, l := range m.lives[roomID] {
+		switch l.Phase {
+		case PhasePreparing, PhaseLive:
+			if activeLive != nil {
+				return RecoverySnapshot{}, ErrInvalidState
+			}
+			cp := *l
+			activeLive = &cp
+		case PhaseEnded:
+			if latestEnded == nil || l.Revision > latestEnded.Revision {
+				cp := *l
+				latestEnded = &cp
+			}
+		}
+	}
+	if (activeLive != nil && st.ActiveLiveID != activeLive.LiveID) || (activeLive == nil && st.ActiveLiveID != "") {
+		return RecoverySnapshot{}, ErrInvalidState
+	}
+
+	mutated := false
+	revokeDeadline := now.Add(restartRevokeTimeout)
+
+	for _, mic := range m.mics[roomID] {
+		if mic.State != MicWaiting && mic.State != MicReserved && mic.State != MicActive {
+			continue
+		}
+		mutated = true
+		wasActive := mic.State == MicActive
+		reqOp := m.ops[roomID][mic.ApplicationID]
+		needRevoke := wasActive || (mic.State == MicReserved && reqOp != nil && (reqOp.DispatchState == DispatchDispatched || reqOp.DispatchState == DispatchUncertain))
+		if reqOp != nil && (reqOp.Status == StatusProcessing || reqOp.Status == StatusPending) {
+			reqOp.Status = StatusCancelled
+			if reqOp.DispatchState == DispatchIntent {
+				reqOp.DispatchState = DispatchConfirmed
+			} else {
+				reqOp.DispatchState = DispatchUncertain
+			}
+		}
+		if needRevoke && mic.RevokeOpID == "" {
+			revID := "R" + mic.ApplicationID
+			mic.RevokeOpID = revID
+			if _, exists := m.ops[roomID][revID]; !exists {
+				m.ops[roomID][revID] = &OperationRecord{
+					RoomID:        roomID,
+					OperationID:   revID,
+					LiveID:        mic.LiveID,
+					Kind:          OpRevokeMic,
+					TargetID:      mic.ApplicationID,
+					UserID:        mic.UserID,
+					Generation:    mic.WatchGeneration,
+					Status:        StatusProcessing,
+					DispatchState: DispatchIntent,
+					Deadline:      revokeDeadline,
+				}
+			}
+		}
+		if wasActive && activeLive != nil && activeLive.LiveID == mic.LiveID {
+			m.lives[roomID][mic.LiveID].SeatRevision++
+			activeLive.SeatRevision = m.lives[roomID][mic.LiveID].SeatRevision
+		}
+		mic.State = MicEnded
+		mic.Reason = "DEPARTED"
+		mic.Revision++
+		mic.Deadline = time.Time{}
+	}
+
+	for _, w := range m.watches[roomID] {
+		if w.State != WatchRequesting && w.State != WatchGranted && w.State != WatchRecoverable && w.State != WatchRenewing {
+			continue
+		}
+		mutated = true
+		curOp := m.ops[roomID][watchOpID(w.WatchID, w.Generation)]
+		needRevoke := w.State == WatchGranted || w.State == WatchRecoverable ||
+			(curOp != nil && (curOp.DispatchState == DispatchDispatched || curOp.DispatchState == DispatchUncertain))
+		if curOp != nil && (curOp.Status == StatusProcessing || curOp.Status == StatusPending) {
+			curOp.Status = StatusCancelled
+			if curOp.DispatchState == DispatchIntent {
+				curOp.DispatchState = DispatchConfirmed
+			} else {
+				curOp.DispatchState = DispatchUncertain
+			}
+		}
+		if needRevoke && w.RevokeOpID == "" {
+			revID := "R" + w.WatchID[1:]
+			w.RevokeOpID = revID
+			if _, exists := m.ops[roomID][revID]; !exists {
+				m.ops[roomID][revID] = &OperationRecord{
+					RoomID:        roomID,
+					OperationID:   revID,
+					LiveID:        w.LiveID,
+					Kind:          OpRevokeWatch,
+					TargetID:      w.WatchID,
+					UserID:        w.UserID,
+					Generation:    w.Generation,
+					Status:        StatusProcessing,
+					DispatchState: DispatchIntent,
+					Deadline:      revokeDeadline,
+				}
+			}
+		}
+		w.State = WatchExpired
+		w.Reason = ""
+		w.Revision++
+		w.Deadline = time.Time{}
+	}
+
+	var unsettled []OperationRecord
+	var pendingRevokes []OperationRecord
+	for _, op := range m.ops[roomID] {
+		if op.Status == StatusProcessing || op.Status == StatusPending {
+			switch op.Kind {
+			case OpPublish:
+				if op.Status != StatusPending || op.DispatchState != DispatchUncertain || op.Reason != "" {
+					mutated = true
+					op.Status = StatusPending
+					op.DispatchState = DispatchUncertain
+					op.Reason = ""
+				}
+				unsettled = append(unsettled, *op)
+			case OpRevokeLive, OpRevokeWatch, OpRevokeMic:
+				if op.DispatchState == DispatchIntent {
+					pendingRevokes = append(pendingRevokes, *op)
+					unsettled = append(unsettled, *op)
+				} else {
+					if op.Status != StatusPending || op.DispatchState != DispatchUncertain {
+						mutated = true
+						op.Status = StatusPending
+						op.DispatchState = DispatchUncertain
+					}
+					unsettled = append(unsettled, *op)
+				}
+			default:
+				mutated = true
+				op.Status = StatusCancelled
+				if op.DispatchState == DispatchIntent {
+					op.DispatchState = DispatchConfirmed
+				} else {
+					op.DispatchState = DispatchUncertain
+					unsettled = append(unsettled, *op)
+				}
+			}
+		} else if op.DispatchState == DispatchUncertain {
+			unsettled = append(unsettled, *op)
+		}
+	}
+
+	if mutated {
+		st.ControlVersion++
+	}
+	snap := RecoverySnapshot{
+		Room:           *st,
+		ActiveLive:     activeLive,
+		UnsettledOps:   unsettled,
+		PendingRevokes: pendingRevokes,
+	}
+	if activeLive == nil && latestEnded != nil {
+		snap.LatestLive = latestEnded
+	}
+	return snap, nil
+}
+
 func (m *MemoryStore) GetWatch(ctx context.Context, roomID uint64, watchID string) (*WatchRecord, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, ErrControlUnavailable
@@ -343,7 +532,8 @@ func (m *MemoryStore) RecordPublishGranted(ctx context.Context, roomID uint64, e
 		return st.ControlVersion, false, ErrVersionConflict
 	}
 	live, op := m.lives[roomID][liveID], m.ops[roomID][opID]
-	if live == nil || op == nil || live.Phase != PhasePreparing || live.MediaRef != "" || op.Status != StatusProcessing {
+	if live == nil || op == nil || live.Phase != PhasePreparing || live.MediaRef != "" ||
+		(op.Status != StatusProcessing && op.Status != StatusPending) {
 		return st.ControlVersion, false, nil
 	}
 	live.MediaRef = mediaRef

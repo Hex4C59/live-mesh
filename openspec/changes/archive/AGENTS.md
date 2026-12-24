@@ -23,6 +23,7 @@
 | [`2026-12-20-protect-hot-rooms/`](2026-12-20-protect-hot-rooms/AGENTS.md) | 目录 | M2.5 已验收的热点房间保护、设计与验证记录，详见其内部 AGENTS.md |
 | [`2026-12-21-add-client-session-recovery/`](2026-12-21-add-client-session-recovery/AGENTS.md) | 目录 | M2.6a 已验收的客户端断线恢复、补发与快照验证，详见其内部 AGENTS.md |
 | [`2026-12-23-persist-live-control-state/`](2026-12-23-persist-live-control-state/AGENTS.md) | 目录 | M2.6b 已验收的关键业务控制状态持久化、命令核对、关播隔离与跨端验证记录，详见其内部 AGENTS.md |
+| [`2026-12-24-recover-single-instance-restart/`](2026-12-24-recover-single-instance-restart/AGENTS.md) | 目录 | M2.6c 已验收的单实例重启恢复、在线授权/麦位收敛、未决操作核对与三次跨进程重启验证记录，详见其内部 AGENTS.md |
 
 ## 模块约束
 
