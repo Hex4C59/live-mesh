@@ -11,6 +11,7 @@
 | `signaling/` | 目录 | `livemesh_signaling` 负责 Protobuf 业务信令，详见其内部 AGENTS.md |
 | `session/` | 目录 | `livemesh_session` 负责 Windows 端会话与网络收发，详见其内部 AGENTS.md |
 | `media/` | 目录 | `livemesh_media` 负责 C2 本机音视频采集、帧池/无锁队列、内置模拟源、Media Foundation/WASAPI 与 Win32 预览渲染，详见其内部 AGENTS.md |
+| `streaming/` | 目录 | `livemesh_streaming` 负责 C3 FLV/AMF0 封解包、Media Foundation H.264/AAC 编解码、Winsock2 RTMP 推流、HTTP-FLV 拉流与音频主时钟 A/V 同步，详见其内部 AGENTS.md |
 
 ## 模块约束
 

@@ -1,5 +1,6 @@
 #include "console.hpp"
 #include "preview_cli.hpp"
+#include "streaming_cli.hpp"
 
 #include <windows.h>
 
@@ -25,12 +26,23 @@ BOOL WINAPI Interrupt(DWORD signal) {
     stop.store(true);
     return TRUE;
 }
+
+template <typename T>
+void ParseUint(std::string_view value, T& out) {
+    const auto end = value.data() + value.size();
+    auto [ptr, ec] = std::from_chars(value.data(), end, out);
+    if (ec != std::errc{} || ptr != end) throw std::runtime_error("INVALID_ARGUMENTS");
+}
 }  // namespace
 
 int main(int argc, char** argv) {
     try {
         bool preview_mode = false;
+        bool publish_mode = false;
+        bool play_mode = false;
         livemesh::PreviewCliOptions preview_opts;
+        livemesh::PublishCliOptions pub_opts;
+        livemesh::PlayCliOptions play_opts;
         std::string endpoint = "ws://127.0.0.1:8787/ws";
         std::optional<unsigned> count;
 
@@ -42,6 +54,8 @@ int main(int argc, char** argv) {
             }
             if (arg == "--headless") {
                 preview_opts.headless = true;
+                pub_opts.headless = true;
+                play_opts.headless = true;
                 continue;
             }
             if (arg == "--list-devices") {
@@ -51,6 +65,7 @@ int main(int argc, char** argv) {
             }
             if (arg == "--muted") {
                 preview_opts.muted = true;
+                pub_opts.muted = true;
                 continue;
             }
             if (i + 1 == argc) throw std::runtime_error("INVALID_ARGUMENTS");
@@ -58,25 +73,45 @@ int main(int argc, char** argv) {
             if (arg == "--endpoint") {
                 endpoint = value;
             } else if (arg == "--heartbeats") {
-                const auto end = value.data() + value.size();
-                auto [ptr, ec] = std::from_chars(value.data(), end, count.emplace());
-                if (ec != std::errc{} || ptr != end) throw std::runtime_error("INVALID_ARGUMENTS");
+                ParseUint(value, count.emplace());
+            } else if (arg == "--publish") {
+                publish_mode = true;
+                pub_opts.rtmp_url = std::string(value);
+            } else if (arg == "--play") {
+                play_mode = true;
+                play_opts.http_flv_url = std::string(value);
             } else if (arg == "--video") {
                 preview_opts.video_spec = std::string(value);
+                pub_opts.video_spec = std::string(value);
             } else if (arg == "--audio") {
                 preview_opts.audio_spec = std::string(value);
+                pub_opts.audio_spec = std::string(value);
             } else if (arg == "--monitor") {
-                preview_opts.monitor = (value == "on" || value == "1" || value == "true");
+                const bool on = (value == "on" || value == "1" || value == "true");
+                preview_opts.monitor = on;
+                play_opts.monitor = on;
             } else if (arg == "--duration-ms") {
-                const auto end = value.data() + value.size();
-                auto [ptr, ec] = std::from_chars(value.data(), end, preview_opts.duration_ms);
-                if (ec != std::errc{} || ptr != end) throw std::runtime_error("INVALID_ARGUMENTS");
+                std::uint32_t ms = 0;
+                ParseUint(value, ms);
+                preview_opts.duration_ms = ms;
+                pub_opts.duration_ms = ms;
+                play_opts.duration_ms = ms;
+            } else if (arg == "--bitrate-kbps") {
+                ParseUint(value, pub_opts.bitrate_kbps);
+            } else if (arg == "--gop-sec") {
+                ParseUint(value, pub_opts.gop_sec);
             } else {
                 throw std::runtime_error("INVALID_ARGUMENTS");
             }
         }
 
         SetConsoleCtrlHandler(Interrupt, TRUE);
+        if (publish_mode) {
+            return livemesh::RunPublishStream(pub_opts, stop);
+        }
+        if (play_mode) {
+            return livemesh::RunPlayStream(play_opts, stop);
+        }
         if (preview_mode) {
             return livemesh::RunLocalPreview(preview_opts, stop);
         }

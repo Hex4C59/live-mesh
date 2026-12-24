@@ -78,6 +78,8 @@ Windows 客户端位于 `client/`（独立 C++20 + CMake + vcpkg 工程），遵
 
 ### C3 单路直播
 
+**C3 提案已起草（Draft 待确认）**　[变更提案](openspec/changes/add-client-single-stream/proposal.md) · [新增规格（AC-105～AC-112）](openspec/changes/add-client-single-stream/specs/client-single-stream/spec.md) · [关键设计](openspec/changes/add-client-single-stream/design.md) · [实施任务](openspec/changes/add-client-single-stream/tasks.md)
+
 **依赖 C2 本机预览 与 媒体联调第 1 步（StreamRelay 单路协议互通）。** 用自研 Windows 客户端打通端到端真实发布与播放，不以 OBS / VLC 结果替代客户端验收。
 
 - **主播端编码与发布**：承接 C2 输出的视频帧（NV12/YUV420P）与音频 PCM，完成 H.264 视频编码（含关键帧间隔 GOP 与 CBR 码率控制）和 AAC 音频编码；通过 LiveMesh 信令获取发布地址后，以 RTMP 推流至外部媒体服务（如 StreamRelay），并上报客户端侧发布状态。

@@ -11,6 +11,8 @@ Windows 控制台客户端入口，产出 `live_mesh_client`。当前负责启�
 | `console.cpp` | 文件 | 非阻塞读取 Windows 控制台或管道命令，以 UTF-8 展示重连尝试、补发范围、快照、房间资料、成员、场次、观看授权、模拟麦位、弹幕、点赞增量与总数、互动回执、保护档位与恢复、场次热度、本场排名与本人名次及脱敏的操作结果 |
 | `preview_cli.hpp` | 文件 | C2 离线本机预览命令行选项与入口声明 |
 | `preview_cli.cpp` | 文件 | C2 离线本机预览交互命令循环（设备枚举、切源、静音、监听、统计、启停） |
+| `streaming_cli.hpp` | 文件 | C3 单路推拉流（`--publish` / `--play`）命令行选项与入口声明 |
+| `streaming_cli.cpp` | 文件 | C3 单路 RTMP 推流与 HTTP-FLV 拉流交互命令循环（UTF-8 `WriteConsoleW` / `ReadConsoleInputW`，含 `stats` / `quit`） |
 
 ## 模块约束
 

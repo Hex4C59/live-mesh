@@ -27,6 +27,7 @@
 | [`2026-12-24-add-multi-instance-routing-and-failover/`](2026-12-24-add-multi-instance-routing-and-failover/AGENTS.md) | 目录 | M3 已验收的多实例业务路由、持久租约代次 Fencing、跨网关会话互斥与故障接管验证记录，详见其内部 AGENTS.md |
 | [`2026-12-24-add-observability-loadtest-and-tuning/`](2026-12-24-add-observability-loadtest-and-tuning/AGENTS.md) | 目录 | M4 已验收的可观测性（Prometheus/OTel/告警/pprof）、自研 Go 压测工具、单变量调优与容量报告归档记录，详见其内部 AGENTS.md |
 | [`2026-12-24-add-client-local-preview/`](2026-12-24-add-client-local-preview/AGENTS.md) | 目录 | Windows 客户端 C2 已验收的本机预览、内置模拟源、Media Foundation / WASAPI 采集与防泄漏释放归档记录，详见其内部 AGENTS.md |
+| [`2026-12-24-add-client-single-stream/`](2026-12-24-add-client-single-stream/AGENTS.md) | 目录 | Windows 客户端 C3 已验收的单路推拉流、Media Foundation H.264/AAC 编解码、A/V 同步与 StreamRelay 互通归档记录（AC-105～AC-112），详见其内部 AGENTS.md |
 
 ## 模块约束
 
