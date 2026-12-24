@@ -10,6 +10,7 @@ import (
 	"time"
 
 	pb "github.com/Hex4C59/live-mesh/generated/go/client/v1"
+	"github.com/Hex4C59/live-mesh/server/internal/observability"
 	"github.com/coder/websocket"
 	"google.golang.org/protobuf/proto"
 )
@@ -102,7 +103,9 @@ type outbox struct {
 	cancel                                context.CancelCauseFunc
 	done                                  chan struct{}
 	turn                                  int // writer only
+	marshalBuf                            []byte // writer only: reused across proto.MarshalAppend (M4 single-variable tuning)
 	log                                   *slog.Logger
+	obs                                   *observability.Metrics
 }
 
 func newOutbox(cancel context.CancelCauseFunc, log *slog.Logger) *outbox {
@@ -135,6 +138,7 @@ func (o *outbox) send(q *deliveryQueue, d delivery) bool {
 
 func (o *outbox) enqueue(message *pb.Envelope, sent chan struct{}, invalid <-chan struct{}) {
 	if !o.send(&o.control, delivery{invalid: invalid, message: message, sent: sent}) {
+		o.obs.IncSlowConsumerDisconnect("control_queue_full")
 		o.cancel(transportLoss{"SLOW_CONSUMER", time.Now()})
 	}
 }
@@ -222,11 +226,15 @@ func (o *outbox) writeLoop(ctx context.Context, c socket) {
 				continue
 			}
 		}
-		data, err := proto.Marshal(d.message)
+		if cap(o.marshalBuf) > 65536 {
+			o.marshalBuf = nil
+		}
+		data, err := proto.MarshalOptions{}.MarshalAppend(o.marshalBuf[:0], d.message)
 		if err != nil {
 			o.cancel(errors.New("ENCODE_FAILED"))
 			return
 		}
+		o.marshalBuf = data
 		batch := d.message.GetInteractionBatch()
 		select {
 		case <-d.invalid:
@@ -247,9 +255,21 @@ func (o *outbox) writeLoop(ctx context.Context, c socket) {
 		if err != nil || timedOut {
 			o.cancel(transportLoss{"WRITE_FAILED", time.Now()})
 			if timedOut {
+				o.obs.IncSlowConsumerDisconnect("write_timeout")
 				o.log.Info("slow_connection", "reason", "write_timeout")
 			}
 			return
+		}
+		if o.obs != nil {
+			ch := "control"
+			if batch != nil {
+				if batch.Likes != nil {
+					ch = "like"
+				} else {
+					ch = "chat"
+				}
+			}
+			o.obs.AddBytesSent(ch, len(data))
 		}
 		if d.sent != nil {
 			close(d.sent)

@@ -13,6 +13,7 @@ import (
 	"github.com/Hex4C59/live-mesh/server/internal/cluster"
 	"github.com/Hex4C59/live-mesh/server/internal/controlstore"
 	"github.com/Hex4C59/live-mesh/server/internal/gateway"
+	"github.com/Hex4C59/live-mesh/server/internal/observability"
 	"github.com/Hex4C59/live-mesh/server/internal/ranking"
 	"github.com/Hex4C59/live-mesh/server/internal/room"
 	"github.com/Hex4C59/live-mesh/server/internal/roomquery"
@@ -35,6 +36,10 @@ func main() {
 	instanceID := flag.String("instance-id", "", "multi-instance ID (enables M3 cluster mode when set with --nats-url)")
 	natsURL := flag.String("nats-url", os.Getenv("LIVEMESH_NATS_URL"), "NATS server URL for multi-instance mode")
 	leaseTTL := flag.Duration("lease-ttl", 6*time.Second, "room owner lease TTL in multi-instance mode")
+	metricsListen := flag.String("metrics-listen", "", "loopback HTTP address for /metrics, /healthz, and /debug/pprof/* (disabled when empty)")
+	otelMode := flag.String("otel-mode", "off", "OpenTelemetry tracing mode: off, memory, otlp")
+	otelEndpoint := flag.String("otel-endpoint", os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT"), "OTLP/HTTP trace collector endpoint when -otel-mode=otlp")
+	loadtestUsers := flag.Int("loadtest-users", 0, "register N deterministic loopback-only loadtest viewers V0001..V<N> (default 0 disabled)")
 	flag.Parse()
 	media := adapters.Mock{Mode: *mode, Address: *format, RTC: *rtc}
 	if *rtc == "" || !media.Valid() {
@@ -45,6 +50,10 @@ func main() {
 	tokens := gateway.Credentials{"A": os.Getenv("LIVEMESH_TOKEN_A"), "B": os.Getenv("LIVEMESH_TOKEN_B")}
 	if token, ok := os.LookupEnv("LIVEMESH_TOKEN_C"); ok {
 		tokens["C"] = token
+	}
+	for i := 1; i <= *loadtestUsers; i++ {
+		uid := fmt.Sprintf("V%04d", i)
+		tokens[uid] = "lt-token-" + uid
 	}
 	dsn := os.Getenv("LIVEMESH_DATABASE_URL")
 	loadCtx, cancelLoad := context.WithTimeout(context.Background(), roomstore.Budget)
@@ -119,6 +128,36 @@ func main() {
 			fmt.Fprintln(os.Stderr, "START_FAILED", err)
 			os.Exit(1)
 		}
+	}
+	obsMetrics := observability.NewMetrics(*instanceID)
+	tracing, err := observability.NewTracing(context.Background(), observability.TraceConfig{
+		Mode:       *otelMode,
+		Endpoint:   *otelEndpoint,
+		InstanceID: *instanceID,
+	})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "START_FAILED", err)
+		os.Exit(1)
+	}
+	defer func() {
+		sCtx, sCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = tracing.Shutdown(sCtx)
+		sCancel()
+	}()
+	g.SetObservability(obsMetrics, tracing)
+	if *metricsListen != "" {
+		adminSrv, adminLn, err := observability.ListenAdmin(*metricsListen, obsMetrics, g.HealthStatus)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "START_FAILED", err)
+			os.Exit(1)
+		}
+		logger.Info("diagnostics_listening", "addr", adminLn.Addr().String(), "instance_id", *instanceID)
+		go func() { _ = adminSrv.Serve(adminLn) }()
+		defer func() {
+			sCtx, sCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = adminSrv.Shutdown(sCtx)
+			sCancel()
+		}()
 	}
 	l, err := gateway.Listen(*address)
 	if err != nil {

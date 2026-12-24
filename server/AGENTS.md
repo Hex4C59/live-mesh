@@ -16,7 +16,8 @@
 | `mic_test.go` | 文件 | sessiontest 验证本机麦位流程、可见范围、故障与联合演示 |
 | `watch_test.go` | 文件 | sessiontest 验证双客户端观看、断线换发、撤权、故障模式和地址规则 |
 | `AGENTS.md` | 文件 | 目录索引与后台约束 |
-| [`internal/`](internal/AGENTS.md) | 目录 | 会话、信令、房间、资料存储与模拟媒体适配器，详见其内部 AGENTS.md |
+| [`internal/`](internal/AGENTS.md) | 目录 | 会话、信令、房间、资料存储、可观测性与模拟媒体适配器，详见其内部 AGENTS.md |
+| [`cmd/loadgen/`](cmd/loadgen/AGENTS.md) | 目录 | M4 自研 Go 压测工具（外部 WebSocket + Protobuf v1 协议驱动与 SLO 报告），详见其内部 AGENTS.md |
 | `main.go` | 文件 | 选择进程内媒体及 RTC 模拟模式和模拟地址规则、装配房间查询、缓存订阅和独立的个人榜、场次热度榜存储、读取并校验持久房间资料和测试配置、监听回环地址、输出就绪信号与控制停机 |
 | `process_test.go` | 文件 | 通过 sessiontest 标签显式验证可选身份配置、升级限速提示、两个产品入口的生命周期、日志脱敏与停机计数 |
 | `room_test.go` | 文件 | sessiontest 驱动两个独立 Windows 客户端，核对成员变更、异常退出、重登及受控对端下的回复关联与超时 |
@@ -26,6 +27,7 @@
 | [`rank_session_test.go`](rank_session_test.go) | 文件 | 隔离 Redis 下 Windows 双榜查询、自然切窗、重名场次、断开恢复、迟到响应与三端进程验证 |
 | [`hot_room_test.go`](hot_room_test.go) | 文件 | Windows 实测停读与受控限流、公共入口降级、双榜恢复、控制耗时和过载停机 |
 | `cluster_session_test.go` | 文件 | `sessiontest` 多实例真实双网关与 Windows 客户端联调（跨网关互斥、路由转发、非 Owner 崩溃回收与 Owner 故障接管） |
+| `loadtest_m4_test.go` | 文件 | `sessiontest` M4 真实双实例可观测性、全场景基准压测与 `pprof` 剖析联调套件（`AC-87`–`AC-95`） |
 | `recovery_test.go` | 文件 | 仅在 sessiontest 启用的回环断线代理、真实客户端补发和凭据接管演练 |
 
 ## 模块约束

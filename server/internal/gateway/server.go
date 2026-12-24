@@ -14,6 +14,7 @@ import (
 	"github.com/Hex4C59/live-mesh/server/internal/admission"
 	"github.com/Hex4C59/live-mesh/server/internal/controlstore"
 	"github.com/Hex4C59/live-mesh/server/internal/interaction"
+	"github.com/Hex4C59/live-mesh/server/internal/observability"
 	"github.com/Hex4C59/live-mesh/server/internal/ranking"
 	"github.com/Hex4C59/live-mesh/server/internal/room"
 	"github.com/coder/websocket"
@@ -27,6 +28,8 @@ type Server struct {
 	lobby       *room.Actor
 	hub         *interaction.Hub
 	cluster     *clusterCoordinator
+	obs         *observability.Metrics
+	tracing     *observability.Tracing
 	identity    map[string]string
 	log         *slog.Logger
 	serial      atomic.Uint64
@@ -71,7 +74,7 @@ func NewWithCluster(profile room.Profile, query ProfileQuery, tokens Credentials
 		return nil, errors.New("missing host or viewer credential")
 	}
 	for user, token := range tokens {
-		if (user != "A" && user != "B" && user != "C") || token == "" || identity[token] != "" {
+		if !isAllowedUserID(user) || token == "" || identity[token] != "" {
 			return nil, errors.New("invalid or duplicate test credential")
 		}
 		identity[token] = user
@@ -118,6 +121,46 @@ func (s *Server) IsClusterOwner() bool {
 	return ok
 }
 
+// SetObservability attaches optional Prometheus metrics and OpenTelemetry tracing (M4).
+func (s *Server) SetObservability(m *observability.Metrics, tr *observability.Tracing) {
+	s.obs = m
+	s.tracing = tr
+}
+
+// HealthStatus returns a snapshot suitable for GET /healthz.
+func (s *Server) HealthStatus() observability.HealthStatus {
+	s.mu.Lock()
+	activeConns := s.connections
+	s.mu.Unlock()
+	inst := "single"
+	if s.cluster != nil {
+		inst = s.cluster.instanceID
+	}
+	return observability.HealthStatus{
+		Status:            "ok",
+		InstanceID:        inst,
+		IsOwner:           s.IsClusterOwner(),
+		OwnerEpoch:        s.ClusterOwnerEpoch(),
+		ActiveConnections: activeConns,
+	}
+}
+
+// isAllowedUserID accepts preset identities A/B/C and loopback loadtest viewers V<digits>.
+func isAllowedUserID(user string) bool {
+	if user == "A" || user == "B" || user == "C" {
+		return true
+	}
+	if len(user) < 2 || user[0] != 'V' {
+		return false
+	}
+	for i := 1; i < len(user); i++ {
+		if user[i] < '0' || user[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func newServer(profile room.Profile, query ProfileQuery, tokens Credentials, log *slog.Logger, media room.Media, ranks *ranking.Service, ctrlStore room.ControlStore, recovery controlstore.RecoverySnapshot, now func() time.Time) (*Server, error) {
 	if query == nil {
 		return nil, errors.New("missing profile query")
@@ -130,7 +173,7 @@ func newServer(profile room.Profile, query ProfileQuery, tokens Credentials, log
 		return nil, errors.New("missing host or viewer credential")
 	}
 	for user, token := range tokens {
-		if (user != "A" && user != "B" && user != "C") || token == "" || identity[token] != "" {
+		if !isAllowedUserID(user) || token == "" || identity[token] != "" {
 			return nil, errors.New("invalid or duplicate test credential")
 		}
 		identity[token] = user

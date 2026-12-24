@@ -25,6 +25,7 @@
 | [`2026-12-23-persist-live-control-state/`](2026-12-23-persist-live-control-state/AGENTS.md) | 目录 | M2.6b 已验收的关键业务控制状态持久化、命令核对、关播隔离与跨端验证记录，详见其内部 AGENTS.md |
 | [`2026-12-24-recover-single-instance-restart/`](2026-12-24-recover-single-instance-restart/AGENTS.md) | 目录 | M2.6c 已验收的单实例重启恢复、在线授权/麦位收敛、未决操作核对与三次跨进程重启验证记录，详见其内部 AGENTS.md |
 | [`2026-12-24-add-multi-instance-routing-and-failover/`](2026-12-24-add-multi-instance-routing-and-failover/AGENTS.md) | 目录 | M3 已验收的多实例业务路由、持久租约代次 Fencing、跨网关会话互斥与故障接管验证记录，详见其内部 AGENTS.md |
+| [`2026-12-24-add-observability-loadtest-and-tuning/`](2026-12-24-add-observability-loadtest-and-tuning/AGENTS.md) | 目录 | M4 已验收的可观测性（Prometheus/OTel/告警/pprof）、自研 Go 压测工具、单变量调优与容量报告归档记录，详见其内部 AGENTS.md |
 
 ## 模块约束
 

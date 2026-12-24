@@ -25,6 +25,7 @@
 | [`live-control-persistence/`](live-control-persistence/AGENTS.md) | 目录 | 已验收的 M2.6b 关键业务控制状态持久化、命令核对与启动检查规格，详见其内部 AGENTS.md |
 | [`single-instance-restart-recovery/`](single-instance-restart-recovery/AGENTS.md) | 目录 | 已验收的 M2.6c 单实例重启恢复、在线授权/麦位收敛、未决操作核对与互动重绑规格，详见其内部 AGENTS.md |
 | [`multi-instance-routing/`](multi-instance-routing/AGENTS.md) | 目录 | 已验收的 M3 多实例业务路由、持久租约代次 Fencing、跨网关互斥与故障接管规格（AC-75～AC-86），详见其内部 AGENTS.md |
+| [`observability-and-capacity/`](observability-and-capacity/AGENTS.md) | 目录 | 已验收的 M4 统一可观测性、外部协议压测工具、SLO 预算与容量调优规格（AC-87～AC-96），详见其内部 AGENTS.md |
 
 ## 模块约束
 

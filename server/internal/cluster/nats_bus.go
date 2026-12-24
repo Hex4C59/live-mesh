@@ -33,6 +33,7 @@ type CommandRequest struct {
 	TargetEpoch int64  `json:"target_epoch"`
 	Kind        string `json:"kind"`
 	Payload     []byte `json:"payload,omitempty"`
+	TraceParent string `json:"trace_parent,omitempty"`
 }
 
 // CommandResponse is returned by the room owner over NATS Request-Reply.

@@ -165,6 +165,8 @@ Go 负责计分，使用 Redis 有序集合（ZSet）异步批写，按目标榜
 
 ## M4 · 可观测性、容量评估和性能调优
 
+**M4 已于 2026-12-24 验收**　[正式规格（AC-87～AC-96）](openspec/specs/observability-and-capacity/spec.md) · [容量评估报告](docs/m4-capacity-report.md) · [归档提案](openspec/changes/archive/2026-12-24-add-observability-loadtest-and-tuning/proposal.md) · [关键设计](openspec/changes/archive/2026-12-24-add-observability-loadtest-and-tuning/design.md) · [验证记录](openspec/changes/archive/2026-12-24-add-observability-loadtest-and-tuning/tasks.md)
+
 - 整合前期结构化日志、指标和跨进程追踪，完成 Prometheus、OpenTelemetry 与告警验证。一次开播可从指标定位到 Trace，再关联 WS 请求、Actor 和适配器日志。联调时另记客户端首帧。
 - 自研 Go 压测工具通过外部协议运行。对比多房间均匀流量与单热点，覆盖阶梯建连、互动突发、慢消费者、重连风暴、持续稳态和故障注入。独立测试只压业务信令，真实收流另做联合测试，记录压测机自身资源。
 - 先约定成功率、P99、恢复时间和资源预算，再逐级加压。保留限流和降级触发点。用 pprof 对照 CPU、内存、阻塞和锁竞争，针对首个瓶颈调整一项参数后按原负载复测。

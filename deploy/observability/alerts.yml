@@ -1,0 +1,53 @@
+groups:
+  - name: livemesh_slo_alerts
+    interval: 15s
+    rules:
+      - alert: LiveMeshHighControlErrorRate
+        expr: |
+          (
+            sum by (instance_id) (rate(livemesh_control_requests_total{result="error"}[5m]))
+            /
+            clamp_min(sum by (instance_id) (rate(livemesh_control_requests_total[5m])), 1e-9)
+          ) > 0.01
+        for: 1m
+        labels:
+          severity: critical
+          component: control_plane
+        annotations:
+          summary: "LiveMesh control error rate > 1% on {{ $labels.instance_id }}"
+          description: "Control command error ratio exceeded 1% over 5m. Inspect trace_id and command_id in structured logs."
+
+      - alert: LiveMeshControlLatencyP99High
+        expr: |
+          histogram_quantile(
+            0.99,
+            sum by (le, instance_id) (rate(livemesh_control_duration_seconds_bucket[5m]))
+          ) > 0.1
+        for: 2m
+        labels:
+          severity: warning
+          component: control_plane
+        annotations:
+          summary: "LiveMesh control P99 latency > 100ms on {{ $labels.instance_id }}"
+          description: "End-to-end control command P99 latency exceeded the 100ms SLO budget for 2m."
+
+      - alert: LiveMeshHotRoomDegradationSustained
+        expr: livemesh_degradation_level >= 2
+        for: 3m
+        labels:
+          severity: warning
+          component: hot_room_protection
+        annotations:
+          summary: "LiveMesh hot-room degradation level >= 2 sustained on {{ $labels.instance_id }}"
+          description: "Room interaction ingress has stayed at degradation level >= 2 for over 3m."
+
+      - alert: LiveMeshLeaseLossOrFailoverSpike
+        expr: |
+          sum by (instance_id) (increase(livemesh_cluster_lease_events_total{event=~"renew_failed|fenced"}[5m])) > 0
+        for: 0m
+        labels:
+          severity: critical
+          component: cluster_lease
+        annotations:
+          summary: "LiveMesh room lease loss or self-fencing detected on {{ $labels.instance_id }}"
+          description: "Instance experienced room lease renewal failure or self-fencing in the last 5m."

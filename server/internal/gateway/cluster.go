@@ -12,8 +12,10 @@ import (
 	"github.com/Hex4C59/live-mesh/server/internal/cluster"
 	"github.com/Hex4C59/live-mesh/server/internal/controlstore"
 	"github.com/Hex4C59/live-mesh/server/internal/interaction"
+	"github.com/Hex4C59/live-mesh/server/internal/observability"
 	"github.com/Hex4C59/live-mesh/server/internal/room"
 	"github.com/nats-io/nats.go"
+	"go.opentelemetry.io/otel/attribute"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -342,6 +344,8 @@ func (c *clusterCoordinator) tryAcquireOrObserve(ctx context.Context) {
 		OwnerEpoch: info.OwnerEpoch,
 		Kind:       "OWNER_TAKEOVER",
 	})
+	c.server.obs.SetClusterOwnerEpoch(info.OwnerEpoch)
+	c.server.obs.IncClusterLeaseEvent("acquired")
 	c.server.log.Info("cluster_owner_acquired",
 		"instance_id", c.instanceID,
 		"owner_epoch", info.OwnerEpoch,
@@ -371,6 +375,7 @@ func (c *clusterCoordinator) renewOwnedLease(ctx context.Context, epoch int64) {
 		}
 		return
 	}
+	c.server.obs.IncClusterLeaseEvent("renew_failed")
 	c.mu.RLock()
 	deadline := c.leaseUntil
 	c.mu.RUnlock()
@@ -405,6 +410,8 @@ func (c *clusterCoordinator) selfFence(epoch int64, reason string) {
 		OwnerEpoch: epoch,
 		Kind:       "OWNER_FENCED",
 	})
+	c.server.obs.SetClusterOwnerEpoch(0)
+	c.server.obs.IncClusterLeaseEvent("fenced")
 	c.server.log.Warn("cluster_owner_fenced",
 		"instance_id", c.instanceID,
 		"owner_epoch", epoch,
@@ -651,6 +658,9 @@ func (c *clusterCoordinator) handleRemoteCommand(req cluster.CommandRequest) clu
 	if !ok {
 		return c.marshalErrorResp(env.RequestId, "UNEXPECTED_PAYLOAD")
 	}
+	cmdCtx := observability.ExtractTraceParent(context.Background(), req.TraceParent)
+	cmdCtx, roomSpan := c.server.tracing.StartSpan(cmdCtx, "room.actor_exec", attribute.String("gateway_id", req.GatewayID))
+	defer roomSpan.End()
 	res := actor.Apply(rp.peer, cmd, nil)
 	if cmd.Action == room.Leave {
 		c.mu.Lock()
@@ -660,7 +670,7 @@ func (c *clusterCoordinator) handleRemoteCommand(req cluster.CommandRequest) clu
 	tmpSession := &session{id: req.SessionID, user: req.UserID}
 	replyEnv := c.server.buildRoomReply(tmpSession, &env, cmd, res)
 	raw, _ := proto.Marshal(replyEnv)
-	c.server.log.Info("cluster_owner_command",
+	logAttrs := []any{
 		"instance_id", c.instanceID,
 		"owner_epoch", epoch,
 		"gateway_id", req.GatewayID,
@@ -668,7 +678,9 @@ func (c *clusterCoordinator) handleRemoteCommand(req cluster.CommandRequest) clu
 		"command_id", safeCommandID(req.CommandID),
 		"room_id", env.RoomId,
 		"result", res.Code,
-	)
+	}
+	logAttrs = append(logAttrs, observability.LogFields(cmdCtx)...)
+	c.server.log.Info("cluster_owner_command", logAttrs...)
 	return cluster.CommandResponse{OK: true, Payload: raw}
 }
 
@@ -687,24 +699,29 @@ func (c *clusterCoordinator) forwardEnvelope(ctx context.Context, x *session, re
 	if err != nil {
 		return nil, err
 	}
+	started := time.Now()
+	action, _ := classifyEnvelope(req)
 	fctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	resp, err := c.bus.ForwardCommand(fctx, c.router, cluster.CommandRequest{
-		RequestID: req.RequestId,
-		CommandID: req.CommandId,
-		RoomID:    req.RoomId,
-		UserID:    x.user,
-		GatewayID: c.instanceID,
-		SessionID: x.id,
-		Kind:      "ENVELOPE",
-		Payload:   raw,
+		RequestID:   req.RequestId,
+		CommandID:   req.CommandId,
+		RoomID:      req.RoomId,
+		UserID:      x.user,
+		GatewayID:   c.instanceID,
+		SessionID:   x.id,
+		Kind:        "ENVELOPE",
+		Payload:     raw,
+		TraceParent: observability.InjectTraceParent(fctx),
 	})
 	if err != nil {
+		c.server.obs.ObserveClusterForward(action, "error", time.Since(started))
 		if errors.Is(err, cluster.ErrNoRoomOwner) || errors.Is(err, cluster.ErrForwardTimeout) || errors.Is(err, cluster.ErrNotOwner) {
 			c.triggerElection()
 		}
 		return nil, err
 	}
+	c.server.obs.ObserveClusterForward(action, "ok", time.Since(started))
 	var out pb.Envelope
 	if err := proto.Unmarshal(resp.Payload, &out); err != nil {
 		return nil, err

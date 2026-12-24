@@ -14,9 +14,12 @@ import (
 	pb "github.com/Hex4C59/live-mesh/generated/go/client/v1"
 	"github.com/Hex4C59/live-mesh/server/internal/cluster"
 	"github.com/Hex4C59/live-mesh/server/internal/interaction"
+	"github.com/Hex4C59/live-mesh/server/internal/observability"
 	"github.com/Hex4C59/live-mesh/server/internal/room"
 	"github.com/Hex4C59/live-mesh/server/internal/signaling"
 	"github.com/coder/websocket"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 const (
@@ -104,6 +107,9 @@ func (s *Server) event(x *session, delta int, id, result string, detail ...any) 
 		}
 	}
 	s.mu.Unlock()
+	if delta != 0 {
+		s.obs.SetActiveConnections(count)
+	}
 	if !diagnosticID.MatchString(id) || (x.id != "" && strings.Contains(id, x.id)) {
 		id = ""
 	}
@@ -129,7 +135,84 @@ type disposition struct {
 // dispatch authenticates the connection before examining room arguments.
 // A terminal protocol violation has no reply. Other rejections must be
 // written before the connection is closed or reused.
-func (s *Server) dispatch(ctx context.Context, x *session, req *pb.Envelope, now time.Time) disposition {
+func classifyEnvelope(req *pb.Envelope) (action string, isInteraction bool) {
+	switch {
+	case req.GetConnect() != nil:
+		return "connect", false
+	case req.GetResume() != nil:
+		return "resume", false
+	case req.GetPing() != nil:
+		return "ping", false
+	case req.GetJoinRoom() != nil:
+		return "join_room", false
+	case req.GetLeaveRoom() != nil:
+		return "leave_room", false
+	case req.GetStartLive() != nil:
+		return "start_live", false
+	case req.GetStopLive() != nil:
+		return "stop_live", false
+	case req.GetGetRoom() != nil:
+		return "get_room", false
+	case req.GetGetRoomRank() != nil:
+		return "get_room_rank", false
+	case req.GetGetHotRooms() != nil:
+		return "get_hot_rooms", false
+	case req.GetSendChat() != nil:
+		return "chat", true
+	case req.GetLike() != nil:
+		return "like", true
+	case req.GetApplyMic() != nil, req.GetDecideMic() != nil, req.GetLeaveMic() != nil:
+		return "mic", false
+	case req.GetGetCommandResult() != nil:
+		return "get_command_result", false
+	default:
+		return "other", false
+	}
+}
+
+func (s *Server) dispatch(ctx context.Context, x *session, req *pb.Envelope, now time.Time) (disp disposition) {
+	started := time.Now()
+	action, isInteraction := classifyEnvelope(req)
+	var span trace.Span
+	if !isInteraction && s.tracing != nil && action != "ping" {
+		ctx, span = s.tracing.StartSpan(ctx, "gateway.handle_command", attribute.String("action", action))
+	}
+	defer func() {
+		if tf := observability.LogFields(ctx); len(tf) > 0 {
+			disp.fields = append(disp.fields, tf...)
+		}
+		if span != nil {
+			span.End()
+		}
+		if s.obs == nil || action == "" {
+			return
+		}
+		if isInteraction {
+			res := "accepted"
+			switch disp.code {
+			case "CHAT_ACCEPTED", "LIKE_ACCEPTED", "OK":
+				res = "accepted"
+			case "CHAT_BUSY", "LIKE_BUSY":
+				res = "degraded"
+			case "RATE_LIMITED":
+				res = "rate_limited"
+			default:
+				res = "rejected"
+			}
+			s.obs.IncInteraction(action, res)
+			return
+		}
+		res := "ok"
+		switch disp.code {
+		case "", "OK", "CONNECTED", "RESUMED", "JOINED", "LEFT", "CONTROL_SUBMITTED", "PONG":
+			res = "ok"
+		case "CONTROL_UNAVAILABLE", "INTERNAL_ERROR", "ROOM_OWNER_UNAVAILABLE":
+			res = "error"
+		default:
+			res = "rejected"
+		}
+		s.obs.ObserveControl(action, res, time.Since(started))
+	}()
 	if x.id != "" {
 		// Hold only this user's lock through the synchronous admission point.
 		owner := s.owners[x.user]
@@ -532,6 +615,7 @@ func (s *Server) run(parent context.Context, c socket, releaseSlot func()) (reas
 	ctx, stop := context.WithCancelCause(parent)
 	x := &session{number: s.serial.Add(1), deadline: time.Now().Add(authWait)}
 	x.out = newOutbox(stop, s.log.With("connection", x.number))
+	x.out.obs = s.obs
 	go x.out.writeLoop(ctx, c)
 	s.event(x, 1, "", "OPEN")
 	last := ""
