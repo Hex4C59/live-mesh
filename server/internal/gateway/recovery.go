@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -77,16 +78,36 @@ func (s *Server) authenticate(x *session, req *pb.Envelope) ([]byte, string) {
 		x.rejoin = intent
 		if prev := o.active; prev != nil {
 			prev.out.cancel(errors.New("SUPERSEDED"))
-			s.lobby.Detach(prev.peer, room.Departure{LostAt: now})
+			if actor, _, _, isOwner := s.currentLobby(); isOwner && actor != nil {
+				actor.Detach(prev.peer, room.Departure{LostAt: now})
+			} else if s.cluster != nil {
+				s.cluster.forwardDetach(prev, room.Departure{LostAt: now})
+			}
 		}
 	} else if o.active != nil {
 		return nil, "SESSION_IN_USE"
+	}
+	newID := rand.Text()
+	if s.cluster != nil && s.cluster.dir != nil && resume == nil {
+		acquired, holderInst, err := s.cluster.dir.AcquireSession(context.Background(), o.user, s.cluster.instanceID, newID, idle)
+		if err != nil {
+			return nil, "CONTROL_UNAVAILABLE"
+		}
+		if !acquired && holderInst != "" && holderInst != s.cluster.instanceID {
+			acquired, err = s.cluster.dir.TakeoverDeadGatewaySession(context.Background(), o.user, holderInst, s.cluster.instanceID, newID, idle)
+			if err != nil {
+				return nil, "CONTROL_UNAVAILABLE"
+			}
+		}
+		if !acquired {
+			return nil, "SESSION_IN_USE"
+		}
 	}
 	s.forget(o)
 	key := make([]byte, 32)
 	rand.Read(key)
 	o.digest = sha256.Sum256(key)
-	o.id = rand.Text()
+	o.id = newID
 	s.bind(x, o.user, o.id)
 	o.active = x
 	o.progress = x.out.progress
@@ -124,7 +145,14 @@ func (s *Server) release(x *session, reason string, at time.Time) (r room.Result
 	default:
 		s.forget(o)
 	}
-	r = s.lobby.Detach(x.peer, exit)
+	if s.cluster != nil && s.cluster.dir != nil {
+		_ = s.cluster.dir.ReleaseSession(context.Background(), x.user, s.cluster.instanceID, x.id)
+	}
+	if actor, _, _, isOwner := s.currentLobby(); isOwner && actor != nil {
+		r = actor.Detach(x.peer, exit)
+	} else if s.cluster != nil {
+		s.cluster.forwardDetach(x, exit)
+	}
 	s.mu.Lock()
 	delete(s.active, x.user)
 	s.mu.Unlock()

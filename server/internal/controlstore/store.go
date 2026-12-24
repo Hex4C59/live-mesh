@@ -3,6 +3,7 @@ package controlstore
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -13,7 +14,9 @@ import (
 // Store provides transactional PostgreSQL persistence for live control state.
 // Its connection pool is independent from roomstore's profile reader.
 type Store struct {
-	pool *pgxpool.Pool
+	pool    *pgxpool.Pool
+	fenceMu sync.RWMutex
+	fence   LeaseFence
 }
 
 // Open validates startup readiness and opens a dedicated control connection pool.
@@ -83,15 +86,23 @@ func commitTx(ctx context.Context, tx pgx.Tx) error {
 func lockRoomControl(ctx context.Context, tx pgx.Tx, roomID uint64) (RoomState, error) {
 	var st RoomState
 	var rid, liveRev, liveSeq, watchSeq, micSeq int64
-	err := tx.QueryRow(ctx, `SELECT room_id, control_version, active_live_id, live_revision, live_seq, watch_seq, mic_seq
+	var leaseActive bool
+	err := tx.QueryRow(ctx, `SELECT room_id, control_version, active_live_id, live_revision, live_seq, watch_seq, mic_seq,
+		owner_id, owner_epoch, lease_until, (lease_until > NOW())
 		FROM room_controls WHERE room_id = $1 FOR UPDATE`, int64(roomID)).Scan(
 		&rid, &st.ControlVersion, &st.ActiveLiveID, &liveRev, &liveSeq, &watchSeq, &micSeq,
+		&st.OwnerID, &st.OwnerEpoch, &st.LeaseUntil, &leaseActive,
 	)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, pgx.ErrNoRows) || isUndefinedTable(err) || isUndefinedColumn(err) {
 		return RoomState{}, ErrNotInitialized
 	}
 	if err != nil {
 		return RoomState{}, ErrControlUnavailable
+	}
+	if fence := leaseFenceFromCtx(ctx); fence.OwnerID != "" {
+		if st.OwnerID != fence.OwnerID || st.OwnerEpoch != fence.OwnerEpoch || !leaseActive {
+			return RoomState{}, ErrLeaseLost
+		}
 	}
 	st.RoomID = uint64(rid)
 	st.LiveRevision = uint64(liveRev)
@@ -102,6 +113,24 @@ func lockRoomControl(ctx context.Context, tx pgx.Tx, roomID uint64) (RoomState, 
 }
 
 func updateRoomControl(ctx context.Context, tx pgx.Tx, st RoomState) error {
+	if fence := leaseFenceFromCtx(ctx); fence.OwnerID != "" {
+		tag, err := tx.Exec(ctx, `UPDATE room_controls
+			SET control_version = $2, active_live_id = $3, live_revision = $4,
+			    live_seq = $5, watch_seq = $6, mic_seq = $7
+			WHERE room_id = $1 AND control_version = $8
+			  AND owner_id = $9 AND owner_epoch = $10 AND lease_until > NOW()`,
+			int64(st.RoomID), st.ControlVersion+1, st.ActiveLiveID, int64(st.LiveRevision),
+			int64(st.LiveSeq), int64(st.WatchSeq), int64(st.MicSeq), st.ControlVersion,
+			fence.OwnerID, fence.OwnerEpoch,
+		)
+		if err != nil {
+			return ErrControlUnavailable
+		}
+		if tag.RowsAffected() != 1 {
+			return ErrLeaseLost
+		}
+		return nil
+	}
 	tag, err := tx.Exec(ctx, `UPDATE room_controls
 		SET control_version = $2, active_live_id = $3, live_revision = $4,
 		    live_seq = $5, watch_seq = $6, mic_seq = $7
@@ -128,11 +157,13 @@ func (s *Store) LoadRoomState(ctx context.Context, roomID uint64) (RoomState, er
 	defer tx.Rollback(ctx)
 	var st RoomState
 	var rid, liveRev, liveSeq, watchSeq, micSeq int64
-	err = tx.QueryRow(ctx, `SELECT room_id, control_version, active_live_id, live_revision, live_seq, watch_seq, mic_seq
+	err = tx.QueryRow(ctx, `SELECT room_id, control_version, active_live_id, live_revision, live_seq, watch_seq, mic_seq,
+		owner_id, owner_epoch, lease_until
 		FROM room_controls WHERE room_id = $1 FOR SHARE`, int64(roomID)).Scan(
 		&rid, &st.ControlVersion, &st.ActiveLiveID, &liveRev, &liveSeq, &watchSeq, &micSeq,
+		&st.OwnerID, &st.OwnerEpoch, &st.LeaseUntil,
 	)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, pgx.ErrNoRows) || isUndefinedTable(err) || isUndefinedColumn(err) {
 		return RoomState{}, ErrNotInitialized
 	}
 	if err != nil {
@@ -352,11 +383,14 @@ func (s *Store) GetWatch(ctx context.Context, roomID uint64, watchID string) (*W
 // ClaimDispatch atomically transitions an operation from INTENT to DISPATCHED.
 // Only the caller that receives claimed=true may invoke the media adapter (AC-50).
 func (s *Store) ClaimDispatch(ctx context.Context, roomID uint64, opID string) (bool, error) {
-	tx, err := s.pool.Begin(ctx)
+	ctx, tx, err := s.beginWriteTx(ctx)
 	if err != nil {
-		return false, ErrControlUnavailable
+		return false, err
 	}
 	defer tx.Rollback(ctx)
+	if err := checkFenceTx(ctx, tx, roomID); err != nil {
+		return false, err
+	}
 	return claimDispatchTx(ctx, tx, roomID, opID)
 }
 
@@ -377,11 +411,14 @@ func claimDispatchTx(ctx context.Context, tx pgx.Tx, roomID uint64, opID string)
 // MarkDispatchUncertain marks a dispatched operation as UNCERTAIN when the
 // external outcome cannot be confirmed (AC-51).
 func (s *Store) MarkDispatchUncertain(ctx context.Context, roomID uint64, opID string) error {
-	tx, err := s.pool.Begin(ctx)
+	ctx, tx, err := s.beginWriteTx(ctx)
 	if err != nil {
-		return ErrControlUnavailable
+		return err
 	}
 	defer tx.Rollback(ctx)
+	if err := checkFenceTx(ctx, tx, roomID); err != nil {
+		return err
+	}
 	_, err = tx.Exec(ctx, `UPDATE control_operations
 		SET dispatch_state = 'UNCERTAIN'
 		WHERE room_id = $1 AND operation_id = $2 AND status IN ('PROCESSING', 'PENDING')`,

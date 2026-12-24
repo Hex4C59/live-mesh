@@ -50,9 +50,9 @@ func loadWatchTx(ctx context.Context, tx pgx.Tx, roomID uint64, watchID string) 
 }
 
 func (s *Store) CommitWatchRequest(ctx context.Context, req WatchRequestReq) (WatchMutationResp, error) {
-	tx, err := s.pool.Begin(ctx)
+	ctx, tx, err := s.beginWriteTx(ctx)
 	if err != nil {
-		return WatchMutationResp{}, ErrControlUnavailable
+		return WatchMutationResp{}, err
 	}
 	defer tx.Rollback(ctx)
 	st, err := lockRoomControl(ctx, tx, req.RoomID)
@@ -116,9 +116,9 @@ func (s *Store) CommitWatchRequest(ctx context.Context, req WatchRequestReq) (Wa
 }
 
 func (s *Store) CommitWatchRenew(ctx context.Context, req WatchRenewReq) (WatchMutationResp, error) {
-	tx, err := s.pool.Begin(ctx)
+	ctx, tx, err := s.beginWriteTx(ctx)
 	if err != nil {
-		return WatchMutationResp{}, ErrControlUnavailable
+		return WatchMutationResp{}, err
 	}
 	defer tx.Rollback(ctx)
 	st, err := lockRoomControl(ctx, tx, req.RoomID)
@@ -181,9 +181,9 @@ func (s *Store) CommitWatchRenew(ctx context.Context, req WatchRenewReq) (WatchM
 }
 
 func (s *Store) CommitWatchGranted(ctx context.Context, roomID uint64, expectedVersion int64, watchID, liveID string, generation uint64) (WatchMutationResp, error) {
-	tx, err := s.pool.Begin(ctx)
+	ctx, tx, err := s.beginWriteTx(ctx)
 	if err != nil {
-		return WatchMutationResp{}, ErrControlUnavailable
+		return WatchMutationResp{}, err
 	}
 	defer tx.Rollback(ctx)
 	st, err := lockRoomControl(ctx, tx, roomID)
@@ -223,9 +223,9 @@ func (s *Store) CommitWatchGranted(ctx context.Context, roomID uint64, expectedV
 }
 
 func (s *Store) CommitWatchRecoverable(ctx context.Context, roomID uint64, expectedVersion int64, watchID string, deadline time.Time) (WatchMutationResp, error) {
-	tx, err := s.pool.Begin(ctx)
+	ctx, tx, err := s.beginWriteTx(ctx)
 	if err != nil {
-		return WatchMutationResp{}, ErrControlUnavailable
+		return WatchMutationResp{}, err
 	}
 	defer tx.Rollback(ctx)
 	st, err := lockRoomControl(ctx, tx, roomID)
@@ -259,9 +259,9 @@ func (s *Store) CommitWatchRecoverable(ctx context.Context, roomID uint64, expec
 }
 
 func (s *Store) CommitWatchEnd(ctx context.Context, req WatchEndReq) (WatchMutationResp, error) {
-	tx, err := s.pool.Begin(ctx)
+	ctx, tx, err := s.beginWriteTx(ctx)
 	if err != nil {
-		return WatchMutationResp{}, ErrControlUnavailable
+		return WatchMutationResp{}, err
 	}
 	defer tx.Rollback(ctx)
 	st, err := lockRoomControl(ctx, tx, req.RoomID)

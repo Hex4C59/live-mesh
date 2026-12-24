@@ -42,7 +42,7 @@ func (s *Store) RecoverRoom(ctx context.Context, roomID uint64, now time.Time) (
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	tx, err := s.pool.Begin(ctx)
+	ctx, tx, err := s.beginWriteTx(ctx)
 	if err != nil {
 		return RecoverySnapshot{}, ErrStorageUnavailable
 	}
@@ -59,21 +59,29 @@ func (s *Store) RecoverRoom(ctx context.Context, roomID uint64, now time.Time) (
 		}
 	}
 
-	// 2. Lock room_controls header.
+	// 2. Lock room_controls header (including Schema v3 lease columns & optional fence).
 	var st RoomState
 	var rid, liveRev, liveSeq, watchSeq, micSeq int64
-	err = tx.QueryRow(ctx, `SELECT room_id, control_version, active_live_id, live_revision, live_seq, watch_seq, mic_seq
+	var leaseActive bool
+	err = tx.QueryRow(ctx, `SELECT room_id, control_version, active_live_id, live_revision, live_seq, watch_seq, mic_seq,
+		owner_id, owner_epoch, lease_until, (lease_until > NOW())
 		FROM room_controls WHERE room_id = $1 FOR UPDATE`, int64(roomID)).Scan(
 		&rid, &st.ControlVersion, &st.ActiveLiveID, &liveRev, &liveSeq, &watchSeq, &micSeq,
+		&st.OwnerID, &st.OwnerEpoch, &st.LeaseUntil, &leaseActive,
 	)
-	if errors.Is(err, pgx.ErrNoRows) || isUndefinedTable(err) {
+	if errors.Is(err, pgx.ErrNoRows) || isUndefinedTable(err) || isUndefinedColumn(err) {
 		return RecoverySnapshot{}, ErrNotInitialized
 	}
 	if err != nil {
 		return RecoverySnapshot{}, ErrStorageUnavailable
 	}
-	if rid != int64(roomID) || st.ControlVersion < 0 || liveRev < 0 || liveSeq < 0 || watchSeq < 0 || micSeq < 0 {
+	if rid != int64(roomID) || st.ControlVersion < 0 || liveRev < 0 || liveSeq < 0 || watchSeq < 0 || micSeq < 0 || st.OwnerEpoch < 0 {
 		return RecoverySnapshot{}, ErrInvalidState
+	}
+	if fence := leaseFenceFromCtx(ctx); fence.OwnerID != "" {
+		if st.OwnerID != fence.OwnerID || st.OwnerEpoch != fence.OwnerEpoch || !leaseActive {
+			return RecoverySnapshot{}, ErrLeaseLost
+		}
 	}
 	st.RoomID = uint64(rid)
 	st.LiveRevision = uint64(liveRev)

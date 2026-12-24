@@ -151,11 +151,11 @@ Go 负责计分，使用 Redis 有序集合（ZSet）异步批写，按目标榜
 
 ### M2 联合验收与 M3 准入
 
-复用各步证据，再以同一组 A、B、C 和已知事件演示一次完整流程。先查询房间资料、进房、开播、发弹幕、点赞和查榜，再分别注入慢连接、Redis 中断和客户端断线，核对关播及恢复。按[持久化与恢复边界](ARCHITECTURE.md#持久化与恢复边界)另附三次进程终止与重启的实测记录。
-
-实施时按验收编号保存正常与异常结果，涉及时间窗口时用可控时钟，跨端行为用实际 Go 后台和 Windows 客户端复验。保留脱敏日志、预期与实测计数、关键操作延迟及未验证项。M2 联合验收和单实例恢复通过后再进入 M3 的跨实例路由、租约和故障接管。真实推拉流和 RTC 按[媒体联调](#媒体联调)另行验收。
+**M2 联合验收已于 2026-12-24 完成**　详见 [M2 联合验收汇总](docs/m2-joint-acceptance.md)（含 M2.1～M2.6c 全部 10 项已验收子里程碑、三次单实例进程终止重启实测记录及全量回归基线）。已满足 M3 准入条件；真实推拉流和 RTC 按[媒体联调](#媒体联调)另行验收。
 
 ## M3 · 业务路由与故障恢复
+
+**M3 已于 2026-12-24 验收**　[正式规格（AC-75～AC-86）](openspec/specs/multi-instance-routing/spec.md) · [持久化租约规格](openspec/specs/live-control-persistence/spec.md) · [归档提案](openspec/changes/archive/2026-12-24-add-multi-instance-routing-and-failover/proposal.md) · [关键设计](openspec/changes/archive/2026-12-24-add-multi-instance-routing-and-failover/design.md) · [验证记录](openspec/changes/archive/2026-12-24-add-multi-instance-routing-and-failover/tasks.md)
 
 - 至少两个 Go 实例。用 Redis 路由索引与 NATS 转发请求与事件，启用持久租约和房间代次。
 - 分别中断网关和房间持有者，模拟外部服务失联、通知丢失、过期结果及重连风暴。

@@ -16,6 +16,8 @@
 | `memory.go` | 文件 | 无数据库单元测试用的内存控制存储，保持相同的版本条件、启动恢复与命令去重语义 |
 | `recovery.go` | 文件 | 单实例重启恢复（`OpenAndRecover` / `RecoverRoom`）：结构一致性校验、在线观看/麦位收敛与未决操作快照装载 |
 | `recovery_memory_test.go` | 文件 | 内存控制存储单实例重启恢复单元测试（PREPARING/LIVE/ENDED 收敛与未决操作装载） |
+| `lease.go` | 文件 | 多实例房间租约获取、续租、过期接管（`AcquireRoomLease` / `RenewRoomLease` / `ReleaseRoomLease` / `CurrentRoomLease`）与 `owner_epoch` Fencing |
+| `lease_test.go` | 文件 | `dbtest` 标签下的 Schema v2->v3 升级、房间租约获取/续租/接管与过期 `owner_epoch` 拒写测试 |
 | `store_test.go` | 文件 | `dbtest` 标签下的真实 PostgreSQL 初始化升级、启动检查、单实例重启恢复、版本冲突、同键并发与回滚测试 |
 
 ## 模块约束

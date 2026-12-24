@@ -29,8 +29,15 @@ CREATE TABLE IF NOT EXISTS room_controls (
 	live_revision bigint NOT NULL DEFAULT 0 CHECK (live_revision >= 0),
 	live_seq bigint NOT NULL DEFAULT 0 CHECK (live_seq >= 0),
 	watch_seq bigint NOT NULL DEFAULT 0 CHECK (watch_seq >= 0),
-	mic_seq bigint NOT NULL DEFAULT 0 CHECK (mic_seq >= 0)
+	mic_seq bigint NOT NULL DEFAULT 0 CHECK (mic_seq >= 0),
+	owner_id text NOT NULL DEFAULT '',
+	owner_epoch bigint NOT NULL DEFAULT 0 CHECK (owner_epoch >= 0),
+	lease_until timestamptz NOT NULL DEFAULT TIMESTAMPTZ 'epoch'
 );
+
+ALTER TABLE room_controls ADD COLUMN IF NOT EXISTS owner_id text NOT NULL DEFAULT '';
+ALTER TABLE room_controls ADD COLUMN IF NOT EXISTS owner_epoch bigint NOT NULL DEFAULT 0 CHECK (owner_epoch >= 0);
+ALTER TABLE room_controls ADD COLUMN IF NOT EXISTS lease_until timestamptz NOT NULL DEFAULT TIMESTAMPTZ 'epoch';
 
 CREATE TABLE IF NOT EXISTS live_broadcasts (
 	room_id bigint NOT NULL REFERENCES room_controls(room_id),
@@ -156,6 +163,11 @@ func isUndefinedTable(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "42P01"
 }
 
+func isUndefinedColumn(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "42703"
+}
+
 // CheckStartup performs a strictly read-only verification of control tables,
 // structural integrity, and settled state before server readiness.
 func CheckStartup(ctx context.Context, dsn string, roomID uint64) (RoomState, error) {
@@ -186,23 +198,20 @@ func checkStartupConn(ctx context.Context, q interface {
 		}
 	}
 
-	// 2. Read room_controls header.
+	// 2. Read room_controls header (including Schema v3 lease columns).
 	var st RoomState
 	var rid, liveRev, liveSeq, watchSeq, micSeq int64
-	err := q.QueryRow(ctx, `SELECT room_id, control_version, active_live_id, live_revision, live_seq, watch_seq, mic_seq
+	err := q.QueryRow(ctx, `SELECT room_id, control_version, active_live_id, live_revision, live_seq, watch_seq, mic_seq, owner_id, owner_epoch, lease_until
 		FROM room_controls WHERE room_id = $1`, int64(roomID)).Scan(
-		&rid, &st.ControlVersion, &st.ActiveLiveID, &liveRev, &liveSeq, &watchSeq, &micSeq,
+		&rid, &st.ControlVersion, &st.ActiveLiveID, &liveRev, &liveSeq, &watchSeq, &micSeq, &st.OwnerID, &st.OwnerEpoch, &st.LeaseUntil,
 	)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return RoomState{}, ErrNotInitialized
-	}
-	if isUndefinedTable(err) {
+	if errors.Is(err, pgx.ErrNoRows) || isUndefinedTable(err) || isUndefinedColumn(err) {
 		return RoomState{}, ErrNotInitialized
 	}
 	if err != nil {
 		return RoomState{}, ErrStorageUnavailable
 	}
-	if rid != int64(roomID) || st.ControlVersion < 0 || liveRev < 0 || liveSeq < 0 || watchSeq < 0 || micSeq < 0 {
+	if rid != int64(roomID) || st.ControlVersion < 0 || liveRev < 0 || liveSeq < 0 || watchSeq < 0 || micSeq < 0 || st.OwnerEpoch < 0 {
 		return RoomState{}, ErrInvalidState
 	}
 	st.RoomID = uint64(rid)

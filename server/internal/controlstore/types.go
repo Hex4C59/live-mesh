@@ -26,6 +26,7 @@ var (
 	ErrCommandConflict    = errors.New("REQUEST_CONFLICT")
 	ErrCommandNotFound    = errors.New("COMMAND_NOT_FOUND")
 	ErrCommitUnknown      = errors.New("RESULT_UNKNOWN")
+	ErrLeaseLost          = errors.New("ROOM_LEASE_LOST")
 )
 
 type CommandAction string
@@ -123,6 +124,27 @@ type RoomState struct {
 	LiveSeq        uint64
 	WatchSeq       uint64
 	MicSeq         uint64
+	OwnerID        string
+	OwnerEpoch     int64
+	LeaseUntil     time.Time
+}
+
+// LeaseInfo describes the current PostgreSQL room lease state (M3).
+type LeaseInfo struct {
+	RoomID         uint64
+	OwnerID        string
+	OwnerEpoch     int64
+	LeaseUntil     time.Time
+	ControlVersion int64
+	Acquired       bool
+	Active         bool
+}
+
+// LeaseFence identifies the active room owner and epoch required to pass
+// conditional fencing on control writes in multi-instance mode.
+type LeaseFence struct {
+	OwnerID    string
+	OwnerEpoch int64
 }
 
 // RecoverySnapshot holds the persisted room control state reconstructed

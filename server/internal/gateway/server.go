@@ -26,6 +26,7 @@ type Server struct {
 	profile     room.Profile
 	lobby       *room.Actor
 	hub         *interaction.Hub
+	cluster     *clusterCoordinator
 	identity    map[string]string
 	log         *slog.Logger
 	serial      atomic.Uint64
@@ -54,6 +55,67 @@ func NewWithControl(profile room.Profile, query ProfileQuery, tokens Credentials
 
 func NewWithRecovery(profile room.Profile, query ProfileQuery, tokens Credentials, log *slog.Logger, media room.Media, ranks *ranking.Service, ctrlStore room.ControlStore, recovery controlstore.RecoverySnapshot) (*Server, error) {
 	return newServer(profile, query, tokens, log, media, ranks, ctrlStore, recovery, time.Now)
+}
+
+// NewWithCluster creates a multi-instance Server coordinated by PostgreSQL room
+// leases, Redis route/session directory, and NATS forwarding (M3).
+func NewWithCluster(profile room.Profile, query ProfileQuery, tokens Credentials, log *slog.Logger, media room.Media, ranks *ranking.Service, cfg ClusterConfig) (*Server, error) {
+	if query == nil {
+		return nil, errors.New("missing profile query")
+	}
+	if !profile.Valid() {
+		return nil, errors.New("INVALID_PROFILE")
+	}
+	identity := make(map[string]string, len(tokens))
+	if tokens["A"] == "" || tokens["B"] == "" {
+		return nil, errors.New("missing host or viewer credential")
+	}
+	for user, token := range tokens {
+		if (user != "A" && user != "B" && user != "C") || token == "" || identity[token] != "" {
+			return nil, errors.New("invalid or duplicate test credential")
+		}
+		identity[token] = user
+	}
+	if cfg.Media == nil {
+		cfg.Media = media
+	}
+	owners := make(map[string]*ownership)
+	for _, user := range identity {
+		owners[user] = &ownership{user: user}
+	}
+	s := &Server{
+		ranks: ranks, hub: interaction.New(profile.ID, ranks), query: query, profile: profile,
+		owners: owners, issued: make(map[string]*ownership), now: time.Now,
+		identity: identity, active: make(map[string]*session), log: log,
+	}
+	coord, err := newClusterCoordinator(s, cfg)
+	if err != nil {
+		return nil, err
+	}
+	s.cluster = coord
+	return s, nil
+}
+
+func (s *Server) currentLobby() (*room.Actor, *interaction.Hub, int64, bool) {
+	if s.cluster != nil {
+		return s.cluster.ownerState()
+	}
+	return s.lobby, s.hub, 0, true
+}
+
+func (s *Server) ClusterOwnerEpoch() int64 {
+	if s.cluster == nil {
+		return 0
+	}
+	return s.cluster.currentEpoch()
+}
+
+func (s *Server) IsClusterOwner() bool {
+	if s.cluster == nil {
+		return true
+	}
+	_, _, _, ok := s.cluster.ownerState()
+	return ok
 }
 
 func newServer(profile room.Profile, query ProfileQuery, tokens Credentials, log *slog.Logger, media room.Media, ranks *ranking.Service, ctrlStore room.ControlStore, recovery controlstore.RecoverySnapshot, now func() time.Time) (*Server, error) {
@@ -151,6 +213,11 @@ func Listen(addr string) (net.Listener, error) {
 func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 	workers, cancel := context.WithCancel(ctx)
 	defer cancel()
+	if s.cluster != nil {
+		if err := s.cluster.Start(workers); err != nil {
+			return err
+		}
+	}
 	h := http.Server{Handler: s, ReadHeaderTimeout: authWait, BaseContext: func(net.Listener) context.Context { return workers }}
 	stop := context.AfterFunc(ctx, func() { l.Close() })
 	err := h.Serve(l)
@@ -166,11 +233,18 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 		h.Close()
 		s.workers.Wait()
 		s.clearCredentials()
+		if s.cluster != nil {
+			s.cluster.Stop()
+			done <- 0
+			return
+		}
 		done <- s.lobby.Close()
 	}()
 	select {
 	case remaining := <-done:
-		s.hub.Report(s.log)
+		if s.hub != nil {
+			s.hub.Report(s.log)
+		}
 		s.log.Info("ws", "result", "STOPPED", "connections", s.connections, "sessions", len(s.active), "members", remaining, "pending_auth", s.pendingAuth)
 		if ctx.Err() != nil && errors.Is(err, net.ErrClosed) {
 			return nil

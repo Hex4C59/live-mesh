@@ -25,6 +25,7 @@
 | [`likes_session_test.go`](likes_session_test.go) | 文件 | 真实 Windows 三端点赞、麦位切换、重进初值和按场核对贡献 |
 | [`rank_session_test.go`](rank_session_test.go) | 文件 | 隔离 Redis 下 Windows 双榜查询、自然切窗、重名场次、断开恢复、迟到响应与三端进程验证 |
 | [`hot_room_test.go`](hot_room_test.go) | 文件 | Windows 实测停读与受控限流、公共入口降级、双榜恢复、控制耗时和过载停机 |
+| `cluster_session_test.go` | 文件 | `sessiontest` 多实例真实双网关与 Windows 客户端联调（跨网关互斥、路由转发、非 Owner 崩溃回收与 Owner 故障接管） |
 | `recovery_test.go` | 文件 | 仅在 sessiontest 启用的回环断线代理、真实客户端补发和凭据接管演练 |
 
 ## 模块约束

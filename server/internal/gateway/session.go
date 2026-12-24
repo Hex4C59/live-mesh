@@ -12,6 +12,7 @@ import (
 	"time"
 
 	pb "github.com/Hex4C59/live-mesh/generated/go/client/v1"
+	"github.com/Hex4C59/live-mesh/server/internal/cluster"
 	"github.com/Hex4C59/live-mesh/server/internal/interaction"
 	"github.com/Hex4C59/live-mesh/server/internal/room"
 	"github.com/Hex4C59/live-mesh/server/internal/signaling"
@@ -31,6 +32,7 @@ type session struct {
 	querying    atomic.Bool
 	heatPending atomic.Bool
 	rank        atomic.Pointer[interaction.Access]
+	cursor      cluster.EventCursor
 	reads       sync.WaitGroup
 	out         *outbox
 	peer        *room.Peer
@@ -111,6 +113,9 @@ func (s *Server) event(x *session, delta int, id, result string, detail ...any) 
 		}
 	}
 	attrs := []any{"connection", x.number, "request_id", id, "result", result, "connections", count, "sessions", n}
+	if s.cluster != nil {
+		attrs = append(attrs, "instance_id", s.cluster.instanceID, "owner_epoch", s.cluster.currentEpoch())
+	}
 	s.log.Info("ws", append(attrs, detail...)...)
 }
 
@@ -176,14 +181,30 @@ func (s *Server) dispatch(ctx context.Context, x *session, req *pb.Envelope, now
 		if req.RoomId == 0 {
 			return disposition{code: "INVALID_ENVELOPE"}
 		}
+		actor, _, _, isOwner := s.currentLobby()
+		if !isOwner && s.cluster != nil {
+			out, err := s.cluster.forwardEnvelope(ctx, x, req)
+			if err != nil {
+				return reply("ROOM_UNAVAILABLE", true)
+			}
+			x.out.reply(out, sent)
+			code := "INTERACTION_FORWARDED"
+			if e := out.GetError(); e != nil {
+				code = e.Code
+			}
+			return disposition{keep: true, code: code, sent: sent, fields: []any{"room_id", req.RoomId}}
+		}
+		if actor == nil {
+			return reply("ROOM_UNAVAILABLE", true)
+		}
 		var code string
 		ack := &pb.InteractionAck{}
 		if m := req.GetLike(); m != nil {
-			code = s.lobby.SendLike(x.peer, req.RoomId, m)
+			code = actor.SendLike(x.peer, req.RoomId, m)
 			ack.Kind, ack.LiveId, ack.JoinedRevision, ack.EventId = pb.InteractionKind_INTERACTION_LIKE, m.LiveId, m.JoinedRevision, m.EventId
 		} else {
 			m := req.GetSendChat()
-			code = s.lobby.SendChat(x.peer, req.RoomId, m)
+			code = actor.SendChat(x.peer, req.RoomId, m)
 			ack.Kind, ack.LiveId, ack.JoinedRevision, ack.EventId = pb.InteractionKind_INTERACTION_CHAT, m.LiveId, m.JoinedRevision, m.EventId
 		}
 		fields := []any{"room_id", req.RoomId}
@@ -210,7 +231,11 @@ func (s *Server) dispatch(ctx context.Context, x *session, req *pb.Envelope, now
 		if !x.heatPending.CompareAndSwap(false, true) {
 			return reply("ROOM_BUSY", true)
 		}
-		if wait := s.hub.ReadDelay(x.user, interaction.Heat, nil); wait > 0 {
+		_, hub, _, _ := s.currentLobby()
+		if hub == nil {
+			hub = s.hub
+		}
+		if wait := hub.ReadDelay(x.user, interaction.Heat, nil); wait > 0 {
 			x.heatPending.Store(false)
 			res.Payload = &pb.Envelope_Error{Error: businessError("ROOM_BUSY", wait)}
 			return reply("ROOM_BUSY", true)
@@ -220,7 +245,26 @@ func (s *Server) dispatch(ctx context.Context, x *session, req *pb.Envelope, now
 		return disposition{keep: true, code: "HEAT_STARTED"}
 	case req.GetGetRoomRank() != nil:
 		m := req.GetGetRoomRank()
-		access, code := s.lobby.Rank(x.peer, req.RoomId, m)
+		actor, hub, _, isOwner := s.currentLobby()
+		if !isOwner && s.cluster != nil {
+			x.reads.Add(1)
+			go func() {
+				defer x.reads.Done()
+				out, err := s.cluster.forwardEnvelope(ctx, x, req)
+				if ctx.Err() != nil {
+					return
+				}
+				if err != nil {
+					out = &pb.Envelope{Version: 1, RequestId: req.RequestId, Payload: &pb.Envelope_Error{Error: &pb.Error{Code: "RANK_UNAVAILABLE"}}}
+				}
+				x.out.enqueue(out, nil, ctx.Done())
+			}()
+			return disposition{keep: true, code: "RANK_STARTED"}
+		}
+		if actor == nil {
+			return reply("ROOM_UNAVAILABLE", true)
+		}
+		access, code := actor.Rank(x.peer, req.RoomId, m)
 		if code != "" {
 			return reply(code, true)
 		}
@@ -234,7 +278,7 @@ func (s *Server) dispatch(ctx context.Context, x *session, req *pb.Envelope, now
 				return reply("ROOM_BUSY", true)
 			}
 		}
-		if wait := s.hub.ReadDelay(x.user, interaction.Personal, access.Invalid); wait > 0 {
+		if wait := hub.ReadDelay(x.user, interaction.Personal, access.Invalid); wait > 0 {
 			res.Payload = &pb.Envelope_Error{Error: businessError("ROOM_BUSY", wait)}
 			return reply("ROOM_BUSY", true)
 		}
@@ -254,6 +298,10 @@ func (s *Server) dispatch(ctx context.Context, x *session, req *pb.Envelope, now
 		return disposition{keep: true, code: "QUERY_STARTED"}
 	case req.GetPing() != nil:
 		x.deadline = now.Add(idle)
+		if s.cluster != nil && s.cluster.dir != nil {
+			user, sessID := x.user, x.id
+			go s.cluster.dir.RenewSession(context.Background(), user, s.cluster.instanceID, sessID, idle)
+		}
 		res.SessionId = x.id
 		res.Payload = &pb.Envelope_Pong{Pong: &pb.Pong{}}
 		return reply("PONG", true)
@@ -375,11 +423,57 @@ func (s *Server) roomCommand(ctx context.Context, x *session, req *pb.Envelope, 
 	if req.RoomId == 0 || (cmd.Action == room.Stop || cmd.Action == room.Query || cmd.Action == room.QueryWatch || cmd.Action == room.QueryCommandResult) && cmd.Target == "" {
 		return disposition{code: "INVALID_ENVELOPE"}
 	}
+	actor, _, _, isOwner := s.currentLobby()
+	if !isOwner && s.cluster != nil {
+		if cmd.Action != room.Join && cmd.Action != room.Leave {
+			x.reads.Add(1)
+			go func() {
+				defer x.reads.Done()
+				out, err := s.cluster.forwardEnvelope(ctx, x, req)
+				if ctx.Err() != nil {
+					return
+				}
+				code := "CLUSTER_FORWARDED"
+				if err != nil {
+					code = "CONTROL_UNAVAILABLE"
+					out = &pb.Envelope{Version: 1, RequestId: req.RequestId, Payload: &pb.Envelope_Error{Error: &pb.Error{Code: code}}}
+				} else if e := out.GetError(); e != nil {
+					code = e.Code
+				}
+				x.out.enqueue(out, nil, ctx.Done())
+				s.event(x, 0, req.RequestId, code, "room_id", req.RoomId, "command_id", safeCommandID(req.CommandId))
+			}()
+			return disposition{keep: true, code: "CONTROL_SUBMITTED", fields: []any{"room_id", req.RoomId, "command_id", safeCommandID(req.CommandId)}}
+		}
+		out, err := s.cluster.forwardEnvelope(ctx, x, req)
+		if err != nil {
+			res := &pb.Envelope{Version: 1, RequestId: req.RequestId, Payload: &pb.Envelope_Error{Error: &pb.Error{Code: "CONTROL_UNAVAILABLE"}}}
+			x.out.enqueue(res, sent, nil)
+			return disposition{code: "CONTROL_UNAVAILABLE", keep: true, sent: sent, fields: []any{"room_id", req.RoomId}}
+		}
+		if out.GetJoined() != nil {
+			x.cursor.Reset(s.cluster.currentEpoch(), out.EventSeq)
+		}
+		x.out.enqueue(out, sent, nil)
+		code := "JOINED"
+		if cmd.Action == room.Leave {
+			code = "LEFT"
+		}
+		if e := out.GetError(); e != nil {
+			code = e.Code
+		}
+		return disposition{code: code, keep: code != "INVALID_SESSION", sent: sent, fields: []any{"room_id", req.RoomId}}
+	}
+	if actor == nil {
+		res := &pb.Envelope{Version: 1, RequestId: req.RequestId, Payload: &pb.Envelope_Error{Error: &pb.Error{Code: "CONTROL_UNAVAILABLE"}}}
+		x.out.enqueue(res, sent, nil)
+		return disposition{code: "CONTROL_UNAVAILABLE", keep: true, sent: sent, fields: []any{"room_id", req.RoomId}}
+	}
 	// Control writes and queries may wait on PostgreSQL; submit non-blockingly so
 	// owner.mu and this connection's read loop (Ping, LeaveRoom, Detach) are never blocked.
 	if cmd.Action != room.Join && cmd.Action != room.Leave {
 		x.reads.Add(1)
-		s.lobby.Submit(x.peer, cmd, func(r room.Result) {
+		actor.Submit(x.peer, cmd, func(r room.Result) {
 			if ctx.Err() != nil {
 				x.reads.Done()
 				return
@@ -395,13 +489,13 @@ func (s *Server) roomCommand(ctx context.Context, x *session, req *pb.Envelope, 
 					}
 					log.Info("like_summary", "total", summary.Total)
 				}
-				s.event(x, 0, req.RequestId, r.Code, roomFields(req.RoomId, r)...)
+				s.event(x, 0, req.RequestId, r.Code, append(roomFields(req.RoomId, r), "command_id", safeCommandID(req.CommandId))...)
 			}()
 		})
-		return disposition{keep: true, code: "CONTROL_SUBMITTED", fields: []any{"room_id", req.RoomId}}
+		return disposition{keep: true, code: "CONTROL_SUBMITTED", fields: []any{"room_id", req.RoomId, "command_id", safeCommandID(req.CommandId)}}
 	}
 	var recoveryFields []any
-	result := s.lobby.Apply(x.peer, cmd, func(r room.Result) {
+	result := actor.Apply(x.peer, cmd, func(r room.Result) {
 		res := s.buildRoomReply(x, req, cmd, r)
 		if res.GetJoined() != nil && !fitJoin(res) {
 			x.out.cancel(errors.New("MESSAGE_TOO_LARGE"))

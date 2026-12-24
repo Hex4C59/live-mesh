@@ -24,6 +24,7 @@
 | `recovery_test.go` | 文件 | 验证恢复期限、凭据换发、并发接管、补发与快照边界 |
 | `recovery.go` | 文件 | 按身份串行裁决普通登录、恢复接管、过期与断开清理 |
 | `subscription.go` | 文件 | 记录每个连接实际写出的进房基线、公开序号与累计确认，限制恢复信封大小 |
+| `cluster.go` | 文件 | 多实例集群协调器（`ClusterConfig` / `clusterCoordinator`）：房间租约保活与自栅栏、非 Owner 网关 NATS 转发、事件游标、远端代理节点、跨网关会话互斥与失效网关回收 |
 | `recovery_fixture.go` | 文件 | 仅在 sessiontest 注入恢复演练时钟，网络与心跳仍用真实时间 |
 
 ## 模块约束

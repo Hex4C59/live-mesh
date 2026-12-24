@@ -5,6 +5,7 @@ import (
 	"context"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -141,6 +142,9 @@ type Actor struct {
 	stopped      chan struct{}
 	idle         chan chan struct{}
 	remaining    int
+	fenced       atomic.Bool
+	ownerEpoch   atomic.Int64
+	closeOnce    sync.Once
 }
 
 func newActor(profile Profile, interactions *interaction.Hub, store ControlStore, initial controlstore.RoomState) *Actor {
@@ -198,16 +202,38 @@ func NewWithRecovery(profile Profile, media Media, interactions *interaction.Hub
 	return a
 }
 
+// SetOwnerEpoch records the PostgreSQL lease epoch currently owned by this Actor.
+func (a *Actor) SetOwnerEpoch(epoch int64) { a.ownerEpoch.Store(epoch) }
+
+// OwnerEpoch returns the current lease epoch (0 in single-instance mode).
+func (a *Actor) OwnerEpoch() int64 { return a.ownerEpoch.Load() }
+
+// Fence immediately marks the Actor as having lost its room lease so all
+// subsequent commands, interactions, and late media callbacks are rejected (AC-77, AC-85).
+func (a *Actor) Fence() { a.fenced.Store(true) }
+
+// Fenced reports whether this Actor has been fenced off after losing its lease.
+func (a *Actor) Fenced() bool { return a.fenced.Load() }
+
 // Close is called after all connections have detached.
 func (a *Actor) Close() int {
-	close(a.commands)
+	a.closeOnce.Do(func() {
+		a.fenced.Store(true)
+		close(a.commands)
+	})
 	<-a.stopped
 	return a.remaining
 }
 
 // Submit enqueues a command non-blockingly and invokes reply on the actor turn
-// when the command completes. Returns false if the target queue is full.
+// when the command completes. Returns false if the target queue is full or fenced.
 func (a *Actor) Submit(p *Peer, req Command, reply func(Result)) bool {
+	if a.fenced.Load() {
+		if reply != nil {
+			reply(Result{Code: "CONTROL_UNAVAILABLE"})
+		}
+		return false
+	}
 	c := command{peer: p, Command: req, reply: reply}
 	queue := a.commands
 	if req.Action == Stop {
@@ -227,6 +253,13 @@ func (a *Actor) Submit(p *Peer, req Command, reply func(Result)) bool {
 // Apply queues the reply before any subsequent change can enqueue a snapshot.
 // Both reply and Peer.Notify must return without waiting for network I/O.
 func (a *Actor) Apply(p *Peer, req Command, reply func(Result)) Result {
+	if a.fenced.Load() {
+		r := Result{Code: "CONTROL_UNAVAILABLE"}
+		if reply != nil {
+			reply(r)
+		}
+		return r
+	}
 	c := command{peer: p, Command: req, reply: reply, done: make(chan Result, 1)}
 	queue := a.commands
 	if req.Action == Stop {
@@ -245,9 +278,16 @@ func (a *Actor) Apply(p *Peer, req Command, reply func(Result)) Result {
 }
 
 func (a *Actor) Detach(p *Peer, exit Departure) Result {
+	if a.fenced.Load() {
+		return Result{}
+	}
 	c := command{peer: p, departure: exit, done: make(chan Result, 1)}
-	a.cleanup <- c
-	return <-c.done
+	select {
+	case a.cleanup <- c:
+		return <-c.done
+	case <-a.stopped:
+		return Result{}
+	}
 }
 
 type member struct {
@@ -357,6 +397,9 @@ func (a *Actor) run() {
 			s.expire(s.now())
 			s.handleCommand(c)
 		case event := <-a.events:
+			if a.fenced.Load() {
+				continue
+			}
 			s.expire(s.now())
 			s.consume(event)
 		case c := <-a.cleanup:

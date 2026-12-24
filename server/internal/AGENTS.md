@@ -19,3 +19,4 @@ Go 后台的内部实现。
 | [`ranking/`](ranking/AGENTS.md) | 目录 | 按场个人榜、分钟热度榜、批次去重与分别核账，详见其内部 AGENTS.md |
 | [`admission/`](admission/AGENTS.md) | 目录 | 握手和入房共用的滑动窗口，详见其内部 AGENTS.md |
 | [`controlstore/`](controlstore/AGENTS.md) | 目录 | 单房间直播控制面、命令账本与媒体派发意图的 PostgreSQL 事务存储与启动检查，详见其内部 AGENTS.md |
+| [`cluster/`](cluster/AGENTS.md) | 目录 | 多实例房间路由、跨网关会话互斥、网关健康心跳与 NATS 控制/事件总线，详见其内部 AGENTS.md |

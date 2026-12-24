@@ -10,9 +10,9 @@ import (
 )
 
 func (s *Store) CommitStartLive(ctx context.Context, req StartLiveReq) (StartLiveResp, error) {
-	tx, err := s.pool.Begin(ctx)
+	ctx, tx, err := s.beginWriteTx(ctx)
 	if err != nil {
-		return StartLiveResp{}, ErrControlUnavailable
+		return StartLiveResp{}, err
 	}
 	defer tx.Rollback(ctx)
 	return commitStartLiveTx(ctx, tx, req)
@@ -148,9 +148,9 @@ func commitStartLiveTx(ctx context.Context, tx pgx.Tx, req StartLiveReq) (StartL
 }
 
 func (s *Store) CommitStopLive(ctx context.Context, req StopLiveReq) (StopLiveResp, error) {
-	tx, err := s.pool.Begin(ctx)
+	ctx, tx, err := s.beginWriteTx(ctx)
 	if err != nil {
-		return StopLiveResp{}, ErrControlUnavailable
+		return StopLiveResp{}, err
 	}
 	defer tx.Rollback(ctx)
 	return commitStopLiveTx(ctx, tx, req)
@@ -341,9 +341,9 @@ func commitStopLiveTx(ctx context.Context, tx pgx.Tx, req StopLiveReq) (StopLive
 
 // RecordPublishGranted persists only the opaque media reference (never private access).
 func (s *Store) RecordPublishGranted(ctx context.Context, roomID uint64, expectedVersion int64, liveID, opID, mediaRef string) (int64, bool, error) {
-	tx, err := s.pool.Begin(ctx)
+	ctx, tx, err := s.beginWriteTx(ctx)
 	if err != nil {
-		return 0, false, ErrControlUnavailable
+		return 0, false, err
 	}
 	defer tx.Rollback(ctx)
 	st, err := lockRoomControl(ctx, tx, roomID)
@@ -380,9 +380,9 @@ func (s *Store) RecordPublishGranted(ctx context.Context, roomID uint64, expecte
 
 // RecordPublishReady atomically transitions PREPARING -> LIVE and P<n> -> SUCCEEDED.
 func (s *Store) RecordPublishReady(ctx context.Context, roomID uint64, expectedVersion int64, liveID, opID, mediaRef string) (int64, uint64, bool, error) {
-	tx, err := s.pool.Begin(ctx)
+	ctx, tx, err := s.beginWriteTx(ctx)
 	if err != nil {
-		return 0, 0, false, ErrControlUnavailable
+		return 0, 0, false, err
 	}
 	defer tx.Rollback(ctx)
 	st, err := lockRoomControl(ctx, tx, roomID)
@@ -424,9 +424,9 @@ func (s *Store) RecordPublishReady(ctx context.Context, roomID uint64, expectedV
 
 // RecordPublishDenied atomically transitions PREPARING -> ENDED and P<n> -> FAILED.
 func (s *Store) RecordPublishDenied(ctx context.Context, roomID uint64, expectedVersion int64, liveID, opID string, now time.Time) (int64, uint64, bool, error) {
-	tx, err := s.pool.Begin(ctx)
+	ctx, tx, err := s.beginWriteTx(ctx)
 	if err != nil {
-		return 0, 0, false, ErrControlUnavailable
+		return 0, 0, false, err
 	}
 	defer tx.Rollback(ctx)
 	st, err := lockRoomControl(ctx, tx, roomID)
@@ -470,11 +470,14 @@ func (s *Store) RecordPublishDenied(ctx context.Context, roomID uint64, expected
 // RecordRevokeResult updates a pending/processing revoke operation to SUCCEEDED or FAILED.
 // Terminal states are never overwritten (AC-51).
 func (s *Store) RecordRevokeResult(ctx context.Context, roomID uint64, opID string, succeeded bool, reason string) (bool, error) {
-	tx, err := s.pool.Begin(ctx)
+	ctx, tx, err := s.beginWriteTx(ctx)
 	if err != nil {
-		return false, ErrControlUnavailable
+		return false, err
 	}
 	defer tx.Rollback(ctx)
+	if err := checkFenceTx(ctx, tx, roomID); err != nil {
+		return false, err
+	}
 	status := StatusSucceeded
 	if !succeeded {
 		status = StatusFailed

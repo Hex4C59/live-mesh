@@ -12,10 +12,16 @@ type audiencePublisher interface {
 
 // SendChat never waits for a turn on the room command queue.
 func (a *Actor) SendChat(p *Peer, room uint64, m *pb.SendChat) string {
+	if a.fenced.Load() {
+		return "ROOM_UNAVAILABLE"
+	}
 	return a.interactions.SendChat(p.User, &p.Interactions, room, m)
 }
 
 func (a *Actor) SendLike(p *Peer, room uint64, m *pb.Like) string {
+	if a.fenced.Load() {
+		return "ROOM_UNAVAILABLE"
+	}
 	return a.interactions.SendLike(p.User, &p.Interactions, room, m)
 }
 
@@ -41,5 +47,8 @@ func (s *state) publishAudience(ready <-chan struct{}) interaction.Snapshot {
 }
 
 func (a *Actor) Rank(p *Peer, room uint64, m *pb.GetRoomRank) (interaction.Access, string) {
+	if a.fenced.Load() {
+		return interaction.Access{}, "ROOM_UNAVAILABLE"
+	}
 	return a.interactions.Rank(p.User, &p.Interactions, room, m.LiveId, m.JoinedRevision)
 }

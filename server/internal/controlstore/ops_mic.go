@@ -8,9 +8,9 @@ import (
 )
 
 func (s *Store) CommitApplyMic(ctx context.Context, req ApplyMicReq) (MicMutationResp, error) {
-	tx, err := s.pool.Begin(ctx)
+	ctx, tx, err := s.beginWriteTx(ctx)
 	if err != nil {
-		return MicMutationResp{}, ErrControlUnavailable
+		return MicMutationResp{}, err
 	}
 	defer tx.Rollback(ctx)
 	if !ValidCommandID(req.CommandID) {
@@ -113,9 +113,9 @@ func (s *Store) CommitApplyMic(ctx context.Context, req ApplyMicReq) (MicMutatio
 }
 
 func (s *Store) CommitDecideMic(ctx context.Context, req DecideMicReq) (MicMutationResp, error) {
-	tx, err := s.pool.Begin(ctx)
+	ctx, tx, err := s.beginWriteTx(ctx)
 	if err != nil {
-		return MicMutationResp{}, ErrControlUnavailable
+		return MicMutationResp{}, err
 	}
 	defer tx.Rollback(ctx)
 	if !ValidCommandID(req.CommandID) {
@@ -282,9 +282,9 @@ func (s *Store) CommitDecideMic(ctx context.Context, req DecideMicReq) (MicMutat
 }
 
 func (s *Store) CommitLeaveMic(ctx context.Context, req LeaveMicReq) (MicMutationResp, error) {
-	tx, err := s.pool.Begin(ctx)
+	ctx, tx, err := s.beginWriteTx(ctx)
 	if err != nil {
-		return MicMutationResp{}, ErrControlUnavailable
+		return MicMutationResp{}, err
 	}
 	defer tx.Rollback(ctx)
 	if !ValidCommandID(req.CommandID) {
@@ -422,9 +422,9 @@ func (s *Store) CommitLeaveMic(ctx context.Context, req LeaveMicReq) (MicMutatio
 }
 
 func (s *Store) CommitMicGranted(ctx context.Context, roomID uint64, expectedVersion int64, appID, liveID string) (MicMutationResp, error) {
-	tx, err := s.pool.Begin(ctx)
+	ctx, tx, err := s.beginWriteTx(ctx)
 	if err != nil {
-		return MicMutationResp{}, ErrControlUnavailable
+		return MicMutationResp{}, err
 	}
 	defer tx.Rollback(ctx)
 	st, err := lockRoomControl(ctx, tx, roomID)
@@ -475,9 +475,9 @@ func (s *Store) CommitMicGranted(ctx context.Context, roomID uint64, expectedVer
 }
 
 func (s *Store) CommitMicEnd(ctx context.Context, req MicEndReq) (MicMutationResp, error) {
-	tx, err := s.pool.Begin(ctx)
+	ctx, tx, err := s.beginWriteTx(ctx)
 	if err != nil {
-		return MicMutationResp{}, ErrControlUnavailable
+		return MicMutationResp{}, err
 	}
 	defer tx.Rollback(ctx)
 	st, err := lockRoomControl(ctx, tx, req.RoomID)
