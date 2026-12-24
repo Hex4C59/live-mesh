@@ -41,8 +41,8 @@ find_package(GTest CONFIG REQUIRED)
 add_subdirectory(libs)
 
 # 客户端程序
-add_executable(live_mesh_client src/main.cpp src/console.cpp)
-target_link_libraries(live_mesh_client PRIVATE livemesh_session)
+add_executable(live_mesh_client src/main.cpp src/console.cpp src/preview_cli.cpp)
+target_link_libraries(live_mesh_client PRIVATE livemesh_session livemesh_media)
 livemesh_apply_warnings(live_mesh_client)
 
 # 单元测试程序
@@ -56,8 +56,9 @@ add_executable(unit_tests
     tests/live_test.cpp
     tests/watch_test.cpp
     tests/mic_test.cpp
+    tests/media_test.cpp
 )
-target_link_libraries(unit_tests PRIVATE livemesh_protocol livemesh_session GTest::gtest_main)
+target_link_libraries(unit_tests PRIVATE livemesh_protocol livemesh_session livemesh_media GTest::gtest_main)
 livemesh_apply_warnings(unit_tests)
 
 add_executable(signaling_interop EXCLUDE_FROM_ALL tests/signaling_interop.cpp)
