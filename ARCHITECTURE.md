@@ -269,7 +269,7 @@ M2.1 仅房间资料持久化，M1 在线状态仍随进程退出而丢失。下
 | 撤销接入 | 已确认、待确认或失败 | 停止发新授权，记录上游限制，不承诺已断开现有连接 |
 | 连麦 | 支持 RTC 时获取独立发布与接收权限 | 返回不支持，不在业务进程内转发 |
 
-**StreamRelay 联调**　采用 RTMP 输入与 HTTP-FLV 输出。地址与票据规则封装在适配器内：配置 `--media-control-url` 与 `--media-control-token` 后，适配器通过上游回环控制接口登记/撤销不透明票据并轮询真实 `ready`（收到视频配置与 IDR 才推进 `LIVE`），关播与单观众撤权由上游按票据主动断流；客户端在真实模式下用 `--auto-access` 直接使用私发 `access` 建流，HTTP-FLV 收到 `401`/`403` 停止重连。RTC 麦位、混流、转码不在范围（回 `MicDenied`）。未配置控制参数时保留无鉴权隔离单路模式；`mock` 适配器不变。
+**StreamRelay 联调**　采用 RTMP 输入与 HTTP-FLV 输出。地址与票据规则封装在适配器内：配置 `--media-control-url` 与 `--media-control-token` 后，适配器通过上游回环控制接口登记/撤销不透明票据并轮询真实 `ready`（收到视频配置与 IDR 才推进 `LIVE`），关播与单观众撤权由上游按票据主动断流；客户端在真实模式下用 `--auto-access` 直接使用私发 `access` 建流，HTTP-FLV 收到 `401`/`403` 停止重连。另配 `--rtc-url` 且 StreamRelay 开启 `--rtc-port` 时，`RequestMic` 登记 `rtc_publish` / `rtc_listen` 票据并私发含 `publish_url` / `listen_url` 的紧凑 JSON，`RevokeMic` / `RevokeLive` 由上游撤销对应端点；混流、转码不在范围，客户端 C4 多路渲染另立变更。未配置控制参数时保留无鉴权隔离单路模式；`mock` 适配器不变。
 
 **更换提供方**　以相同业务请求分别运行模拟适配器和其他适配器。对共同支持的能力，房间状态、权限判定、错误处理和业务消息保持一致。推拉流协议变化时客户端需支持对应协议。
 

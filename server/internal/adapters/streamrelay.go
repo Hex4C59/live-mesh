@@ -19,6 +19,7 @@ import (
 const (
 	streamRelayPublishTicketTTL = 15 * time.Minute
 	streamRelayWatchTicketTTL   = 10 * time.Minute
+	streamRelayRTCTicketTTL     = 15 * time.Minute
 )
 
 // StreamRelay maps LiveMesh single-stream room.Media jobs onto an external
@@ -32,17 +33,26 @@ type StreamRelay struct {
 	PlayBaseURL    string
 	ControlURL     string
 	ControlToken   string
+	RTCURL         string
 	Client         *http.Client
 	PollInterval   time.Duration
 	ReadyTimeout   time.Duration
 }
 
 type streamRelayState struct {
-	publish      map[string]string // live_id -> publish token
-	publishRef   map[string]string // live_id -> media reference
-	publishStop  map[string]context.CancelFunc
-	watchByID    map[string]watchGrant
-	watchByLive  map[string]map[string]bool // live_id -> watch tokens
+	publish     map[string]string // live_id -> publish token
+	publishRef  map[string]string // live_id -> media reference
+	publishStop map[string]context.CancelFunc
+	watchByID   map[string]watchGrant
+	watchByLive map[string]map[string]bool // live_id -> watch tokens
+	rtcByID     map[string]rtcGrant
+}
+
+type rtcGrant struct {
+	live         string
+	streamKey    string
+	publishToken string
+	listenToken  string
 }
 
 type watchGrant struct {
@@ -54,7 +64,25 @@ func srvClient() *http.Client {
 	return &http.Client{Timeout: 2 * time.Second}
 }
 
-func (s StreamRelay) SupportsRTC() bool { return false }
+func (s StreamRelay) SupportsRTC() bool {
+	return s.authorized() && s.validRTC()
+}
+
+func (s StreamRelay) validRTC() bool {
+	if s.RTCURL == "" {
+		return false
+	}
+	parsed, err := url.Parse(s.RTCURL)
+	return err == nil && parsed.Scheme == "rtc" && parsed.Host != ""
+}
+
+func (s StreamRelay) rtcStreamKey(liveID, applicationID string) string {
+	return "__defaultVhost__/rtc/" + strings.Trim(liveID, "/") + "_" + strings.Trim(applicationID, "/")
+}
+
+func (s StreamRelay) rtcURL(streamKey, token string) string {
+	return strings.TrimRight(s.RTCURL, "/") + "/" + streamKey + "?token=" + url.QueryEscape(token)
+}
 
 func (s StreamRelay) Valid() bool {
 	return strings.HasPrefix(s.PublishBaseURL, "rtmp://") &&
@@ -144,10 +172,10 @@ func (s StreamRelay) control(ctx context.Context, method, path string, form url.
 
 func (s StreamRelay) registerGrant(ctx context.Context, token, streamKey, purpose string, ttl time.Duration) error {
 	form := url.Values{
-		"token":          {token},
-		"stream_key":     {streamKey},
-		"purpose":        {purpose},
-		"expires_at_ms":  {strconv.FormatInt(time.Now().Add(ttl).UnixMilli(), 10)},
+		"token":         {token},
+		"stream_key":    {streamKey},
+		"purpose":       {purpose},
+		"expires_at_ms": {strconv.FormatInt(time.Now().Add(ttl).UnixMilli(), 10)},
 	}
 	_, err := s.control(ctx, http.MethodPost, "/control/v1/grants", form)
 	return err
@@ -317,6 +345,12 @@ func (s StreamRelay) process(ctx context.Context, j room.MediaJob, st *streamRel
 				}
 			}
 			delete(st.watchByLive, j.LiveID)
+			for id, g := range st.rtcByID {
+				if g.live == j.LiveID {
+					tokens = append(tokens, g.publishToken, g.listenToken)
+					delete(st.rtcByID, id)
+				}
+			}
 		} else if w, ok := st.watchByID[j.WatchID]; ok {
 			tokens = append(tokens, w.token)
 			delete(st.watchByID, j.WatchID)
@@ -334,9 +368,9 @@ func (s StreamRelay) process(ctx context.Context, j room.MediaJob, st *streamRel
 		}
 		return s.emit(ctx, events, room.MediaEvent{Job: j, Result: room.Revoked})
 	case room.RequestMic:
-		return s.emit(ctx, events, room.MediaEvent{Job: j, Result: room.MicDenied, Reference: j.Reference})
+		return s.processRequestMic(ctx, j, st, events)
 	case room.RevokeMic:
-		return s.emit(ctx, events, room.MediaEvent{Job: j, Result: room.RevokeDenied})
+		return s.processRevokeMic(ctx, j, st, events)
 	default:
 		return true
 	}
@@ -371,6 +405,66 @@ func (s StreamRelay) processIsolated(j room.MediaJob, events chan<- room.MediaEv
 	}
 }
 
+func (s StreamRelay) processRequestMic(ctx context.Context, j room.MediaJob, st *streamRelayState,
+	events chan<- room.MediaEvent) bool {
+	deny := func() bool {
+		return s.emit(ctx, events, room.MediaEvent{Job: j, Result: room.MicDenied, Reference: j.Reference})
+	}
+	if !s.SupportsRTC() || j.Reference == "" || j.ApplicationID == "" {
+		return deny()
+	}
+	publishToken, err := newOpaqueTicket()
+	if err != nil {
+		return deny()
+	}
+	listenToken, err := newOpaqueTicket()
+	if err != nil {
+		return deny()
+	}
+	streamKey := s.rtcStreamKey(j.LiveID, j.ApplicationID)
+	if err := s.registerGrant(ctx, publishToken, streamKey, "rtc_publish", streamRelayRTCTicketTTL); err != nil {
+		return deny()
+	}
+	if err := s.registerGrant(ctx, listenToken, streamKey, "rtc_listen", streamRelayRTCTicketTTL); err != nil {
+		_ = s.revokeGrant(context.Background(), publishToken)
+		return deny()
+	}
+	access, err := json.Marshal(struct {
+		PublishURL string `json:"publish_url"`
+		ListenURL  string `json:"listen_url"`
+	}{
+		PublishURL: s.rtcURL(streamKey, publishToken),
+		ListenURL:  s.rtcURL(streamKey, listenToken),
+	})
+	if err != nil {
+		_ = s.revokeGrant(context.Background(), publishToken)
+		_ = s.revokeGrant(context.Background(), listenToken)
+		return deny()
+	}
+	st.rtcByID[j.ApplicationID] = rtcGrant{live: j.LiveID, streamKey: streamKey,
+		publishToken: publishToken, listenToken: listenToken}
+	return s.emit(ctx, events, room.MediaEvent{Job: j, Result: room.Granted,
+		Reference: j.Reference, Access: string(access)})
+}
+
+func (s StreamRelay) processRevokeMic(ctx context.Context, j room.MediaJob, st *streamRelayState,
+	events chan<- room.MediaEvent) bool {
+	if !s.SupportsRTC() {
+		return s.emit(ctx, events, room.MediaEvent{Job: j, Result: room.RevokeDenied})
+	}
+	grant, ok := st.rtcByID[j.ApplicationID]
+	if !ok {
+		return s.emit(ctx, events, room.MediaEvent{Job: j, Result: room.Revoked})
+	}
+	delete(st.rtcByID, j.ApplicationID)
+	for _, token := range []string{grant.publishToken, grant.listenToken} {
+		if err := s.revokeGrant(ctx, token); err != nil {
+			return s.emit(ctx, events, room.MediaEvent{Job: j, Result: room.RevokeDenied})
+		}
+	}
+	return s.emit(ctx, events, room.MediaEvent{Job: j, Result: room.Revoked})
+}
+
 // Run serves room.Media jobs for StreamRelay single-stream interop.
 func (s StreamRelay) Run(ctx context.Context, jobs <-chan room.MediaJob, events chan<- room.MediaEvent) {
 	if !s.Valid() {
@@ -382,6 +476,7 @@ func (s StreamRelay) Run(ctx context.Context, jobs <-chan room.MediaJob, events 
 		publishStop: make(map[string]context.CancelFunc),
 		watchByID:   make(map[string]watchGrant),
 		watchByLive: make(map[string]map[string]bool),
+		rtcByID:     make(map[string]rtcGrant),
 	}
 	for {
 		select {

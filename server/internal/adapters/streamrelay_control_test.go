@@ -25,6 +25,7 @@ type controlStub struct {
 	readyAfter   int
 	streamCalls  int
 	revokeFails  map[string]bool
+	grantFails   map[string]bool
 }
 
 type grantRecord struct {
@@ -47,6 +48,7 @@ func newControlStub(token string) *controlStub {
 		states:       make(map[string]streamStateRecord),
 		requireToken: token,
 		revokeFails:  make(map[string]bool),
+		grantFails:   make(map[string]bool),
 	}
 }
 
@@ -74,8 +76,10 @@ func (s *controlStub) handler() http.Handler {
 			token := r.Form.Get("token")
 			key := r.Form.Get("stream_key")
 			purpose := r.Form.Get("purpose")
-			if token == "" || key == "" || (purpose != "publish" && purpose != "watch") ||
-				expires <= time.Now().UnixMilli() {
+			if token == "" || key == "" ||
+				(purpose != "publish" && purpose != "watch" &&
+					purpose != "rtc_publish" && purpose != "rtc_listen") ||
+				expires <= time.Now().UnixMilli() || s.grantFails[purpose] {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}

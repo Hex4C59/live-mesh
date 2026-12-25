@@ -10,7 +10,7 @@ import (
 // selectMediaAdapter chooses between the default in-process Mock simulator and
 // the StreamRelay adapter. StreamRelay requires the loopback control URL and
 // control token to enable real authorization and revocation.
-func selectMediaAdapter(provider, mode, address, rtc, publishBase, playBase, controlURL, controlToken string) (room.Media, error) {
+func selectMediaAdapter(provider, mode, address, rtc, publishBase, playBase, controlURL, controlToken, rtcURL string) (room.Media, error) {
 	switch provider {
 	case "", "mock":
 		m := adapters.Mock{Mode: mode, Address: address, RTC: rtc}
@@ -20,7 +20,7 @@ func selectMediaAdapter(provider, mode, address, rtc, publishBase, playBase, con
 		return m, nil
 	case "streamrelay":
 		sr := adapters.StreamRelay{PublishBaseURL: publishBase, PlayBaseURL: playBase,
-			ControlURL: controlURL, ControlToken: controlToken}
+			ControlURL: controlURL, ControlToken: controlToken, RTCURL: rtcURL}
 		if !sr.Valid() {
 			return nil, fmt.Errorf("invalid streamrelay publish/play base URL")
 		}

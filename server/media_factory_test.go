@@ -7,7 +7,7 @@ import (
 )
 
 func TestSelectMediaAdapterAC118(t *testing.T) {
-	m, err := selectMediaAdapter("mock", "normal", "path", "off", "", "", "", "")
+	m, err := selectMediaAdapter("mock", "normal", "path", "off", "", "", "", "", "")
 	if err != nil {
 		t.Fatalf("mock selection failed: %v", err)
 	}
@@ -17,23 +17,24 @@ func TestSelectMediaAdapterAC118(t *testing.T) {
 
 	sr, err := selectMediaAdapter("streamrelay", "", "", "",
 		"rtmp://127.0.0.1:1935/live", "http://127.0.0.1:8080/live",
-		"http://127.0.0.1:1985", "ctl-secret")
+		"http://127.0.0.1:1985", "ctl-secret", "rtc://127.0.0.1:1990")
 	if err != nil {
 		t.Fatalf("streamrelay selection failed: %v", err)
 	}
 	rel, ok := sr.(adapters.StreamRelay)
-	if !ok || !rel.Valid() || rel.ControlURL != "http://127.0.0.1:1985" || rel.ControlToken != "ctl-secret" {
+	if !ok || !rel.Valid() || rel.ControlURL != "http://127.0.0.1:1985" || rel.ControlToken != "ctl-secret" ||
+		rel.RTCURL != "rtc://127.0.0.1:1990" || !rel.SupportsRTC() {
 		t.Fatalf("expected authorized adapters.StreamRelay, got %T %+v", sr, sr)
 	}
 
-	if _, err := selectMediaAdapter("streamrelay", "", "", "", "bad", "http://127.0.0.1:8080/live", "", ""); err == nil {
+	if _, err := selectMediaAdapter("streamrelay", "", "", "", "bad", "http://127.0.0.1:8080/live", "", "", ""); err == nil {
 		t.Fatal("expected invalid streamrelay publish base to fail")
 	}
 	if _, err := selectMediaAdapter("streamrelay", "", "", "",
-		"rtmp://127.0.0.1:1935/live", "http://127.0.0.1:8080/live", "http://127.0.0.1:1985", ""); err == nil {
+		"rtmp://127.0.0.1:1935/live", "http://127.0.0.1:8080/live", "http://127.0.0.1:1985", "", ""); err == nil {
 		t.Fatal("expected missing control token to fail")
 	}
-	if _, err := selectMediaAdapter("unknown", "", "", "", "", "", "", ""); err == nil {
+	if _, err := selectMediaAdapter("unknown", "", "", "", "", "", "", "", ""); err == nil {
 		t.Fatal("expected unknown media provider to fail")
 	}
 }

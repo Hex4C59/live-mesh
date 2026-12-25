@@ -278,7 +278,7 @@ if ($LASTEXITCODE) { throw '后台构建失败' }
 - 发布：`Publish` 由适配器生成 32 字节随机票据并登记到 StreamRelay（15 分钟有效），仅向主播私发 `PublishAccess.access`（`rtmp://.../live/<live_id>?token=...`），此时场次仍为 `PREPARING`；客户端推流产生视频配置与 IDR 后，适配器轮询到 `ready=true` 才发 `Ready` 进入 `LIVE`（默认 5 秒超时或上游失败发 `PublishDenied` 结束本场）。
 - 观看：`RequestWatch` / `RenewWatch` 生成 10 分钟有效的 `watch` 票据并私发带票据的 HTTP-FLV URL；换发时先签发新票据再撤销旧票据。
 - 撤权：`RevokeWatch` 撤销单个观看票据，仅断开目标观众；关播派发单个 `RevokeLive`，撤销本场发布票据与全部观看票据并由 StreamRelay 主动断开对应连接，按上游结果回 `Revoked` / `RevokeDenied`。客户端 HTTP-FLV 播放器收到 `401`/`403` 时停止自动重连并输出 `PLAY_AUTH_FAILED`。
-- 边界：RTC 麦位仍不支持（`MicDenied`）。未提供 `--media-control-url`/`--media-control-token` 时，`streamrelay` 适配器保留原有的无鉴权隔离单路行为；`mock` 适配器行为不变。终端输出中私发授权显示 `ACCESS_GRANTED`，`PUBLISH_STARTED`/`PLAY_STARTED`/`MEDIA_*_START` 输出不含查询参数的脱敏 URL，票据与控制令牌不进入日志。
+- 边界：未配置 `--rtc-url` 时 RTC 麦位仍不支持（`MicDenied`）；配置 `--rtc-url rtc://127.0.0.1:<rtc-port>`（或 `LIVEMESH_RTC_URL`）并具备控制面后，`streamrelay` 适配器为获批麦位签发 `rtc_publish` / `rtc_listen` 两枚票据并通过 `MicUpdated.access` 私发 `{"publish_url":"...","listen_url":"..."}`，下麦与关播由上游按票据撤权（见[正式规格](openspec/specs/streamrelay-rtc-mic/spec.md)与[验收记录](openspec/changes/archive/2026-12-25-add-streamrelay-rtc-mic/tasks.md)）。未提供 `--media-control-url`/`--media-control-token` 时，`streamrelay` 适配器保留原有的无鉴权隔离单路行为；`mock` 适配器行为不变。终端输出中私发授权显示 `ACCESS_GRANTED`，`PUBLISH_STARTED`/`PLAY_STARTED`/`MEDIA_*_START` 输出不含查询参数的脱敏 URL，票据与控制令牌不进入日志。
 
 **终端二 · Windows 客户端**　完成上面的 CMake 构建后，输入和 A 相同的测试值。
 
