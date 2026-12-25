@@ -57,7 +57,7 @@ Windows 客户端位于 `client/`（独立 C++20 + CMake + vcpkg 工程），遵
 | [C1 信令与交互](#c1-信令与交互) | 随 M1.1–M1.5、M2 逐项交付 | 先交付控制台建连和可读错误。M1.2 起分离界面与会话，房间界面显示成员、场次和角色操作。M2 展示弹幕、点赞、榜单和降级状态 |
 | [C2 本机预览](#c2-本机预览) | C1 有可运行入口后即可并行 | 内置测试图和测试音，接入摄像头与麦克风，完成本地预览、静音、切换、停止和资源释放。无外部服务也能验收，实机与模拟源分记 |
 | [C3 单路直播](#c3-单路直播) | C2 和外部单路协议可用后 | 主播端编码发布，观众端拉流、解码、渲染和音画同步。记录中途加入首帧、断流、重连及重新开播，不用 OBS 结果替代自研客户端 |
-| [C4 多人连麦](#c4-多人连麦) | M1.5 已验收；最小 RTP/SFU 转发与麦位授权已联调，下一项 C4.0 | 先打通双端真实音视频，再做多麦位四宫格。当前仅验证过单嘉宾麦位和 RTP 转发，未验证 Windows 端连麦画面与声音 |
+| [C4 多人连麦](#c4-多人连麦) | M1.5 已验收；最小 RTP/SFU 转发与麦位授权已联调，C4.0 会话与撤权可靠性已验收，下一项 C4.1 | 先打通双端真实音视频，再做多麦位四宫格。当前仅验证过单嘉宾麦位和 RTP 转发，未验证 Windows 端连麦画面与声音 |
 
 ### C1 信令与交互
 
@@ -94,11 +94,13 @@ Windows 客户端位于 `client/`（独立 C++20 + CMake + vcpkg 工程），遵
 
 **已验收的起点（2026-12-25）**　[单嘉宾麦位](openspec/specs/mic-seats/spec.md)与[真实 RTC 授权](openspec/specs/streamrelay-rtc-mic/spec.md)已接通 StreamRelay 最小 RTP/SFU。[AC-135 联调](openspec/changes/archive/2026-12-25-add-streamrelay-rtc-mic/tasks.md)用 Windows 主播端推送 RTMP、测试对端收发 RTP，验证了转发和撤权。尚未验证两个 Windows 客户端通过 RTP 看到画面、听到声音。
 
-**下一步：C4.0。** 以下均为计划，按顺序分段确认 OpenSpec 范围、编号场景和验收指标。LiveMesh 管理麦位与业务权限，Windows 客户端处理本端音视频，服务端媒体转发归 StreamRelay 等外部服务。两项目独立回归与联合验收分别留证。
+**下一步：C4.1。** C4.0 已于 2026-12-26 验收；以下其余阶段均为计划，按顺序分段确认 OpenSpec 范围、编号场景和验收指标。LiveMesh 管理麦位与业务权限，Windows 客户端处理本端音视频，服务端媒体转发归 StreamRelay 等外部服务。两项目独立回归与联合验收分别留证。
+
+**C4.0 会话与撤权可靠性已于 2026-12-26 验收**　StreamRelay 侧 `harden-rtc-session-reliability`（端点索引、重复 `HELLO` 幂等、同流键发布接管、`PING`/`PONG`/`TIMEOUT` 保活与空闲 `detach`、登记与撤权并发、空流清理与 `--rtc-idle-timeout-ms`）与 LiveMesh 侧 `retry-failed-media-revocations`（批次内票据全部尝试、失败票据内存待重试与定时重试、重复撤权、新场次隔离、到期停止与上限）已验收；现行规格见 [real-media-authorization](openspec/specs/real-media-authorization/spec.md) 与 [streamrelay-rtc-mic](openspec/specs/streamrelay-rtc-mic/spec.md)，验证与联调证据见[归档变更](openspec/changes/archive/2026-12-26-retry-failed-media-revocations/tasks.md)。
 
 | 阶段 | 主要工作与责任方 | 如何验证 |
 | --- | --- | --- |
-| C4.0 会话与撤权可靠性 | StreamRelay 完善端点索引、重复 HELLO、保活、空闲清理、同流发布冲突和并发撤权；LiveMesh 适配器保留失败票据的撤权记录并重试 | 重复接入不增加会话或重复送包；登记与撤权交错后不再转发。单张撤销失败仍尝试其余票据，未确认时不报整场成功，重试不影响新场次 |
+| C4.0 会话与撤权可靠性（已验收，2026-12-26） | StreamRelay 完善端点索引、重复 HELLO、保活、空闲清理、同流发布冲突和并发撤权；LiveMesh 适配器保留失败票据的撤权记录并重试 | 重复接入不增加会话或重复送包；登记与撤权交错后不再转发。单张撤销失败仍尝试其余票据，未确认时不报整场成功，重试不影响新场次 |
 | C4.1 RTP 分包与组帧 | Windows 协议库复用 RTP 包头，按 RFC 6184 处理 H.264 单 NALU、FU-A、SPS/PPS 和 IDR，明确 AAC 负载格式、时钟及 MTU | 用独立字节样本核对 SSRC、序列号、时间戳与 Marker；覆盖乱序、重复、缺包和序号回绕，不把残帧交给解码器 |
 | C4.2 双端真实音视频 | Windows 客户端接入 UDP，复用 C2 采集与渲染、C3 编解码；先验证单嘉宾发布、主播订阅 | 两个自研客户端不借助 Python 收发媒体；分别记录合成源与实机的远端首帧、声音、延迟、帧率和丢包。下麦释放资源，普通观看不受影响 |
 | C4.3 弱网与音画同步 | 客户端实现抖动缓冲、重排、时钟校正、过期帧丢弃与码率调整；双方约定 RTCP SR/RR、NACK 重传和 PLI 关键帧请求的处理分工 | 对比正常网络、丢包、抖动、带宽下降和短暂断网下的播放连续性、音画偏移、积压和恢复用时 |

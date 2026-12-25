@@ -18,14 +18,16 @@ import (
 )
 
 type controlStub struct {
-	mu           sync.Mutex
-	grants       map[string]grantRecord
-	states       map[string]streamStateRecord
-	requireToken string
-	readyAfter   int
-	streamCalls  int
-	revokeFails  map[string]bool
-	grantFails   map[string]bool
+	mu                   sync.Mutex
+	grants               map[string]grantRecord
+	states               map[string]streamStateRecord
+	requireToken         string
+	readyAfter           int
+	streamCalls          int
+	revokeCalls          map[string]int
+	revokeFails          map[string]bool
+	revokeFailsByPurpose map[string]bool
+	grantFails           map[string]bool
 }
 
 type grantRecord struct {
@@ -44,11 +46,13 @@ type streamStateRecord struct {
 
 func newControlStub(token string) *controlStub {
 	return &controlStub{
-		grants:       make(map[string]grantRecord),
-		states:       make(map[string]streamStateRecord),
-		requireToken: token,
-		revokeFails:  make(map[string]bool),
-		grantFails:   make(map[string]bool),
+		grants:               make(map[string]grantRecord),
+		states:               make(map[string]streamStateRecord),
+		requireToken:         token,
+		revokeCalls:          make(map[string]int),
+		revokeFails:          make(map[string]bool),
+		revokeFailsByPurpose: make(map[string]bool),
+		grantFails:           make(map[string]bool),
 	}
 }
 
@@ -91,7 +95,12 @@ func (s *controlStub) handler() http.Handler {
 				return
 			}
 			token := r.Form.Get("token")
-			if s.revokeFails[token] {
+			s.revokeCalls[token]++
+			purpose := ""
+			if g, ok := s.grants[token]; ok {
+				purpose = g.purpose
+			}
+			if s.revokeFails[token] || (purpose != "" && s.revokeFailsByPurpose[purpose]) {
 				w.WriteHeader(http.StatusBadGateway)
 				return
 			}
@@ -138,6 +147,42 @@ func (s *controlStub) revoked(token string) bool {
 	defer s.mu.Unlock()
 	g, ok := s.grants[token]
 	return ok && g.revoked
+}
+
+func (s *controlStub) revokeCallCount(token string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.revokeCalls[token]
+}
+
+func (s *controlStub) setRevokeFail(token string, fail bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.revokeFails[token] = fail
+}
+
+func (s *controlStub) setRevokeFailByPurpose(purpose string, fail bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.revokeFailsByPurpose[purpose] = fail
+}
+
+func (s *controlStub) setGrantFail(purpose string, fail bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.grantFails[purpose] = fail
+}
+
+func (s *controlStub) grantsByPurpose(purpose string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	for token, g := range s.grants {
+		if g.purpose == purpose {
+			out = append(out, token)
+		}
+	}
+	return out
 }
 
 func tokenFromAccess(t *testing.T, access string) string {

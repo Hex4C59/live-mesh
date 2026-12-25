@@ -30,6 +30,7 @@
 | [`2026-12-24-add-client-single-stream/`](2026-12-24-add-client-single-stream/AGENTS.md) | 目录 | Windows 客户端 C3 已验收的单路推拉流、Media Foundation H.264/AAC 编解码、A/V 同步与 StreamRelay 互通归档记录（AC-105～AC-112），详见其内部 AGENTS.md |
 | [`2026-12-25-add-client-media-control-binding/`](2026-12-25-add-client-media-control-binding/AGENTS.md) | 目录 | Windows 客户端 C1 × C3 已验收的控制面驱动单路媒体自动启停、代次隔离、三段 TTFF 与 StreamRelay 端到端联动归档记录（AC-113～AC-118），详见其内部 AGENTS.md |
 | [`2026-12-25-add-real-media-authorization/`](2026-12-25-add-real-media-authorization/AGENTS.md) | 目录 | 已验收的真实媒体授权与撤权、就绪确认、客户端 access 透传脱敏与 StreamRelay 双项目联调归档记录（AC-119～AC-130），详见其内部 AGENTS.md |
+| [`2026-12-26-retry-failed-media-revocations/`](2026-12-26-retry-failed-media-revocations/AGENTS.md) | 目录 | C4.0 已验收的失败票据撤权记录与重试、批次全部尝试、重复撤权与新场次隔离归档记录（AC-133 修订，AC-136～AC-141），详见其内部 AGENTS.md |
 
 ## 模块约束
 

@@ -1,6 +1,6 @@
 # AGENTS.md (`openspec/specs/real-media-authorization/`)
 
-LiveMesh 对接 StreamRelay 访问控制的真实媒体授权、就绪确认与撤权已验收现行规格（`AC-119`–`AC-130`）。
+LiveMesh 对接 StreamRelay 访问控制的真实媒体授权、就绪确认、撤权与失败票据重试已验收现行规格（`AC-119`–`AC-130`、`AC-136`–`AC-141`）。
 
 ## 目录与文件说明
 
