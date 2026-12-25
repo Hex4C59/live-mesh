@@ -18,6 +18,7 @@ struct PublishCliOptions {
     bool headless = false;
     bool muted = false;
     std::uint32_t duration_ms = 0;
+    bool ignore_stdin = false;
 };
 
 struct PlayCliOptions {
@@ -25,6 +26,10 @@ struct PlayCliOptions {
     bool monitor = false;
     bool headless = false;
     std::uint32_t duration_ms = 0;
+    // When set, workers do not read stdin (auto-bridge background mode uses session stdin).
+    bool ignore_stdin = false;
+    // Absolute steady_clock milliseconds when C1 authorization was granted (-1 = unobserved).
+    std::int64_t auth_granted_steady_ms = -1;
 };
 
 int RunPublishStream(const PublishCliOptions& opts, std::atomic_bool& stop_flag);

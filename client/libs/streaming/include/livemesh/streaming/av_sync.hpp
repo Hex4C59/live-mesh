@@ -19,9 +19,12 @@ struct SyncDecision {
 };
 
 struct TimingMetrics {
+    bool auth_granted_recorded = false;
     std::int64_t auth_granted_at_ms = -1;
     std::int64_t stream_ready_at_ms = -1;
     std::int64_t first_frame_at_ms = -1;
+    std::int64_t auth_to_ready_ms = -1;
+    std::int64_t auth_to_first_frame_ms = -1;
     std::int64_t ttff_ms = -1;
     std::int64_t av_offset_ms = 0;
     std::uint64_t av_dropped_late = 0;
@@ -38,6 +41,9 @@ public:
 
     void Reset();
     void MarkAuthGranted();
+    // Records an auth grant that happened `offset_ms` relative to this engine's start clock
+    // (e.g. negative offset when C1 granted watch before the pull thread constructed AvSyncEngine).
+    void MarkAuthGrantedOffsetMs(std::int64_t offset_ms);
     void MarkStreamReady();
     void MarkFirstFrameRendered();
 
@@ -55,6 +61,7 @@ private:
 
     std::chrono::steady_clock::time_point start_tp_;
     std::atomic<bool> has_audio_clock_{false};
+    std::atomic<bool> has_auth_clock_{false};
     std::atomic<std::int64_t> audio_pts_ms_{0};
     std::atomic<std::int64_t> audio_wall_ms_{0};
 

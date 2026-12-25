@@ -325,6 +325,7 @@ int RunPublishStream(const PublishCliOptions& opts, std::atomic_bool& stop_flag)
         PrintOut(buf);
     };
 
+    auto last_pub_report = start_tp;
     while (!stop_flag.load(std::memory_order_acquire) && pub.IsConnected()) {
         if (opts.duration_ms > 0) {
             const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -332,7 +333,7 @@ int RunPublishStream(const PublishCliOptions& opts, std::atomic_bool& stop_flag)
                                 .count();
             if (ms >= static_cast<long long>(opts.duration_ms)) break;
         }
-        if (opts.duration_ms == 0) {
+        if (opts.duration_ms == 0 && !opts.ignore_stdin) {
             while (auto line = reader.ReadLine(stop_flag)) {
                 std::istringstream iss(*line);
                 std::string cmd;
@@ -349,6 +350,11 @@ int RunPublishStream(const PublishCliOptions& opts, std::atomic_bool& stop_flag)
                     PrintOut(std::string("PUBLISH_MUTED ") + (muted.load() ? "1" : "0"));
                 }
             }
+        }
+        if (opts.ignore_stdin &&
+            std::chrono::steady_clock::now() - last_pub_report >= std::chrono::seconds(2)) {
+            print_pub_stats();
+            last_pub_report = std::chrono::steady_clock::now();
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
@@ -388,6 +394,12 @@ int RunPlayStream(const PlayCliOptions& opts, std::atomic_bool& stop_flag) {
     bool monitor_started = false;
 
     streaming::AvSyncEngine sync;
+    if (opts.auth_granted_steady_ms >= 0) {
+        const auto now_steady_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                       std::chrono::steady_clock::now().time_since_epoch())
+                                       .count();
+        sync.MarkAuthGrantedOffsetMs(opts.auth_granted_steady_ms - now_steady_ms);
+    }
     streaming::H264Decoder vdec;
     streaming::AacDecoder adec;
     std::mutex q_mu;
@@ -507,8 +519,8 @@ int RunPlayStream(const PlayCliOptions& opts, std::atomic_bool& stop_flag) {
         std::snprintf(
             buf, sizeof(buf),
             "PLAY_STATS connected=%d reconnects=%llu bytes=%llu vtags=%llu vdec=%llu vren=%llu "
-            "atags=%llu adec=%llu ready_ms=%lld first_frame_ms=%lld ttff_ms=%lld av_offset_ms=%lld "
-            "av_drop=%llu",
+            "atags=%llu adec=%llu auth_ms=%lld ready_ms=%lld first_frame_ms=%lld ttff_ms=%lld "
+            "auth_to_ready_ms=%lld auth_to_first_frame_ms=%lld av_offset_ms=%lld av_drop=%llu",
             ps.connected ? 1 : 0, static_cast<unsigned long long>(ps.reconnect_count),
             static_cast<unsigned long long>(ps.bytes_received),
             static_cast<unsigned long long>(ps.video_tags),
@@ -516,13 +528,17 @@ int RunPlayStream(const PlayCliOptions& opts, std::atomic_bool& stop_flag) {
             static_cast<unsigned long long>(v_ren_frames.load()),
             static_cast<unsigned long long>(ps.audio_tags),
             static_cast<unsigned long long>(a_dec_blocks.load()),
+            static_cast<long long>(tm.auth_granted_at_ms),
             static_cast<long long>(tm.stream_ready_at_ms),
             static_cast<long long>(tm.first_frame_at_ms), static_cast<long long>(tm.ttff_ms),
+            static_cast<long long>(tm.auth_to_ready_ms),
+            static_cast<long long>(tm.auth_to_first_frame_ms),
             static_cast<long long>(tm.av_offset_ms),
             static_cast<unsigned long long>(tm.av_dropped_late));
         PrintOut(buf);
     };
 
+    auto last_play_report = start_tp;
     while (!stop_flag.load(std::memory_order_acquire) && !renderer->IsClosed()) {
         if (opts.duration_ms > 0) {
             const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -530,7 +546,7 @@ int RunPlayStream(const PlayCliOptions& opts, std::atomic_bool& stop_flag) {
                                 .count();
             if (ms >= static_cast<long long>(opts.duration_ms)) break;
         }
-        if (opts.duration_ms == 0) {
+        if (opts.duration_ms == 0 && !opts.ignore_stdin) {
             while (auto line = reader.ReadLine(stop_flag)) {
                 std::istringstream iss(*line);
                 std::string cmd;
@@ -541,6 +557,13 @@ int RunPlayStream(const PlayCliOptions& opts, std::atomic_bool& stop_flag) {
                 } else if (cmd == "stats") {
                     print_play_stats();
                 }
+            }
+        }
+        if (opts.ignore_stdin) {
+            const auto now = std::chrono::steady_clock::now();
+            if (now - last_play_report >= std::chrono::seconds(2)) {
+                print_play_stats();
+                last_play_report = now;
             }
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(10));

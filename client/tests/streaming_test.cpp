@@ -384,5 +384,30 @@ TEST(ClientSingleStreamTest, AvSyncEngineAndThreeStageTimingAC109) {
     EXPECT_EQ(m.av_dropped_late, 1U);
 }
 
+// AC-116: When C1 authorization precedes the play worker's AvSyncEngine construction,
+// the recorded auth_granted_at_ms must reflect that earlier real authorization instant.
+TEST(ClientSingleStreamTest, AvSyncEngineAuthOffsetPreservesTrueGrantTimeAC116) {
+    AvSyncEngine sync;
+    sync.MarkAuthGrantedOffsetMs(-120);
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    sync.MarkStreamReady();
+    sync.MarkFirstFrameRendered();
+
+    const auto m = sync.GetMetrics();
+    EXPECT_EQ(m.auth_granted_at_ms, -120);
+    EXPECT_GE(m.stream_ready_at_ms, 0);
+    EXPECT_GE(m.stream_ready_at_ms - m.auth_granted_at_ms, 120);
+
+    // Boundary: exact -1 ms offset must NOT collide with the -1 "unmarked" sentinel.
+    AvSyncEngine sync_one_ms;
+    sync_one_ms.MarkAuthGrantedOffsetMs(-1);
+    sync_one_ms.MarkStreamReady();
+    sync_one_ms.MarkFirstFrameRendered();
+    const auto m1 = sync_one_ms.GetMetrics();
+    EXPECT_TRUE(m1.auth_granted_recorded);
+    EXPECT_GE(m1.auth_to_ready_ms, 0);
+    EXPECT_LE(m1.auth_to_ready_ms, 10);
+}
+
 }  // namespace
 }  // namespace livemesh::streaming

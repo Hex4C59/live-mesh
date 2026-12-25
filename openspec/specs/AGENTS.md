@@ -28,6 +28,7 @@
 | [`observability-and-capacity/`](observability-and-capacity/AGENTS.md) | 目录 | 已验收的 M4 统一可观测性、外部协议压测工具、SLO 预算与容量调优规格（AC-87～AC-96），详见其内部 AGENTS.md |
 | [`client-local-preview/`](client-local-preview/AGENTS.md) | 目录 | 已验收的 Windows 客户端 C2 本机预览、内置模拟源、Media Foundation / WASAPI 采集与防泄漏释放规格（AC-97～AC-104），详见其内部 AGENTS.md |
 | [`client-single-stream/`](client-single-stream/AGENTS.md) | 目录 | 已验收的 Windows 客户端 C3 单路推拉流、Media Foundation H.264/AAC 编解码、A/V 同步与 StreamRelay 真实单路互通规格（AC-105～AC-112），详见其内部 AGENTS.md |
+| [`client-media-control-binding/`](client-media-control-binding/AGENTS.md) | 目录 | 已验收的 Windows 客户端 C1 × C3 控制面驱动单路媒体自动启停、代次隔离、断线对账与三段 TTFF 联动规格（AC-113～AC-118），详见其内部 AGENTS.md |
 
 ## 模块约束
 

@@ -9,7 +9,7 @@
 | `AGENTS.md` | 文件 | 目录索引与维护约定 |
 | `CMakeLists.txt` | 文件 | `livemesh_streaming` 静态库目标及 Windows 系统库链接 |
 | `include/livemesh/streaming/flv.hpp` | 文件 | AMF0 编码器、FLV Tag Muxer/Demuxer 与 Annex B ↔ AVCC 工具 |
-| `include/livemesh/streaming/av_sync.hpp` | 文件 | 音频主时钟 A/V 同步引擎与三段独立 TTFF 计时器 |
+| `include/livemesh/streaming/av_sync.hpp` | 文件 | 音频主时钟 A/V 同步引擎与三段独立 TTFF 计时器（支持外部 C1 授权偏移 `MarkAuthGrantedOffsetMs` 与独立打点标志位） |
 | `include/livemesh/streaming/mf_codec.hpp` | 文件 | Media Foundation MFT H.264/AAC 编码器与解码器封装 |
 | `include/livemesh/streaming/rtmp_publisher.hpp` | 文件 | Winsock2 RTMP URL 解析与推流客户端 |
 | `include/livemesh/streaming/http_flv_player.hpp` | 文件 | Winsock2 HTTP-FLV URL 解析与拉流客户端（含退避重连） |

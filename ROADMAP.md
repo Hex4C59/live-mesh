@@ -78,7 +78,9 @@ Windows 客户端位于 `client/`（独立 C++20 + CMake + vcpkg 工程），遵
 
 ### C3 单路直播
 
-**C3 提案已起草（Draft 待确认）**　[变更提案](openspec/changes/add-client-single-stream/proposal.md) · [新增规格（AC-105～AC-112）](openspec/changes/add-client-single-stream/specs/client-single-stream/spec.md) · [关键设计](openspec/changes/add-client-single-stream/design.md) · [实施任务](openspec/changes/add-client-single-stream/tasks.md)
+**C3 已于 2026-12-24 验收（提交 `0071131`）**　[正式规格（AC-105～AC-112）](openspec/specs/client-single-stream/spec.md) · [归档提案](openspec/changes/archive/2026-12-24-add-client-single-stream/proposal.md) · [关键设计](openspec/changes/archive/2026-12-24-add-client-single-stream/design.md) · [验证记录](openspec/changes/archive/2026-12-24-add-client-single-stream/tasks.md)
+
+**C1 × C3 控制面与媒体面联动已于 2026-12-25 验收**　[正式规格（AC-113～AC-118）](openspec/specs/client-media-control-binding/spec.md) · [归档提案](openspec/changes/archive/2026-12-25-add-client-media-control-binding/proposal.md) · [关键设计](openspec/changes/archive/2026-12-25-add-client-media-control-binding/design.md) · [验证记录](openspec/changes/archive/2026-12-25-add-client-media-control-binding/tasks.md)
 
 **依赖 C2 本机预览 与 媒体联调第 1 步（StreamRelay 单路协议互通）。** 用自研 Windows 客户端打通端到端真实发布与播放，不以 OBS / VLC 结果替代客户端验收。
 

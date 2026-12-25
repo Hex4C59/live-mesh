@@ -246,7 +246,7 @@ cmake --build client/build
 ctest --test-dir client/build --no-tests=error --output-on-failure
 ```
 
-[`client/CMakeLists.txt`](client/CMakeLists.txt) 首次配置从 `VCPKG_ROOT` 选择工具链。宿主工具和目标库默认都用 `x64-mingw-dynamic`。CTest 共 80 项，覆盖 1 项构建冒烟、11 项 RTP、14 项信令、8 项会话、7 项房间、9 项开关播、6 项观看授权、10 项麦位和 14 项互动测试。客户端的 WebSocket 传输使用系统 WinHTTP。目录索引见 [AGENTS.md](AGENTS.md)。
+[`client/CMakeLists.txt`](client/CMakeLists.txt) 首次配置从 `VCPKG_ROOT` 选择工具链。宿主工具和目标库默认都用 `x64-mingw-dynamic`。当前 CTest 共 114 项，覆盖构建冒烟、RTP、信令、会话、房间、开关播、观看授权、麦位、互动、C2 本机预览、C3 单路推拉流和 C1×C3 桥接测试。客户端的 WebSocket 传输使用系统 WinHTTP。目录索引见 [AGENTS.md](AGENTS.md)。
 
 ## 本机会话演示
 
@@ -263,6 +263,15 @@ if ($LASTEXITCODE) { throw '后台构建失败' }
 ```
 
 看到 `READY ws://127.0.0.1:8787/ws` 后再启动客户端。端口被占用时可改用 `-listen 127.0.0.1:0`，把实际输出的端点传给客户端。缺少凭据、凭据相同、地址非法或监听失败会以 `START_FAILED` 非零退出。
+
+### C1 × C3 自动推拉流（隔离单路联调）
+
+默认情况下客户端只跑业务控制面，推流/拉流需另开进程用 `--publish` / `--play` 手动启动。加上 `--auto-publish-base` / `--auto-play-base` 后，客户端根据会话事件自动启停对应媒体流：
+
+- 主播端传 `--auto-publish-base rtmp://127.0.0.1:1935/live`：场次进入 `PREPARING`/`LIVE` 时按 `<base>/<live_id>` 幂等启动 RTMP 推流，关播或离房立即停流。配合 `--video synthetic --audio synthetic` 可在无摄像头/麦克风环境下推送内置测试源。
+- 观众端传 `--auto-play-base http://127.0.0.1:8080/live`：收到观看授权后按 `<base>/<live_id>.flv` 自动拉流，同一 `(live_id, generation)` 不重复拉流；收到撤权、过期、关播或离房事件立即停止。可加 `--headless` 使用无窗口渲染并观察 `PLAY_STATS`（含 `auth_to_ready_ms`、`auth_to_first_frame_ms`）。
+
+对接真实 `StreamRelay` Origin 时，Go 后台需显式传入 `--media-provider=streamrelay`（默认仍为 `mock`），并可用 `--publish-base` / `--play-base`（或环境变量 `LIVEMESH_PUBLISH_BASE` / `LIVEMESH_PLAY_BASE`）覆盖默认的 `rtmp://127.0.0.1:1935/live` 与 `http://127.0.0.1:8080/live`。注意：StreamRelay v1 没有原生媒体鉴权与主动撤流接口，适配器对撤权请求返回拒绝、对 RTC 麦位返回不支持；该模式只用于隔离环境的单路互通，业务关播仍会立即结束场次并触发双端本地停流。
 
 **终端二 · Windows 客户端**　完成上面的 CMake 构建后，输入和 A 相同的测试值。
 

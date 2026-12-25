@@ -1,4 +1,5 @@
 #include "console.hpp"
+#include "media_control_ui.hpp"
 #include "preview_cli.hpp"
 #include "streaming_cli.hpp"
 
@@ -43,6 +44,8 @@ int main(int argc, char** argv) {
         livemesh::PreviewCliOptions preview_opts;
         livemesh::PublishCliOptions pub_opts;
         livemesh::PlayCliOptions play_opts;
+        std::string auto_publish_base;
+        std::string auto_play_base;
         std::string endpoint = "ws://127.0.0.1:8787/ws";
         std::optional<unsigned> count;
 
@@ -80,6 +83,10 @@ int main(int argc, char** argv) {
             } else if (arg == "--play") {
                 play_mode = true;
                 play_opts.http_flv_url = std::string(value);
+            } else if (arg == "--auto-publish-base") {
+                auto_publish_base = std::string(value);
+            } else if (arg == "--auto-play-base") {
+                auto_play_base = std::string(value);
             } else if (arg == "--video") {
                 preview_opts.video_spec = std::string(value);
                 pub_opts.video_spec = std::string(value);
@@ -117,7 +124,17 @@ int main(int argc, char** argv) {
         }
 
         livemesh::Console console;
-        livemesh::session::Run(endpoint, Credential(), count, stop, console);
+        if (!auto_publish_base.empty() || !auto_play_base.empty()) {
+            livemesh::AutoMediaOptions auto_opts;
+            auto_opts.bridge.publish_base = std::move(auto_publish_base);
+            auto_opts.bridge.play_base = std::move(auto_play_base);
+            auto_opts.publish_defaults = pub_opts;
+            auto_opts.play_defaults = play_opts;
+            livemesh::MediaControlUi ui(console, std::move(auto_opts));
+            livemesh::session::Run(endpoint, Credential(), count, stop, ui);
+        } else {
+            livemesh::session::Run(endpoint, Credential(), count, stop, console);
+        }
         std::cout << "CLOSED" << std::endl;
         return 0;
     } catch (const std::exception& ex) {

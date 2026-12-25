@@ -18,7 +18,9 @@
 | `AGENTS.md` | 文件 | 目录索引与后台约束 |
 | [`internal/`](internal/AGENTS.md) | 目录 | 会话、信令、房间、资料存储、可观测性与模拟媒体适配器，详见其内部 AGENTS.md |
 | [`cmd/loadgen/`](cmd/loadgen/AGENTS.md) | 目录 | M4 自研 Go 压测工具（外部 WebSocket + Protobuf v1 协议驱动与 SLO 报告），详见其内部 AGENTS.md |
-| `main.go` | 文件 | 选择进程内媒体及 RTC 模拟模式和模拟地址规则、装配房间查询、缓存订阅和独立的个人榜、场次热度榜存储、读取并校验持久房间资料和测试配置、监听回环地址、输出就绪信号与控制停机 |
+| `main.go` | 文件 | 选择媒体适配器（默认 `mock`，可选 `--media-provider=streamrelay`）及模拟地址规则、装配房间查询、缓存订阅和独立的个人榜、场次热度榜存储、读取并校验持久房间资料和测试配置、监听回环地址、输出就绪信号与控制停机 |
+| `media_factory.go` | 文件 | 按 `--media-provider` 装配 `adapters.Mock` 或 `adapters.StreamRelay`（含 `--publish-base` / `--play-base` 校验与环境变量回退） |
+| `media_factory_test.go` | 文件 | 验证 `selectMediaAdapter` 对 `mock` / `streamrelay` 的选择、非法基础地址和未知提供方拒绝（AC-118） |
 | `process_test.go` | 文件 | 通过 sessiontest 标签显式验证可选身份配置、升级限速提示、两个产品入口的生命周期、日志脱敏与停机计数 |
 | `room_test.go` | 文件 | sessiontest 驱动两个独立 Windows 客户端，核对成员变更、异常退出、重登及受控对端下的回复关联与超时 |
 | [`live_test.go`](live_test.go) | 文件 | sessiontest 验证双客户端开关播、跨场次隔离、断线重入、脱敏及受控对端下的错误与超时 |

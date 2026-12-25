@@ -20,6 +20,13 @@ import (
 	"github.com/Hex4C59/live-mesh/server/internal/roomstore"
 )
 
+func envOrDefault(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
+
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "room" {
 		if err := manageRoom(os.Args[2:]); err != nil {
@@ -33,6 +40,9 @@ func main() {
 	mode := flag.String("mock-media", adapters.Normal, "local simulation: normal, hold-ready, hold-revoke, deny-watch, deny-revoke")
 	format := flag.String("mock-address", "path", "mock address format: path or query")
 	rtc := flag.String("mock-rtc", "off", "local RTC simulation: off, normal, hold-grant, deny-grant, hold-revoke, deny-revoke")
+	mediaProvider := flag.String("media-provider", "mock", "media adapter provider: mock or streamrelay (isolated single-stream interop only)")
+	publishBase := flag.String("publish-base", envOrDefault("LIVEMESH_PUBLISH_BASE", "rtmp://127.0.0.1:1935/live"), "RTMP base URL for --media-provider=streamrelay")
+	playBase := flag.String("play-base", envOrDefault("LIVEMESH_PLAY_BASE", "http://127.0.0.1:8080/live"), "HTTP-FLV base URL for --media-provider=streamrelay")
 	instanceID := flag.String("instance-id", "", "multi-instance ID (enables M3 cluster mode when set with --nats-url)")
 	natsURL := flag.String("nats-url", os.Getenv("LIVEMESH_NATS_URL"), "NATS server URL for multi-instance mode")
 	leaseTTL := flag.Duration("lease-ttl", 6*time.Second, "room owner lease TTL in multi-instance mode")
@@ -41,9 +51,9 @@ func main() {
 	otelEndpoint := flag.String("otel-endpoint", os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT"), "OTLP/HTTP trace collector endpoint when -otel-mode=otlp")
 	loadtestUsers := flag.Int("loadtest-users", 0, "register N deterministic loopback-only loadtest viewers V0001..V<N> (default 0 disabled)")
 	flag.Parse()
-	media := adapters.Mock{Mode: *mode, Address: *format, RTC: *rtc}
-	if *rtc == "" || !media.Valid() {
-		fmt.Fprintln(os.Stderr, "START_FAILED invalid mock media mode or address format")
+	media, err := selectMediaAdapter(*mediaProvider, *mode, *format, *rtc, *publishBase, *playBase)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "START_FAILED", err)
 		os.Exit(1)
 	}
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
@@ -169,7 +179,7 @@ func main() {
 	if *stdin {
 		go func() { var input [1]byte; os.Stdin.Read(input[:]); stop() }()
 	}
-	logger.Info("simulated media", "mock_media", *mode, "mock_rtc", *rtc, "instance_id", *instanceID)
+	logger.Info("media adapter", "provider", *mediaProvider, "mock_media", *mode, "mock_rtc", *rtc, "instance_id", *instanceID)
 	fmt.Printf("READY ws://%s/ws\n", l.Addr())
 	if err := g.Serve(ctx, l); err != nil {
 		fmt.Fprintln(os.Stderr, "SERVE_FAILED", err)

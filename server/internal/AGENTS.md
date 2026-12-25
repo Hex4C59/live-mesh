@@ -13,7 +13,7 @@ Go 后台的内部实现。
 | [`roomstore/`](roomstore/AGENTS.md) | 目录 | PostgreSQL 房间资料初始化、读取和离线改名，详见其内部 AGENTS.md |
 | [`testdb/`](testdb/AGENTS.md) | 目录 | 仅供集成测试使用的 PostgreSQL 与 Redis 隔离环境，详见其内部 AGENTS.md |
 | `room/` | 目录 | 预置房间、成员、角色、场次、观看授权与麦位的串行管理，详见其内部 AGENTS.md |
-| [`adapters/`](adapters/AGENTS.md) | 目录 | 进程内模拟发布、观看、麦位、换发、就绪和撤权，详见其内部 AGENTS.md |
+| [`adapters/`](adapters/AGENTS.md) | 目录 | 进程内模拟发布/观看/麦位适配器，以及隔离单路 StreamRelay 联调适配器，详见其内部 AGENTS.md |
 | [`interaction/`](interaction/AGENTS.md) | 目录 | 实时弹幕、点赞计数、分批推送、按受理计分和查榜资格，详见其内部 AGENTS.md |
 | [`redisconfig/`](redisconfig/AGENTS.md) | 目录 | Redis 连接参数与独立访问预算，详见其内部 AGENTS.md |
 | [`ranking/`](ranking/AGENTS.md) | 目录 | 按场个人榜、分钟热度榜、批次去重与分别核账，详见其内部 AGENTS.md |

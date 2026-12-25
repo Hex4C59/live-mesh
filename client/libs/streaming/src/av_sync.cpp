@@ -11,6 +11,7 @@ void AvSyncEngine::Reset() {
     has_audio_clock_.store(false, std::memory_order_release);
     audio_pts_ms_.store(0, std::memory_order_relaxed);
     audio_wall_ms_.store(0, std::memory_order_relaxed);
+    has_auth_clock_.store(false, std::memory_order_release);
     auth_granted_at_ms_.store(-1, std::memory_order_relaxed);
     stream_ready_at_ms_.store(-1, std::memory_order_relaxed);
     first_frame_at_ms_.store(-1, std::memory_order_relaxed);
@@ -25,9 +26,17 @@ std::int64_t AvSyncEngine::ElapsedMs() const {
 }
 
 void AvSyncEngine::MarkAuthGranted() {
-    std::int64_t expected = -1;
-    auth_granted_at_ms_.compare_exchange_strong(expected, ElapsedMs(),
-                                                  std::memory_order_acq_rel);
+    bool expected = false;
+    if (has_auth_clock_.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+        auth_granted_at_ms_.store(ElapsedMs(), std::memory_order_release);
+    }
+}
+
+void AvSyncEngine::MarkAuthGrantedOffsetMs(std::int64_t offset_ms) {
+    bool expected = false;
+    if (has_auth_clock_.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+        auth_granted_at_ms_.store(ElapsedMs() + offset_ms, std::memory_order_release);
+    }
 }
 
 void AvSyncEngine::MarkStreamReady() {
@@ -82,9 +91,20 @@ SyncDecision AvSyncEngine::EvaluateVideo(std::int64_t video_pts_ms) {
 
 TimingMetrics AvSyncEngine::GetMetrics() const {
     TimingMetrics m;
-    m.auth_granted_at_ms = auth_granted_at_ms_.load(std::memory_order_relaxed);
+    m.auth_granted_recorded = has_auth_clock_.load(std::memory_order_acquire);
+    if (m.auth_granted_recorded) {
+        m.auth_granted_at_ms = auth_granted_at_ms_.load(std::memory_order_acquire);
+    }
     m.stream_ready_at_ms = stream_ready_at_ms_.load(std::memory_order_relaxed);
     m.first_frame_at_ms = first_frame_at_ms_.load(std::memory_order_relaxed);
+    if (m.auth_granted_recorded) {
+        if (m.stream_ready_at_ms >= 0) {
+            m.auth_to_ready_ms = m.stream_ready_at_ms - m.auth_granted_at_ms;
+        }
+        if (m.first_frame_at_ms >= 0) {
+            m.auth_to_first_frame_ms = m.first_frame_at_ms - m.auth_granted_at_ms;
+        }
+    }
     if (m.first_frame_at_ms >= 0) {
         m.ttff_ms = (m.stream_ready_at_ms >= 0)
                         ? std::max<std::int64_t>(0, m.first_frame_at_ms - m.stream_ready_at_ms)
