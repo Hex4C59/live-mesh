@@ -79,7 +79,9 @@ TEST_F(WatchTest, GrantAC02AC19) {
     auto initial = push(pb::WATCH_REQUESTING);
     EXPECT_NO_THROW(receive(initial));
     auto granted = push(pb::WATCH_GRANTED, 1, 2);
-    EXPECT_NO_THROW(receive(granted));
+    auto ev = receive(granted);
+    EXPECT_EQ(ev.kind, Kind::WatchUpdate);
+    EXPECT_EQ(ev.watch.access, "private-access");
     EXPECT_EQ(receive(granted).kind, Kind::Ignored);
 }
 

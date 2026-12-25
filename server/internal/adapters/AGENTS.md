@@ -1,6 +1,6 @@
 # AGENTS.md (`server/internal/adapters/`)
 
-本目录实现媒体适配器：默认的进程内媒体模拟器，以及仅用于隔离单路互通联调的 `StreamRelay` 适配器，接收房间业务操作并返回结果。
+本目录实现媒体适配器：默认的进程内媒体模拟器 `Mock`，以及对接上游 StreamRelay 的 `StreamRelay` 适配器（支持鉴权模式的真实票据、就绪轮询与主动撤权），接收房间业务操作并返回结果。
 
 ## 目录与文件说明
 
@@ -9,10 +9,11 @@
 | `AGENTS.md` | 文件 | 目录索引与约束 |
 | [`mock_test.go`](mock_test.go) | 文件 | 验证RTC 能力、连麦授权、两种地址、代次换发、撤销先到、接入与就绪的顺序、未决操作隔离及停机取消 |
 | [`mock.go`](mock.go) | 文件 | 本机模拟发布、观看与嘉宾连麦接入、换发、就绪和撤权，可选扣留指定结果 |
-| [`streamrelay.go`](streamrelay.go) | 文件 | 隔离单路 StreamRelay 适配器：派生 RTMP 推流与 HTTP-FLV 拉流基础地址、发出发布/观看授权与就绪事件；上游 v1 无原生媒体鉴权/撤权与 RTC，撤权回 `RevokeDenied`、麦位回 `MicDenied` |
-| [`streamrelay_test.go`](streamrelay_test.go) | 文件 | 验证 `StreamRelay` 适配器的单路地址派生、授权/就绪顺序及撤权/RTC 能力边界（AC-112） |
+| [`streamrelay.go`](streamrelay.go) | 文件 | StreamRelay 适配器：配置控制 URL/令牌时签发不透明票据、登记/撤销票据、异步轮询真实 `ready`（超时 `PublishDenied`）、换发撤旧与整场/单观众撤权；未配置控制参数时保留隔离单路地址派生行为；RTC 麦位回 `MicDenied` |
+| [`streamrelay_test.go`](streamrelay_test.go) | 文件 | 验证未启用控制参数时 `StreamRelay` 的单路地址派生、授权/就绪顺序及撤权/RTC 能力边界（AC-112） |
+| [`streamrelay_control_test.go`](streamrelay_control_test.go) | 文件 | 以可控 HTTP 桩验证真实票据登记/换发/撤权、就绪轮询与超时、控制失败与撤权取消（AC-119～AC-128） |
 
 ## 模块约束
 
 - `mock.go` 仅模拟发布、观看与嘉宾连麦接入、换发、就绪和撤权，不部署、代理或转发真实媒体。等待中的操作不能阻塞后续请求。事件投递须响应取消，停机不依赖剩余结果到达。
-- `streamrelay.go` 只允许业务层通过 `room.Media` 接口和外部基础 URL 与其交互；不得依赖 StreamRelay 内部流键规则、节点拓扑或源码，也不宣称已具备上游主动撤流能力。
+- `streamrelay.go` 只允许业务层通过 `room.Media` 接口和外部基础 URL / 控制接口交互；不得跨目录引用上游源码。票据状态只在 `Run` 内串行维护，发布轮询在独立 goroutine 中执行并随 `ctx` 或本场撤权取消；票据与控制令牌不得进入 `Reference`、日志或公开消息。

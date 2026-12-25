@@ -6,15 +6,15 @@ Windows 控制台客户端入口，产出 `live_mesh_client`。当前负责启�
 
 | 名称 | 类型 | 作用说明 |
 | :--- | :--- | :--- |
-| `main.cpp` | 文件 | 解析回环地址、临时凭据、心跳次数、`--preview` / `--publish` / `--play` / `--auto-publish-base` / `--auto-play-base` 参数，管理控制台退出 |
+| `main.cpp` | 文件 | 解析回环地址、临时凭据、心跳次数、`--preview` / `--publish` / `--play` / `--auto-publish-base` / `--auto-play-base` / `--auto-access` 参数，管理控制台退出 |
 | `console.hpp` | 文件 | 会话界面实现与控制台输入缓冲 |
-| `console.cpp` | 文件 | 非阻塞读取 Windows 控制台或管道命令，以 UTF-8 展示重连尝试、补发范围、快照、房间资料、成员、场次、观看授权、模拟麦位、弹幕、点赞增量与总数、互动回执、保护档位与恢复、场次热度、本场排名与本人名次及脱敏的操作结果 |
+| `console.cpp` | 文件 | 非阻塞读取 Windows 控制台或管道命令，以 UTF-8 展示重连尝试、补发范围、快照、房间资料、成员、场次、观看授权（私发授权显示 `ACCESS_GRANTED`，不输出凭据）、模拟麦位、弹幕、点赞增量与总数、互动回执、保护档位与恢复、场次热度、本场排名与本人名次及脱敏的操作结果 |
 | `preview_cli.hpp` | 文件 | C2 离线本机预览命令行选项与入口声明 |
 | `preview_cli.cpp` | 文件 | C2 离线本机预览交互命令循环（设备枚举、切源、静音、监听、统计、启停） |
 | `streaming_cli.hpp` | 文件 | C3 单路推拉流（`--publish` / `--play`）命令行选项（含后台 `ignore_stdin` 与 `auth_granted_steady_ms`）与入口声明 |
 | `streaming_cli.cpp` | 文件 | C3 单路 RTMP 推流与 HTTP-FLV 拉流（支持后台免 stdin 周期输出 `PUBLISH_STATS` / `PLAY_STATS` 及 `auth_to_ready_ms` / `auth_to_first_frame_ms` 三段计时） |
-| `media_bridge.hpp` / `.cpp` | 文件 | C1 × C3 纯状态机桥接层（`MediaController` 接口、`MediaControlBridge` 幂等与代次隔离、真实枚举大小写/`NONE` 撤权归一化与成员身份缓存、URL 派生） |
-| `media_control_ui.hpp` / `.cpp` | 文件 | 装饰 `Console` 的运行期控制器（`LiveMediaController`、`MediaControlUi`），通过 `--auto-publish-base` / `--auto-play-base` 启用并传递真实授权时间戳 |
+| `media_bridge.hpp` / `.cpp` | 文件 | C1 × C3 纯状态机桥接层（`MediaController` 接口、`MediaControlBridge` 幂等与代次隔离、真实枚举大小写/`NONE` 撤权归一化与成员身份缓存、`RedactUrl` 脱敏、`use_access_urls` 下发 URL 模式或 `BuildPublishUrl`/`BuildPlayUrl` 模拟派生） |
+| `media_control_ui.hpp` / `.cpp` | 文件 | 装饰 `Console` 的运行期控制器（`LiveMediaController`、`MediaControlUi`），通过 `--auto-access`（服务端下发 URL）或 `--auto-publish-base` / `--auto-play-base`（模拟派生）启用并传递真实授权时间戳 |
 
 ## 模块约束
 

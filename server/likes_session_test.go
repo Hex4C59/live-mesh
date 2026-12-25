@@ -79,7 +79,7 @@ func TestLikeWindowsAC01AC02AC05AC15AC16AC23AC25(t *testing.T) {
 	for _, p := range all {
 		p.expect(t, "LIVE id=L2 phase=PREPARING")
 	}
-	a.expect(t, "MOCK_ACCESS_GRANTED")
+	a.expect(t, "ACCESS_GRANTED")
 	for _, p := range all {
 		p.expect(t, "LIVE id=L2 phase=LIVE", "LIKES live=L2 total=0")
 	}

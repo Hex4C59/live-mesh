@@ -48,6 +48,15 @@ std::string BuildPlayUrl(std::string_view base, std::string_view live_id) {
     return TrimTrailingSlashes(base) + "/" + key;
 }
 
+std::string RedactUrl(std::string_view url) {
+    const std::size_t qpos = url.find('?');
+    const std::size_t hpos = url.find('#');
+    std::size_t end = url.size();
+    if (qpos != std::string_view::npos && qpos < end) end = qpos;
+    if (hpos != std::string_view::npos && hpos < end) end = hpos;
+    return std::string(url.substr(0, end));
+}
+
 MediaControlBridge::MediaControlBridge(MediaBridgeConfig config, MediaController& controller)
     : config_(std::move(config)), controller_(controller) {}
 
@@ -104,9 +113,21 @@ void MediaControlBridge::StopAll(const std::string& reason) {
     local_started_live_ = false;
 }
 
-void MediaControlBridge::ReconcilePublish(const session::View& view) {
-    if (config_.publish_base.empty()) return;
+void MediaControlBridge::StartPublishFor(const std::string& live_id) {
+    std::string url;
+    if (config_.use_access_urls) {
+        if (publish_access_.empty() || publish_access_live_ != live_id) return;
+        url = publish_access_;
+    } else {
+        if (config_.publish_base.empty()) return;
+        url = BuildPublishUrl(config_.publish_base, live_id);
+    }
+    active_publish_live_ = live_id;
+    controller_.OnAuthGranted(live_id, 0);
+    controller_.StartPublish(live_id, url);
+}
 
+void MediaControlBridge::ReconcilePublish(const session::View& view) {
     const auto& live = view.live;
     if (!view.self.empty()) {
         for (const auto& m : view.members) {
@@ -127,14 +148,16 @@ void MediaControlBridge::ReconcilePublish(const session::View& view) {
     if (!IsActivePhase(live.phase)) return;
 
     if (active_publish_live_ == live.id) {
-        return;  // Idempotent for duplicate Live / Snapshot updates.
+        return;
+    }
+    if (config_.use_access_urls) {
+        StartPublishFor(live.id);
+        return;
     }
     if (!active_publish_live_.empty()) {
         StopPublishIfActive("live_switched");
     }
-    active_publish_live_ = live.id;
-    controller_.OnAuthGranted(live.id, 0);
-    controller_.StartPublish(live.id, BuildPublishUrl(config_.publish_base, live.id));
+    StartPublishFor(live.id);
 }
 
 void MediaControlBridge::ReconcilePlayOnLive(const session::View& view) {
@@ -154,8 +177,8 @@ void MediaControlBridge::ReconcilePlayOnLive(const session::View& view) {
     }
 }
 
-void MediaControlBridge::HandleWatchUpdate(const session::Watch& watch) {
-    if (config_.play_base.empty() || watch.live.empty()) return;
+void MediaControlBridge::HandleWatchUpdate(const session::Watch& watch, bool deliver_access) {
+    if (watch.live.empty()) return;
 
     const bool same_live = (!active_play_live_.empty() && active_play_live_ == watch.live);
     const bool same_highest_live = (!highest_play_live_.empty() && highest_play_live_ == watch.live);
@@ -164,7 +187,7 @@ void MediaControlBridge::HandleWatchUpdate(const session::Watch& watch) {
     const bool has_revoke = !revoke.empty() && revoke != "NONE" && revoke != "FAILED" &&
                             revoke != "CANCELLED";
     if (same_highest_live && watch.generation > 0 && watch.generation < highest_play_generation_) {
-        return;  // Reject stale generation updates for the same live session (even after revoke).
+        return;
     }
 
     const bool revoked = has_revoke || state == "REVOKED" || state == "DENIED" ||
@@ -182,8 +205,18 @@ void MediaControlBridge::HandleWatchUpdate(const session::Watch& watch) {
     const bool authorized = (state == "GRANTED" || state == "READY");
     if (!authorized) return;
 
-    if (same_live && watch.generation == active_play_generation_) {
-        return;  // Idempotent for identical (live_id, generation).
+    std::string target;
+    if (config_.use_access_urls) {
+        if (!deliver_access || watch.access.empty()) return;
+        target = watch.access;
+    } else {
+        if (config_.play_base.empty()) return;
+        target = BuildPlayUrl(config_.play_base, watch.live);
+    }
+
+    if (same_live && watch.generation == active_play_generation_ &&
+        (!config_.use_access_urls || active_play_url_ == target)) {
+        return;
     }
     if (!active_play_live_.empty()) {
         StopPlayIfActive(same_live ? "generation_renewed" : "live_switched");
@@ -191,11 +224,11 @@ void MediaControlBridge::HandleWatchUpdate(const session::Watch& watch) {
 
     active_play_live_ = watch.live;
     active_play_generation_ = watch.generation;
+    active_play_url_ = target;
     highest_play_live_ = watch.live;
     highest_play_generation_ = watch.generation;
     controller_.OnAuthGranted(watch.live, watch.generation);
-    controller_.StartPlay(watch.live, watch.generation,
-                          BuildPlayUrl(config_.play_base, watch.live));
+    controller_.StartPlay(watch.live, watch.generation, target);
 }
 
 void MediaControlBridge::OnEvent(const session::Event& event) {
@@ -205,6 +238,13 @@ void MediaControlBridge::OnEvent(const session::Event& event) {
         case session::Kind::Joined:
             ReconcilePublish(event.view);
             ReconcilePlayOnLive(event.view);
+            break;
+        case session::Kind::Access:
+            if (config_.use_access_urls && !event.access.empty() && !event.view.live.id.empty()) {
+                publish_access_ = event.access;
+                publish_access_live_ = event.view.live.id;
+                StartPublishFor(publish_access_live_);
+            }
             break;
         case session::Kind::WatchUpdate:
             HandleWatchUpdate(event.watch);

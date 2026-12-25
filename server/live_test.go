@@ -27,7 +27,7 @@ func TestLivePreparingAC03AC19(t *testing.T) {
 	a.send(t, "start")
 	a.expect(t, "OP start L1 P1 PROCESSING", "live-1")
 	a.expect(t, "LIVE id=L1 phase=PREPARING", "revision=1")
-	a.expect(t, "MOCK_ACCESS_GRANTED")
+	a.expect(t, "ACCESS_GRANTED")
 	b.send(t, "join 1001")
 	b.expect(t, "JOINED room-1", "self=B", "phase=PREPARING", "id=L1")
 	a.expect(t, "SNAPSHOT", "revision=2 count=2")
@@ -66,7 +66,7 @@ func TestLiveNormalAC03AC06AC07(t *testing.T) {
 	for _, p := range []*console{a, b} {
 		p.expect(t, "LIVE id=L1 phase=PREPARING", "revision=1")
 	}
-	a.expect(t, "MOCK_ACCESS_GRANTED")
+	a.expect(t, "ACCESS_GRANTED")
 	for _, p := range []*console{a, b} {
 		p.expect(t, "LIVE id=L1 phase=LIVE", "revision=2")
 	}
@@ -120,7 +120,7 @@ func TestLiveRestartAC12AC13AC14AC15AC23(t *testing.T) {
 		for _, p := range []*console{a, b} {
 			p.expect(t, "LIVE id="+scene.id+" phase=PREPARING", scene.preparing)
 		}
-		a.expect(t, "MOCK_ACCESS_GRANTED")
+		a.expect(t, "ACCESS_GRANTED")
 		for _, p := range []*console{a, b} {
 			p.expect(t, "LIVE id="+scene.id+" phase=LIVE", scene.live)
 		}
@@ -195,7 +195,7 @@ func TestLiveReconnectAC16AC17(t *testing.T) {
 				a.send(t, "start")
 				a.expect(t, "OP start L1 P1 PROCESSING")
 				a.expect(t, "LIVE id=L1 phase=PREPARING")
-				a.expect(t, "MOCK_ACCESS_GRANTED")
+				a.expect(t, "ACCESS_GRANTED")
 				if b != nil {
 					b.expect(t, "LIVE id=L1 phase=PREPARING")
 				}

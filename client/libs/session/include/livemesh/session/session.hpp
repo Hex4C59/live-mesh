@@ -58,10 +58,11 @@ struct Broadcast {
 struct Receipt {
     std::string kind, live, operation, status, reason;
 };
-// Public display data only. The simulated access value never leaves Receive.
+// Public display fields plus private per-grant access (set only on fresh private grants).
 struct Watch {
     std::string id, live, state, reason, revoke, revoke_reason;
     std::uint64_t generation = 0, revision = 0;
+    std::string access{};
 };
 struct Mic {
     std::string id, live, user, state, reason, revoke, revoke_reason;
@@ -180,6 +181,7 @@ struct Event {
     std::string recovery{};
     std::string command_id{};
     CommandResultInfo command_result{};
+    std::string access{};
 };
 
 class Session {

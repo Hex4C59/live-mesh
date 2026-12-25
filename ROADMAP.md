@@ -219,5 +219,5 @@ Go 负责计分，使用 Redis 有序集合（ZSet）异步批写，按目标榜
 真实联调按提供方公开能力推进。分别记录双方版本、环境、实际操作和失败原因。模拟适配器、通用播放器和 Windows 客户端各自留证。
 
 1. **单路互通**　待 StreamRelay M1 就绪，先独立验证 OBS 推送 H.264/AAC 和 HTTP-FLV 播放。再经 LiveMesh 适配器获取地址，验证中途加入、首帧、断流和重新开播。只有地址时限定为隔离环境互通测试。
-2. **真实业务授权**　仅在上游支持对应能力时验证媒体凭据、就绪确认和撤权。分别记录未经授权的连接被拒绝、关播后实际停流及旧凭据失效。记录双方版本和缺失项。
+2. **真实业务授权（已验收）**　对接 StreamRelay 访问控制（`--media-control-url`/`--media-control-token`），已实现媒体凭据签发与校验、基于真实 `ready` 的就绪确认、单观众与整场主动撤权；已实测未授权/旧票据返回 403、关播后上游实际停流、换发撤旧与日志脱敏。现行规格见 [real-media-authorization](openspec/specs/real-media-authorization/spec.md)，联调记录见[归档记录](openspec/changes/archive/2026-12-25-add-real-media-authorization/tasks.md)；RTC 连麦仍缺上游能力。
 3. **客户端与连麦**　从测试图和测试音过渡到真实或虚拟设备。接入支持 RTC 的服务后验证四开、四宫格、设备混选、静音、下麦、满麦位时仍可观看，以及音画同步。服务端合流、转发和分发由外部提供。

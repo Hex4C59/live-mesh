@@ -31,7 +31,7 @@ void LiveMediaController::StartPublish(const std::string& live_id, const std::st
     // Background auto-publish runs until StopPublish sets pub_stop_ (never steal stdin).
     run_opts.duration_ms = 0;
     run_opts.ignore_stdin = true;
-    std::cout << "MEDIA_PUBLISH_START live=" << live_id << " url=" << target_url << std::endl;
+    std::cout << "MEDIA_PUBLISH_START live=" << live_id << " url=" << RedactUrl(target_url) << std::endl;
     pub_thread_ = std::thread([this, run_opts]() {
         (void)RunPublishStream(run_opts, pub_stop_);
     });
@@ -62,7 +62,7 @@ void LiveMediaController::StartPlay(const std::string& live_id, std::uint64_t ge
     run_opts.ignore_stdin = true;
     run_opts.auth_granted_steady_ms = last_auth_steady_ms_.load(std::memory_order_relaxed);
     std::cout << "MEDIA_PLAY_START live=" << live_id << " gen=" << generation
-              << " url=" << target_url << std::endl;
+              << " url=" << RedactUrl(target_url) << std::endl;
     play_thread_ = std::thread([this, run_opts]() {
         (void)RunPlayStream(run_opts, play_stop_);
     });

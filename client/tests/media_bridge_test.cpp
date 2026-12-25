@@ -68,6 +68,38 @@ session::Event MakeWatchEvent(const std::string& live_id, std::uint64_t gen,
 
 }  // namespace
 
+TEST(MediaBridgeAccessTest, UsesDeliveredAccessAndRedactsQueryAC126) {
+    const std::string redacted = RedactUrl("http://127.0.0.1:8080/live/L1.flv?token=topsecret");
+    EXPECT_EQ(redacted, "http://127.0.0.1:8080/live/L1.flv");
+
+    FakeMediaController fake;
+    MediaBridgeConfig cfg;
+    cfg.use_access_urls = true;
+    MediaControlBridge bridge(cfg, fake);
+
+    bridge.OnEvent(MakeLiveEvent(session::Kind::Live, "hostA", true, "L1", "PREPARING"));
+    EXPECT_FALSE(bridge.publishing());
+    bridge.OnEvent(MakeLiveEvent(session::Kind::Live, "hostA", true, "L1", "LIVE"));
+
+    session::Event access_ev = MakeLiveEvent(session::Kind::Access, "hostA", true, "L1", "PREPARING");
+    access_ev.access = "rtmp://127.0.0.1:1935/live/L1?token=pubticket";
+    bridge.OnEvent(access_ev);
+    EXPECT_TRUE(bridge.publishing());
+    bool saw_delivered_pub = false;
+    for (const auto& c : fake.calls) {
+        if (c.kind == "start_pub" && c.detail == access_ev.access) saw_delivered_pub = true;
+    }
+    EXPECT_TRUE(saw_delivered_pub);
+
+    bridge.OnEvent(MakeWatchEvent("L1", 1, "GRANTED"));
+    EXPECT_FALSE(bridge.playing());
+    auto watch_ev = MakeWatchEvent("L1", 1, "GRANTED");
+    watch_ev.watch.access = "http://127.0.0.1:8080/live/L1.flv?token=watchticket";
+    bridge.OnEvent(watch_ev);
+    EXPECT_TRUE(bridge.playing());
+    EXPECT_EQ(fake.calls.back().detail, watch_ev.watch.access);
+}
+
 // AC-113: Host Live preparing/live starts publish once per live_id; closing/ended/Left stops it.
 TEST(MediaControlBridgeTest, HostPublishLifecycleIdempotentAC113) {
     FakeMediaController fake;

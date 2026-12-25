@@ -12,12 +12,12 @@
 | `include/livemesh/streaming/av_sync.hpp` | 文件 | 音频主时钟 A/V 同步引擎与三段独立 TTFF 计时器（支持外部 C1 授权偏移 `MarkAuthGrantedOffsetMs` 与独立打点标志位） |
 | `include/livemesh/streaming/mf_codec.hpp` | 文件 | Media Foundation MFT H.264/AAC 编码器与解码器封装 |
 | `include/livemesh/streaming/rtmp_publisher.hpp` | 文件 | Winsock2 RTMP URL 解析与推流客户端 |
-| `include/livemesh/streaming/http_flv_player.hpp` | 文件 | Winsock2 HTTP-FLV URL 解析与拉流客户端（含退避重连） |
+| `include/livemesh/streaming/http_flv_player.hpp` | 文件 | Winsock2 HTTP-FLV URL 解析与拉流客户端（含退避重连、401/403 认证失败停止重连与 `AuthFailed` 状态） |
 | `src/flv.cpp` | 文件 | FLV 封装/解封装与边界校验实现 |
 | `src/av_sync.cpp` | 文件 | 音频主时钟同步与统计实现 |
 | `src/mf_codec.cpp` | 文件 | Media Foundation H.264/AAC MFT 编解码实现 |
 | `src/rtmp_publisher.cpp` | 文件 | RTMP 握手、命令交互与音视频分块发送实现 |
-| `src/http_flv_player.cpp` | 文件 | HTTP/1.1 Chunked 解码与 FLV 断流重连实现 |
+| `src/http_flv_player.cpp` | 文件 | HTTP/1.1 Chunked 解码与 FLV 断流重连实现（401/403 终止重连） |
 
 ## 模块约束
 

@@ -295,6 +295,47 @@ TEST(ClientSingleStreamTest, RtmpPublisherLoopbackHandshakeAndSendAC107) {
     EXPECT_GT(server_total_bytes.load(), 1536U);
 }
 
+TEST(ClientSingleStreamTest, HttpFlvPlayerStopsReconnectOn401And403AC127) {
+    for (int status : {401, 403}) {
+        ScopedTestWsa wsa;
+        std::uint16_t port = 0;
+        SOCKET listener = BindLoopback(port);
+        ASSERT_NE(listener, INVALID_SOCKET);
+
+        std::atomic<int> accepted{0};
+        std::atomic<bool> done{false};
+        std::thread server([&]() {
+            while (!done.load()) {
+                SOCKET c = accept(listener, nullptr, nullptr);
+                if (c == INVALID_SOCKET) break;
+                accepted.fetch_add(1);
+                char buf[1024];
+                (void)recv(c, buf, sizeof(buf), 0);
+                const std::string resp = "HTTP/1.1 " + std::to_string(status) +
+                    " Forbidden\r\nContent-Length: 9\r\nConnection: close\r\n\r\ndenied\n";
+                (void)send(c, resp.data(), static_cast<int>(resp.size()), 0);
+                closesocket(c);
+            }
+        });
+
+        HttpFlvPlayer player;
+        const auto st = player.Start(MakeUrl("http", "127.0.0.1", port, "/live/demo.flv?token=expired"),
+                                     [](const FlvTag&) {});
+        ASSERT_TRUE(st.ok());
+        std::this_thread::sleep_for(std::chrono::milliseconds(900));
+        player.Stop();
+        done.store(true);
+        closesocket(listener);
+        server.join();
+
+        const auto stats = player.GetStats();
+        EXPECT_TRUE(stats.auth_failed);
+        EXPECT_EQ(stats.http_status, status);
+        EXPECT_EQ(accepted.load(), 1);
+        EXPECT_EQ(stats.reconnect_count, 0U);
+    }
+}
+
 // AC-108: HTTP-FLV Chunked pull & automatic reconnect after disconnect.
 TEST(ClientSingleStreamTest, HttpFlvPlayerChunkedAndReconnectAC108) {
     const std::string host = "127.0.0.1";

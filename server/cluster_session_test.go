@@ -215,7 +215,7 @@ func TestMultiInstanceCrossGatewayFlowAC79AC80AC82AC86(t *testing.T) {
 	a.send(t, "start")
 	a.expect(t, "OP start L1 P1 PROCESSING")
 	a.expect(t, "LIVE id=L1 phase=PREPARING")
-	a.expect(t, "MOCK_ACCESS_GRANTED")
+	a.expect(t, "ACCESS_GRANTED")
 	a.expect(t, "LIVE id=L1 phase=LIVE")
 
 	b := startConsole(t, ctx, i2.wsURL, secondToken)
@@ -311,7 +311,7 @@ func TestMultiInstanceGatewayCrashRecoveryAC83(t *testing.T) {
 	a.send(t, "start")
 	a.expect(t, "OP start L1 P1 PROCESSING")
 	a.expect(t, "LIVE id=L1 phase=PREPARING")
-	a.expect(t, "MOCK_ACCESS_GRANTED")
+	a.expect(t, "ACCESS_GRANTED")
 	a.expect(t, "LIVE id=L1 phase=LIVE")
 
 	b := startConsole(t, ctx, i2.wsURL, secondToken)

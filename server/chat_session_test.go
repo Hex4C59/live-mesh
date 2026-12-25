@@ -73,7 +73,7 @@ func TestChatWindowsAC01AC02AC06AC11AC18AC23AC25(t *testing.T) {
 	for _, p := range []*console{a, b, c} {
 		p.expect(t, "LIVE id=L2 phase=PREPARING")
 	}
-	a.expect(t, "MOCK_ACCESS_GRANTED")
+	a.expect(t, "ACCESS_GRANTED")
 	for _, p := range []*console{a, b, c} {
 		p.expect(t, "LIVE id=L2 phase=LIVE")
 	}

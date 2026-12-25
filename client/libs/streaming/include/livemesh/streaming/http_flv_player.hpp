@@ -26,6 +26,8 @@ struct HttpFlvPlayerStats {
     std::uint64_t bytes_received = 0;
     std::uint64_t video_tags = 0;
     std::uint64_t audio_tags = 0;
+    bool auth_failed = false;
+    int http_status = 0;
 };
 
 // Minimal Winsock2 HTTP-FLV client supporting Chunked transfer decoding,
@@ -47,6 +49,7 @@ public:
     void Stop();
 
     HttpFlvPlayerStats GetStats() const;
+    bool AuthFailed() const;
 
 private:
     struct Impl;

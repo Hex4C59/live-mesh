@@ -24,12 +24,15 @@ public:
 struct MediaBridgeConfig {
     std::string publish_base{};
     std::string play_base{};
+    // When true, start media only from server-delivered access URLs (never derive).
+    bool use_access_urls = false;
 
-    bool enabled() const { return !publish_base.empty() || !play_base.empty(); }
+    bool enabled() const { return !publish_base.empty() || !play_base.empty() || use_access_urls; }
 };
 
 std::string BuildPublishUrl(std::string_view base, std::string_view live_id);
 std::string BuildPlayUrl(std::string_view base, std::string_view live_id);
+std::string RedactUrl(std::string_view url);
 
 // Pure state machine translating C1 session::Event updates into idempotent C3 media actions.
 // Keeps livemesh_session completely decoupled from media/streaming libraries.
@@ -53,9 +56,10 @@ private:
     bool IsStoppedPhase(std::string_view phase) const;
     void ReconcilePublish(const session::View& view);
     void ReconcilePlayOnLive(const session::View& view);
-    void HandleWatchUpdate(const session::Watch& watch);
+    void HandleWatchUpdate(const session::Watch& watch, bool deliver_access = true);
     void StopPublishIfActive(const std::string& reason);
     void StopPlayIfActive(const std::string& reason);
+    void StartPublishFor(const std::string& live_id);
 
     MediaBridgeConfig config_;
     MediaController& controller_;
@@ -64,8 +68,11 @@ private:
     std::string active_publish_live_{};
     std::string active_play_live_{};
     std::uint64_t active_play_generation_ = 0;
+    std::string active_play_url_{};
     std::string highest_play_live_{};
     std::uint64_t highest_play_generation_ = 0;
+    std::string publish_access_{};
+    std::string publish_access_live_{};
 };
 
 }  // namespace livemesh

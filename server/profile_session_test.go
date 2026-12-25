@@ -93,7 +93,7 @@ func startProfileLiveAt(t *testing.T, a, b *console, liveID, pubOp, watchID stri
 	a.send(t, "start")
 	a.expect(t, "OP start "+liveID+" "+pubOp+" PROCESSING")
 	a.expect(t, "LIVE id="+liveID+" phase=PREPARING")
-	a.expect(t, "MOCK_ACCESS_GRANTED")
+	a.expect(t, "ACCESS_GRANTED")
 	a.expect(t, "LIVE id="+liveID+" phase=LIVE")
 	b.expect(t, "LIVE id="+liveID+" phase=PREPARING")
 	b.expect(t, "LIVE id="+liveID+" phase=LIVE")

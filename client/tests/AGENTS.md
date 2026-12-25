@@ -16,8 +16,8 @@
 | `signaling_interop.cpp` | 文件 | Go 互通测试单独调用的二进制样例辅助程序，独立目标 `signaling_interop` |
 | [`live_test.cpp`](live_test.cpp) | 文件 | 场次回执、成员与心跳交错、重复推送、私有接入、非法消息及超时验证 |
 | [`interaction_test.cpp`](interaction_test.cpp) | 文件 | 弹幕与点赞的事件号、独立回执、并发等待、批次过滤与总数校正，保护状态、重试提示、双榜命令和热度窗口、并发超时与关联失效 |
-| `streaming_test.cpp` | 文件 | C3 FLV 封解包、MF H.264/AAC 编解码、RTMP/HTTP-FLV 回环、`AvSyncEngine` 三段 TTFF 与授权偏移（含 `-1ms` 哨兵边界）测试 |
-| `media_bridge_test.cpp` | 文件 | C1 × C3 `MediaControlBridge` 单测：开播/关播、授权/撤权、代次隔离、断线快照对账，以及真实会话字段形态（AC-113～AC-116） |
+| `streaming_test.cpp` | 文件 | C3 FLV 封解包、MF H.264/AAC 编解码、RTMP/HTTP-FLV 回环、401/403 停止重连（AC-127）、`AvSyncEngine` 三段 TTFF 与授权偏移（含 `-1ms` 哨兵边界）测试 |
+| `media_bridge_test.cpp` | 文件 | C1 × C3 `MediaControlBridge` 单测：开播/关播、授权/撤权、代次隔离、断线快照对账、下发 access URL 模式与 URL 脱敏（AC-113～AC-116、AC-126） |
 
 ## 模块约束
 

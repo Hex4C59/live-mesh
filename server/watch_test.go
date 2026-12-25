@@ -29,7 +29,7 @@ func startWatching(t *testing.T, ctx context.Context, format, mode string) (stri
 	a.send(t, "start")
 	a.expect(t, "OP start L1 P1 PROCESSING")
 	a.expect(t, "LIVE id=L1 phase=PREPARING")
-	a.expect(t, "MOCK_ACCESS_GRANTED")
+	a.expect(t, "ACCESS_GRANTED")
 	a.expect(t, "LIVE id=L1 phase=LIVE")
 	b := startConsole(t, ctx, url, secondToken)
 	b.send(t, "join 1001")
@@ -119,7 +119,7 @@ func TestWatchFaultsAC06AC14AC18AC20AC23(t *testing.T) {
 						for _, p := range []*console{a, b} {
 							p.expect(t, "LIVE id=L2 phase=PREPARING")
 						}
-						a.expect(t, "MOCK_ACCESS_GRANTED")
+						a.expect(t, "ACCESS_GRANTED")
 						for _, p := range []*console{a, b} {
 							p.expect(t, "LIVE id=L2 phase=LIVE")
 						}

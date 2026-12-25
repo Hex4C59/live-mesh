@@ -553,7 +553,9 @@ Event Session::Handle(const Envelope& msg, Time now) {
         if (!Connected() || msg.session_id() != id_ || (view_.room && msg.room_id() != view_.room))
             throw std::runtime_error("CORRELATION_MISMATCH");
         const auto& c = msg.watch_changed();
-        return WatchUpdate(DescribeWatch(c.status()), c.joined_revision());
+        Watch w = DescribeWatch(c.status());
+        w.access = c.access();
+        return WatchUpdate(std::move(w), c.joined_revision());
     }
     if (msg.has_command_result()) {
         const auto& cr = msg.command_result();
@@ -614,8 +616,10 @@ Event Session::Handle(const Envelope& msg, Time now) {
                 throw std::runtime_error("CORRELATION_MISMATCH");
             publishing_.clear();
             publish_operation_.clear();
-            // Local simulation only. Do not retain or display the opaque value.
-            return {Kind::Access};
+            // Pass the private publish access to the media bridge only; never store in View or logs.
+            Event ev{Kind::Access, {}, view_};
+            ev.access = a.access();
+            return ev;
         }
         if (msg.has_live_snapshot()) {
             if (msg.live_snapshot().revision() <= view_.live.revision) return {Kind::Ignored};

@@ -258,7 +258,7 @@ void Console::Present(const Event& e) {
                 << " revision=" << e.view.live.revision;
             break;
         case Kind::Access:
-            out << "MOCK_ACCESS_GRANTED";
+            out << "ACCESS_GRANTED";
             break;
         case Kind::WatchUpdate:
             out << "WATCH " << e.watch.id << " " << e.watch.live << " " << e.watch.state

@@ -46,6 +46,7 @@ int main(int argc, char** argv) {
         livemesh::PlayCliOptions play_opts;
         std::string auto_publish_base;
         std::string auto_play_base;
+        bool auto_access = false;
         std::string endpoint = "ws://127.0.0.1:8787/ws";
         std::optional<unsigned> count;
 
@@ -53,6 +54,10 @@ int main(int argc, char** argv) {
             const std::string_view arg = argv[i];
             if (arg == "--preview") {
                 preview_mode = true;
+                continue;
+            }
+            if (arg == "--auto-access") {
+                auto_access = true;
                 continue;
             }
             if (arg == "--headless") {
@@ -124,8 +129,9 @@ int main(int argc, char** argv) {
         }
 
         livemesh::Console console;
-        if (!auto_publish_base.empty() || !auto_play_base.empty()) {
+        if (auto_access || !auto_publish_base.empty() || !auto_play_base.empty()) {
             livemesh::AutoMediaOptions auto_opts;
+            auto_opts.bridge.use_access_urls = auto_access;
             auto_opts.bridge.publish_base = std::move(auto_publish_base);
             auto_opts.bridge.play_base = std::move(auto_play_base);
             auto_opts.publish_defaults = pub_opts;

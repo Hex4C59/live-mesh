@@ -271,7 +271,14 @@ if ($LASTEXITCODE) { throw '后台构建失败' }
 - 主播端传 `--auto-publish-base rtmp://127.0.0.1:1935/live`：场次进入 `PREPARING`/`LIVE` 时按 `<base>/<live_id>` 幂等启动 RTMP 推流，关播或离房立即停流。配合 `--video synthetic --audio synthetic` 可在无摄像头/麦克风环境下推送内置测试源。
 - 观众端传 `--auto-play-base http://127.0.0.1:8080/live`：收到观看授权后按 `<base>/<live_id>.flv` 自动拉流，同一 `(live_id, generation)` 不重复拉流；收到撤权、过期、关播或离房事件立即停止。可加 `--headless` 使用无窗口渲染并观察 `PLAY_STATS`（含 `auth_to_ready_ms`、`auth_to_first_frame_ms`）。
 
-对接真实 `StreamRelay` Origin 时，Go 后台需显式传入 `--media-provider=streamrelay`（默认仍为 `mock`），并可用 `--publish-base` / `--play-base`（或环境变量 `LIVEMESH_PUBLISH_BASE` / `LIVEMESH_PLAY_BASE`）覆盖默认的 `rtmp://127.0.0.1:1935/live` 与 `http://127.0.0.1:8080/live`。注意：StreamRelay v1 没有原生媒体鉴权与主动撤流接口，适配器对撤权请求返回拒绝、对 RTC 麦位返回不支持；该模式只用于隔离环境的单路互通，业务关播仍会立即结束场次并触发双端本地停流。
+对接真实 `StreamRelay` Origin 时，Go 后台需显式传入 `--media-provider=streamrelay`（默认仍为 `mock`），并可用 `--publish-base` / `--play-base`（或环境变量 `LIVEMESH_PUBLISH_BASE` / `LIVEMESH_PLAY_BASE`）覆盖默认的 `rtmp://127.0.0.1:1935/live` 与 `http://127.0.0.1:8080/live`。客户端传 `--auto-access` 时严格使用服务端私发的 `PublishAccess.access` / `WatchChanged.access` 建流，不自行拼接地址。
+
+**真实媒体授权与撤权（对接 StreamRelay 访问控制）**：StreamRelay 以 `--control-port <port> --control-token <secret>`（或环境变量 `STREAMRELAY_CONTROL_TOKEN`）启动后，Go 后台传入 `--media-control-url http://127.0.0.1:<port>` 与 `--media-control-token <secret>`（或 `LIVEMESH_MEDIA_CONTROL_URL` / `LIVEMESH_MEDIA_CONTROL_TOKEN`），即可启用真实业务授权：
+
+- 发布：`Publish` 由适配器生成 32 字节随机票据并登记到 StreamRelay（15 分钟有效），仅向主播私发 `PublishAccess.access`（`rtmp://.../live/<live_id>?token=...`），此时场次仍为 `PREPARING`；客户端推流产生视频配置与 IDR 后，适配器轮询到 `ready=true` 才发 `Ready` 进入 `LIVE`（默认 5 秒超时或上游失败发 `PublishDenied` 结束本场）。
+- 观看：`RequestWatch` / `RenewWatch` 生成 10 分钟有效的 `watch` 票据并私发带票据的 HTTP-FLV URL；换发时先签发新票据再撤销旧票据。
+- 撤权：`RevokeWatch` 撤销单个观看票据，仅断开目标观众；关播派发单个 `RevokeLive`，撤销本场发布票据与全部观看票据并由 StreamRelay 主动断开对应连接，按上游结果回 `Revoked` / `RevokeDenied`。客户端 HTTP-FLV 播放器收到 `401`/`403` 时停止自动重连并输出 `PLAY_AUTH_FAILED`。
+- 边界：RTC 麦位仍不支持（`MicDenied`）。未提供 `--media-control-url`/`--media-control-token` 时，`streamrelay` 适配器保留原有的无鉴权隔离单路行为；`mock` 适配器行为不变。终端输出中私发授权显示 `ACCESS_GRANTED`，`PUBLISH_STARTED`/`PLAY_STARTED`/`MEDIA_*_START` 输出不含查询参数的脱敏 URL，票据与控制令牌不进入日志。
 
 **终端二 · Windows 客户端**　完成上面的 CMake 构建后，输入和 A 相同的测试值。
 

@@ -1,6 +1,7 @@
 #include "streaming_cli.hpp"
 
 #include "console.hpp"
+#include "media_bridge.hpp"
 #include "livemesh/media/frame_pool.hpp"
 #include "livemesh/media/renderer.hpp"
 #include "livemesh/media/sources.hpp"
@@ -302,7 +303,7 @@ int RunPublishStream(const PublishCliOptions& opts, std::atomic_bool& stop_flag)
         }
     });
 
-    PrintOut("PUBLISH_STARTED url=" + opts.rtmp_url + " video=" + opts.video_spec +
+    PrintOut("PUBLISH_STARTED url=" + RedactUrl(opts.rtmp_url) + " video=" + opts.video_spec +
              " audio=" + opts.audio_spec + " bitrate=" + std::to_string(opts.bitrate_kbps) +
              "kbps");
 
@@ -507,7 +508,7 @@ int RunPlayStream(const PlayCliOptions& opts, std::atomic_bool& stop_flag) {
         }
     });
 
-    PrintOut("PLAY_STARTED url=" + opts.http_flv_url +
+    PrintOut("PLAY_STARTED url=" + RedactUrl(opts.http_flv_url) +
              " headless=" + (opts.headless ? "1" : "0"));
 
     const auto start_tp = std::chrono::steady_clock::now();
@@ -539,7 +540,12 @@ int RunPlayStream(const PlayCliOptions& opts, std::atomic_bool& stop_flag) {
     };
 
     auto last_play_report = start_tp;
+    bool auth_failed_exit = false;
     while (!stop_flag.load(std::memory_order_acquire) && !renderer->IsClosed()) {
+        if (player.AuthFailed()) {
+            auth_failed_exit = true;
+            break;
+        }
         if (opts.duration_ms > 0) {
             const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                                 std::chrono::steady_clock::now() - start_tp)
@@ -578,6 +584,10 @@ int RunPlayStream(const PlayCliOptions& opts, std::atomic_bool& stop_flag) {
     renderer->Stop();
 
     print_play_stats();
+    if (auth_failed_exit) {
+        PrintErr("PLAY_AUTH_FAILED status=" + std::to_string(player.GetStats().http_status));
+        return 2;
+    }
     PrintOut("PLAY_CLOSED");
     return 0;
 }

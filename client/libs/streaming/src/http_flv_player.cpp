@@ -178,6 +178,8 @@ struct HttpFlvPlayer::Impl {
     std::atomic<std::uint64_t> bytes_received{0};
     std::atomic<std::uint64_t> video_tags{0};
     std::atomic<std::uint64_t> audio_tags{0};
+    std::atomic<bool> auth_failed{false};
+    std::atomic<int> http_status{0};
 
     void SetSocket(SOCKET s) {
         std::lock_guard<std::mutex> lock(sock_mu);
@@ -253,6 +255,21 @@ struct HttpFlvPlayer::Impl {
 
             const std::string headers = header_buf.substr(0, header_end);
             const std::string first_line = headers.substr(0, headers.find("\r\n"));
+            std::uint64_t status_code = 0;
+            const std::size_t sp = first_line.find(' ');
+            if (sp != std::string::npos) {
+                std::string_view code_sv(first_line.data() + sp + 1,
+                                         std::min<std::size_t>(3, first_line.size() - sp - 1));
+                std::from_chars(code_sv.data(), code_sv.data() + code_sv.size(), status_code);
+            }
+            http_status.store(static_cast<int>(status_code), std::memory_order_relaxed);
+            if (status_code == 401 || status_code == 403) {
+                auth_failed.store(true, std::memory_order_release);
+                stop.store(true, std::memory_order_release);
+                CloseActiveSocket();
+                connected.store(false, std::memory_order_release);
+                break;
+            }
             if (first_line.find(" 200") == std::string::npos) {
                 CloseActiveSocket();
                 connected.store(false, std::memory_order_release);
@@ -329,6 +346,8 @@ media::MediaStatus HttpFlvPlayer::Start(const std::string& url,
     impl_->video_tags.store(0, std::memory_order_relaxed);
     impl_->audio_tags.store(0, std::memory_order_relaxed);
     impl_->reconnect_count.store(0, std::memory_order_relaxed);
+    impl_->auth_failed.store(false, std::memory_order_release);
+    impl_->http_status.store(0, std::memory_order_relaxed);
     impl_->stop.store(false, std::memory_order_release);
     impl_->worker = std::thread([this]() { impl_->RunLoop(); });
     return media::MediaStatus::Ok();
@@ -349,7 +368,13 @@ HttpFlvPlayerStats HttpFlvPlayer::GetStats() const {
         impl_->bytes_received.load(std::memory_order_relaxed),
         impl_->video_tags.load(std::memory_order_relaxed),
         impl_->audio_tags.load(std::memory_order_relaxed),
+        impl_->auth_failed.load(std::memory_order_acquire),
+        impl_->http_status.load(std::memory_order_relaxed),
     };
+}
+
+bool HttpFlvPlayer::AuthFailed() const {
+    return impl_->auth_failed.load(std::memory_order_acquire);
 }
 
 }  // namespace livemesh::streaming

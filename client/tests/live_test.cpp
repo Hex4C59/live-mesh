@@ -143,6 +143,7 @@ TEST_F(BroadcastTest, StartAC03AC06AC20) {
     EXPECT_EQ(live.view.live.phase, "PREPARING");
     auto e = feed(Access());
     EXPECT_EQ(e.kind, Kind::Access);
+    EXPECT_EQ(e.access, "secret-access");
     EXPECT_TRUE(e.error.empty());
     EXPECT_EQ(feed(Snapshot(2, pb::LIVE)).view.live.phase, "LIVE");
 }

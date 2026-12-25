@@ -519,7 +519,7 @@ func TestRankWindowsAC01AC04AC05AC08AC11AC19AC23(t *testing.T) {
 	for _, p := range all {
 		p.expect(t, "LIVE id=L2 phase=PREPARING")
 	}
-	a.expect(t, "MOCK_ACCESS_GRANTED")
+	a.expect(t, "ACCESS_GRANTED")
 	for _, p := range all {
 		p.expect(t, "LIVE id=L2 phase=LIVE")
 	}
@@ -742,7 +742,7 @@ func TestRecoveryRankAC29AC35AC39AC42(t *testing.T) {
 	a.send(t, "start")
 	a.expect(t, "OP start L2")
 	a.expect(t, "LIVE id=L2 phase=PREPARING")
-	a.expect(t, "MOCK_ACCESS_GRANTED")
+	a.expect(t, "ACCESS_GRANTED")
 	a.expect(t, "LIVE id=L2 phase=LIVE")
 	link.down.Close()
 	b.expect(t, "RECONNECTING")

@@ -43,6 +43,8 @@ func main() {
 	mediaProvider := flag.String("media-provider", "mock", "media adapter provider: mock or streamrelay (isolated single-stream interop only)")
 	publishBase := flag.String("publish-base", envOrDefault("LIVEMESH_PUBLISH_BASE", "rtmp://127.0.0.1:1935/live"), "RTMP base URL for --media-provider=streamrelay")
 	playBase := flag.String("play-base", envOrDefault("LIVEMESH_PLAY_BASE", "http://127.0.0.1:8080/live"), "HTTP-FLV base URL for --media-provider=streamrelay")
+	mediaControlURL := flag.String("media-control-url", os.Getenv("LIVEMESH_MEDIA_CONTROL_URL"), "loopback control URL for StreamRelay media authorization")
+	mediaControlToken := flag.String("media-control-token", os.Getenv("LIVEMESH_MEDIA_CONTROL_TOKEN"), "X-Control-Token for StreamRelay media authorization")
 	instanceID := flag.String("instance-id", "", "multi-instance ID (enables M3 cluster mode when set with --nats-url)")
 	natsURL := flag.String("nats-url", os.Getenv("LIVEMESH_NATS_URL"), "NATS server URL for multi-instance mode")
 	leaseTTL := flag.Duration("lease-ttl", 6*time.Second, "room owner lease TTL in multi-instance mode")
@@ -51,7 +53,7 @@ func main() {
 	otelEndpoint := flag.String("otel-endpoint", os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT"), "OTLP/HTTP trace collector endpoint when -otel-mode=otlp")
 	loadtestUsers := flag.Int("loadtest-users", 0, "register N deterministic loopback-only loadtest viewers V0001..V<N> (default 0 disabled)")
 	flag.Parse()
-	media, err := selectMediaAdapter(*mediaProvider, *mode, *format, *rtc, *publishBase, *playBase)
+	media, err := selectMediaAdapter(*mediaProvider, *mode, *format, *rtc, *publishBase, *playBase, *mediaControlURL, *mediaControlToken)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "START_FAILED", err)
 		os.Exit(1)
