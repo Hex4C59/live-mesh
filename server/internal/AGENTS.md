@@ -7,6 +7,9 @@ Go 后台的内部实现。
 | 名称 | 类型 | 作用说明 |
 | :--- | :--- | :--- |
 | `AGENTS.md` | 文件 | 目录索引与职责 |
+| [`startup/`](startup/AGENTS.md) | 目录 | 后台启动参数解析、依赖装配与媒体适配器选择，详见其内部 AGENTS.md |
+| [`roomadmin/`](roomadmin/AGENTS.md) | 目录 | 离线房间维护命令（`room init/show/rename`）与提交后缓存失效，详见其内部 AGENTS.md |
+| [`processtest/`](processtest/AGENTS.md) | 目录 | 黑盒进程验收测试共享夹具（真实进程、WS 对端与隔离环境），详见其内部 AGENTS.md |
 | [`roomquery/`](roomquery/AGENTS.md) | 目录 | 公开资料查询、缓存和回源限制，详见其内部 AGENTS.md |
 | `signaling/` | 目录 | 客户端业务信令解析与契约测试，详见其内部 AGENTS.md |
 | `gateway/` | 目录 | WebSocket 连接与会话，详见其内部 AGENTS.md |

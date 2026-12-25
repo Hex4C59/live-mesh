@@ -290,27 +290,35 @@ M2.1 仅房间资料持久化，M1 在线状态仍随进程退出而丢失。下
 
 ## 目标目录
 
-采用单仓库、两套构建入口。根目录的单个 Go 模块管理业务后台和后续压测工具，Windows 客户端在 `client/` 内独立使用 CMake 和 vcpkg。下图包括规划中的包，实际目录见 [AGENTS.md](AGENTS.md)。有实现时再创建相应目录。
+采用单仓库、两套构建入口。根目录的单个 Go 模块管理业务后台与压测工具，Windows 客户端在 `client/` 内独立使用 CMake 和 vcpkg。实际目录见 [AGENTS.md](AGENTS.md)。
 
 ```text
 live-mesh/
 ├── go.mod                      Go 模块与依赖
 ├── server/                     Go 业务后台
-│   ├── main.go                 进程入口与装配
-│   └── internal/               后台内部实现
-│       ├── signaling/          客户端请求解码与校验
-│       ├── gateway/            WS、会话、保活、背压和扇出
-│       ├── room/               Actor、开关播与麦位
-│       ├── roomquery/          公开资料查询、缓存与回源限额
-│       ├── interaction/        消息受理、聚合与资格快照
-│       ├── ranking/            场次绑定、本场计分与查榜
-│       ├── redisconfig/        共用配置校验与独立连接池
-│       ├── adapters/           外部媒体服务与模拟实现
-│       ├── routing/            跨实例寻址、事件分发
-│       └── telemetry/          日志、指标、Trace 接入
+│   ├── main.go                 进程入口：分发 room 命令或启动网关
+│   ├── internal/               后台内部实现
+│   │   ├── startup/            启动参数解析、依赖装配与媒体适配器选择
+│   │   ├── roomadmin/          离线房间维护命令（room init/show/rename）
+│   │   ├── signaling/          客户端请求解码与校验
+│   │   ├── gateway/            WS、会话、保活、背压和扇出
+│   │   ├── room/               Actor、开关播与麦位
+│   │   ├── roomquery/          公开资料查询、缓存与回源限额
+│   │   ├── roomstore/          PostgreSQL 房间资料读写
+│   │   ├── controlstore/       直播控制面事务存储与恢复检查
+│   │   ├── interaction/        消息受理、聚合与资格快照
+│   │   ├── ranking/            场次绑定、本场计分与查榜
+│   │   ├── admission/          握手与入房滑动窗口
+│   │   ├── cluster/            多实例路由与 NATS 总线
+│   │   ├── observability/      日志、指标、Trace 与诊断端口
+│   │   ├── redisconfig/        共用配置校验与独立连接池
+│   │   ├── adapters/           外部媒体服务与模拟实现
+│   │   ├── testdb/             集成测试隔离 PostgreSQL/Redis 环境
+│   │   └── processtest/        黑盒进程验收共享夹具
+│   ├── acceptance/             按能力分组的黑盒进程验收测试
+│   └── loadgen/                Go 压测工具
 ├── shared/protobuf/client/v1/  客户端与 Go 后台的业务信令定义
 ├── generated/go/client/v1/     Go 信令生成类型
-├── loadgen/                    规划中的独立 Go 压测工具
 ├── client/                     Windows 客户端
 │   ├── CMakeLists.txt
 │   ├── vcpkg.json
@@ -322,7 +330,7 @@ live-mesh/
 └── openspec/                   现行规格、变更提案与历史归档
 ```
 
-Go 单元测试与各包同目录。`server/internal/` 只允许 `server/` 内的 Go 包导入。规划中的压测工具位于后台目录以外，可使用 `generated/go/` 中的类型通过公开协议发起请求。两端通过 Protobuf 定义共享信令，C++ 生成物进入客户端构建目录。Go 后台无需 MinGW 或 vcpkg，客户端无需 Go 运行时。外部流媒体服务器独立维护和部署。
+Go 单元测试与各包同目录；跨进程黑盒验收测试按被测能力放在 `server/acceptance/`，共享夹具在 `server/internal/processtest/`。`server/internal/` 只允许 `server/` 内的 Go 包导入。压测工具位于 `server/loadgen/`，只使用 `generated/go/` 中的类型通过公开协议发起请求。两端通过 Protobuf 定义共享信令，C++ 生成物进入客户端构建目录。Go 后台无需 MinGW 或 vcpkg，客户端无需 Go 运行时。外部流媒体服务器独立维护和部署。
 
 ## 待确认的取舍
 

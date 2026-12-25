@@ -13,7 +13,7 @@
 | **Go 工具链** | `go1.27.0 windows/amd64` |
 | **网络条件** | 本机 IPv4 回环（`127.0.0.1`），双 Go 业务实例（`I1` + `I2`）+ 内嵌 NATS + 本地 PostgreSQL / Redis |
 | **集群配置** | `-lease-ttl 1200ms -metrics-listen 127.0.0.1:<port> -otel-mode memory -loadtest-users 80` |
-| **压测工具** | 自研 Go 外部协议压测工具 `server/cmd/loadgen/`（仅通过真实二进制 WebSocket + Protobuf v1 运行） |
+| **压测工具** | 自研 Go 外部协议压测工具 `server/loadgen/`（仅通过真实二进制 WebSocket + Protobuf v1 运行） |
 
 ## 2. 前置 SLO 预算（压测前固定）
 

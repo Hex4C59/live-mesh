@@ -11,7 +11,7 @@ LiveMesh 是分布式实时互动直播应用。`server/` 为 Go 业务后台，
 **可选联调。** StreamRelay 是可替换的上游媒体服务。Go 仅通过适配器获取接入信息、请求支持的操作并接收状态，客户端直连媒体服务。媒体节点选择、容量管理、转发规则、媒体凭据校验与断流处理均由上游负责。禁止业务代码依赖节点拓扑、流键格式或内部 RPC。更换提供方只调整适配器、配置及必要的客户端协议支持。
 
 - 单路联调待 StreamRelay M1 实现后，先用 OBS 推送 H.264/AAC（RTMP），通过 LiveMesh 获取 HTTP-FLV 地址并用兼容播放器验证。仅有地址时只验媒体互通。
-- 连麦由 LiveMesh 决定谁可上麦，实际通信依赖外部 RTC 服务。StreamRelay 当前路线图未包含 RTC。缺少能力时明确返回不支持，禁止回退到本地转发。
+- 连麦由 LiveMesh 决定谁可上麦，实际通信依赖外部 RTC 服务。StreamRelay 最小 RTP/SFU 转发与 [LiveMesh 麦位授权](openspec/specs/streamrelay-rtc-mic/spec.md)已有联调记录，Windows 多人音视频仍按 [C4 计划](ROADMAP.md#c4-多人连麦)分段验收。缺少能力时明确返回不支持，禁止回退到本地转发。
 
 ### 跨项目变更
 
@@ -33,7 +33,7 @@ LiveMesh 是分布式实时互动直播应用。`server/` 为 Go 业务后台，
 | `go.mod` | 文件 | Go 业务后台和后续压测工具共用的模块定义 | Go 1.26 |
 | `go.sum` | 文件 | Go 模块依赖校验和 | 随 go.mod 维护 |
 | `client/` | 目录 | Windows C++20 客户端、RTP、业务信令、会话库与测试，详见其内部 AGENTS.md | CMake + vcpkg |
-| [`server/`](server/AGENTS.md) | 目录 | Go 后台启动入口、房间资料查询与缓存、内部实现及进程测试，详见其内部 AGENTS.md | 业务逻辑在 `server/internal/` |
+| [`server/`](server/AGENTS.md) | 目录 | Go 后台进程入口（`main.go`）、内部实现（`internal/`）、按能力分组的黑盒验收测试（`acceptance/`）与压测工具（`loadgen/`），详见其内部 AGENTS.md | 业务逻辑在 `server/internal/` |
 | [`shared/`](shared/AGENTS.md) | 目录 | Go 与 C++ 共用的定义，详见其内部 AGENTS.md | `shared/protobuf/` 存放协议源文件 |
 | [`generated/`](generated/AGENTS.md) | 目录 | 纳入版本管理的生成源码，详见其内部 AGENTS.md | Go 生成类型，禁止手改 |
 | `.gitattributes` | 文件 | Go 源码与模块文件统一使用 LF，防止检出后出现格式差异 | - |

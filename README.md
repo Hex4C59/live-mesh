@@ -134,7 +134,7 @@ HOT start_ms=1800000000000 end_ms=1800000060000 as_of_ms=1800000020000 count=1
 ```powershell
 go test -count=1 -v ./server/internal/gateway ./server/internal/interaction -run 'Hot|DeliveryAC|BudgetAC'
 go test -count=1 -tags cachetest -v ./server/internal/interaction -run TestHotBoth
-go test -count=1 -tags 'sessiontest,cachetest' -timeout 120s -v ./server -run '^TestHot'
+go test -count=1 -tags 'sessiontest,cachetest' -timeout 120s -v ./server/acceptance/rank -run '^TestHot'
 ```
 
 - **单端停读**　A、B 每人各发两条弹幕，B 再点三次赞，每次等前一批送达。C 入房取得授权后停止读回环连接。另两场用测试装配拦住 C 的第一批，分别在写满 2 秒前放行和等到超时。弹幕和点赞各留 2 批，分别限 4096、1024 字节。队首等待 500 毫秒起停止追加同类新批。
@@ -150,8 +150,8 @@ go test -count=1 -tags 'sessiontest,cachetest' -timeout 120s -v ./server -run '^
 准备好下文的两个可执行文件后，可单独验证维护命令和双窗口演示。以下命令也覆盖旧缓存跨重启保留、查询中关播、三端查榜、同名场次重启、断开与恢复 Redis、双故障下点赞与弹幕及停机。
 
 ```powershell
-go test -tags 'dbtest,cachetest' -count=1 -v -run TestCommandCache ./server
-go test -tags 'sessiontest,cachetest' -count=1 -v -run 'TestConcurrentWindows|TestFailureAndShutdown|TestStartupNever|TestInteractionStorage|TestRank|TestHeat' -timeout 240s ./server
+go test -tags 'dbtest,cachetest' -count=1 -v -run TestCommandCache ./server/acceptance/admin
+go test -tags 'sessiontest,cachetest' -count=1 -v -run 'TestConcurrentWindows|TestFailureAndShutdown|TestStartupNever|TestInteractionStorage|TestRank|TestHeat' -timeout 240s ./server/acceptance/...
 ```
 
 在同一隔离环境中执行 `go test -count=1 -tags cachetest -v ./server/internal/ranking`，核对榜单同分顺序、写入重试、快照一致性和键过期。测试创建独立前缀，不清空整个 Redis。
@@ -333,11 +333,11 @@ $env:LIVEMESH_TOKEN = Read-Host '临时测试值 A' -MaskInput
 ```powershell
 go test -count=1 -run TestRecover ./server/internal/gateway ./server/internal/room ./server/internal/signaling
 ctest --test-dir client/build -R 'Recover|Resume|Reconnect|GapDuringLeave|LeaveIntent' --output-on-failure
-go test -tags sessiontest -count=1 -v -run '^TestRecovery' ./server
-go test -tags 'sessiontest,cachetest' -count=1 -v -run '^TestRecoveryRank' ./server
+go test -tags sessiontest -count=1 -v -run '^TestRecovery' ./server/acceptance/recovery
+go test -tags 'sessiontest,cachetest' -count=1 -v -run '^TestRecoveryRank' ./server/acceptance/recovery
 ```
 
-[回环代理](server/recovery_test.go)只切断 B 的传输，保留窗口进程。真实时钟下让 B 上麦后断开，C 接替，B 回来看到 C 仍在麦。另一次只断客户端一侧，验证旧连接尚在时也能安全接管。对照后台 `recovery_mode`、`event_seq`、`replay_count` 和客户端的恢复行。
+[回环代理](server/acceptance/recovery/recovery_test.go)只切断 B 的传输，保留窗口进程。真实时钟下让 B 上麦后断开，C 接替，B 回来看到 C 仍在麦。另一次只断客户端一侧，验证旧连接尚在时也能安全接管。对照后台 `recovery_mode`、`event_seq`、`replay_count` 和客户端的恢复行。
 
 12、35、60 秒场景在测试装配中推进后台业务时钟，分别验证重新申请观看、快照和凭据过期。网络与业务心跳都走真实时间。测试时钟和代理不进入正式构建。所有观看和麦位演练仅使用模拟媒体。
 
@@ -512,7 +512,7 @@ $env:LIVEMESH_TOKEN_C = Read-Host '临时测试值 C' -MaskInput
 
 **合批与恢复**　从首笔起满 100 毫秒、满 10 笔或已知载荷达到 256 字节就发一批。下一笔会超限时先发已有批次。慢端漏收时只丢该端新批，后续批次或再次进房用本场总数校正。例如已看到 3，漏收 2，又收到 1，显示 `delta=1 total=6`。离房不扣减已计贡献。总数与贡献只保留在本进程当前场次内。
 
-**核对后台**　按 `room_id`、`live_id` 和 `user` 统计 `result=LIKE_ACCEPTED`，与关播贡献和总数核对。每个接收端各有 `like_batch` 投递记录，不能把这些投递次数相加当成点赞数。查看 `like_dropped` 和 `like_expired` 可区分慢端丢批与订阅失效。验证范围见[三端进程测试](server/likes_session_test.go)和[受控连接测试](server/internal/gateway/likes_test.go)。
+**核对后台**　按 `room_id`、`live_id` 和 `user` 统计 `result=LIKE_ACCEPTED`，与关播贡献和总数核对。每个接收端各有 `like_batch` 投递记录，不能把这些投递次数相加当成点赞数。查看 `like_dropped` 和 `like_expired` 可区分慢端丢批与订阅失效。验证范围见[三端进程测试](server/acceptance/mic/likes_session_test.go)和[受控连接测试](server/internal/gateway/likes_test.go)。
 
 ### 本场互动榜
 
@@ -531,7 +531,7 @@ $env:LIVEMESH_TOKEN_C = Read-Host '临时测试值 C' -MaskInput
 
 后台按 200 毫秒或 32 笔合批，正常本机目标为受理后 1 秒内可读。`as_of_ms` 是最后已写批次的受理截止时间（Unix 毫秒），空榜取开播时间。`lag_ms` 是读取时距该时间的间隔，空闲时也增长。查询按需发起，等待中再次输入提示 `RANK_QUERY_PENDING`，满 5 秒超时提示 `RANK_QUERY_TIMEOUT`，不会自动重发。
 
-Redis 不可读时提示 `RANK_UNAVAILABLE`。互动不等写榜，短时故障会重试同一批，长时间中断可能少计。关播后按 `rank_summary` 核对期望分、实际分、差额、队列丢弃和未确认分，无法核对时显示 `unknown`。正常封存后保留 24 小时。仅供本场展示，不用于结算。见[真实进程演示](server/rank_session_test.go)。
+Redis 不可读时提示 `RANK_UNAVAILABLE`。互动不等写榜，短时故障会重试同一批，长时间中断可能少计。关播后按 `rank_summary` 核对期望分、实际分、差额、队列丢弃和未确认分，无法核对时显示 `unknown`。正常封存后保留 24 小时。仅供本场展示，不用于结算。见[真实进程演示](server/acceptance/rank/rank_session_test.go)。
 
 ### 自动验证本机会话
 
@@ -546,7 +546,7 @@ cmake --build client/build
 if ($LASTEXITCODE) { throw '客户端构建失败' }
 $env:LIVEMESH_SERVER = (Resolve-Path './out/livemesh.exe' -ErrorAction Stop).Path
 $env:LIVEMESH_CLIENT = (Resolve-Path './client/build/live_mesh_client.exe' -ErrorAction Stop).Path
-go test -tags sessiontest -count=1 -timeout 240s -v ./server
+go test -tags sessiontest -count=1 -timeout 240s -v ./server/acceptance/...
 if ($LASTEXITCODE) { throw '本机会话验证失败' }
 ```
 

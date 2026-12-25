@@ -17,12 +17,14 @@
 
 | 迁移前 | 现在从哪里看 | 用途 |
 | --- | --- | --- |
-| `cmd/livemesh/` | [server/main.go](../../server/main.go) | 启动后台并装配服务。同目录保留进程测试 |
+| `cmd/livemesh/` | [server/main.go](../../server/main.go) | 进程入口：分发 `room` 维护命令，其余交给 `server/internal/startup/` 装配并启动后台；黑盒验收测试在 `server/acceptance/` |
 | `internal/` | [server/internal/](../../server/internal/) | 后台使用的连接、房间、信令和适配器 |
 | `proto/` | [shared/protobuf/](../../shared/protobuf/) | Go 和 C++ 共用的协议定义 |
 | `gen/go/` | [generated/go/](../../generated/go/) | 由协议生成的 Go 源码 |
 
 Windows 客户端仍在 [client/](../../client/)。从仓库根目录构建后台使用 `go build -o ./out/livemesh.exe ./server`。完整运行步骤见[项目首页](../../README.md#本机会话演示)。
+
+2026-12-25 目录调整：后台入口仍是 `server/main.go`，具体装配移到 [server/internal/startup/](../../server/internal/startup/)，离线维护命令在 [server/internal/roomadmin/](../../server/internal/roomadmin/)，黑盒进程验收测试按被测能力放在 [server/acceptance/](../../server/acceptance/)，压测工具在 [server/loadgen/](../../server/loadgen/)。
 
 ## 为什么只看目录名很难猜到用途
 
@@ -59,7 +61,7 @@ shared/protobuf/client/v1/signaling.proto
 
 ## 第二组　后台怎么启动和处理请求
 
-**[server/](../../server/) 包含 Go 后台的入口与实现。** [main.go](../../server/main.go) 里的 `main()` 读取监听地址、测试凭据和模拟模式，创建网关并启动服务，也处理停机。启动完成后，同一个进程可以连续处理很多条请求。
+**[server/](../../server/) 包含 Go 后台的入口与实现。** [main.go](../../server/main.go) 里的 `main()` 只负责分发：`room` 参数交给 `internal/roomadmin`，其余交给 [internal/startup/](../../server/internal/startup/) 读取监听地址、测试凭据和模拟模式，创建网关并启动服务，也处理停机。启动完成后，同一个进程可以连续处理很多条请求。
 
 **[server/internal/](../../server/internal/) 存放 Go 后台自己使用的实现。** Go 将导入范围限定在 `internal/` 的父目录这棵树内。现在 [server/main.go](../../server/main.go) 可以导入 `server/internal/gateway`。将来若在 `server/` 外编写压测工具，它可以使用 `generated/go/` 的信令类型，通过网络访问后台，但不能直接调用房间内部代码。
 
@@ -83,4 +85,4 @@ shared/protobuf/client/v1/signaling.proto
 
 ## 看代码时从哪里开始
 
-想了解启动流程就读 [main.go](../../server/main.go)。想知道谁可以开播就读 [actor.go](../../server/internal/room/actor.go)，再读 [live.go](../../server/internal/room/live.go)。想看消息能携带哪些字段就读 [signaling.proto](../../shared/protobuf/client/v1/signaling.proto)。需要核对工具具体生成了哪个 Go 类型或方法时，再查 `generated/go/`。
+想了解启动流程就从 [main.go](../../server/main.go) 进入 [internal/startup/](../../server/internal/startup/)。想知道谁可以开播就读 [actor.go](../../server/internal/room/actor.go)，再读 [live.go](../../server/internal/room/live.go)。想看消息能携带哪些字段就读 [signaling.proto](../../shared/protobuf/client/v1/signaling.proto)。需要核对工具具体生成了哪个 Go 类型或方法时，再查 `generated/go/`。
