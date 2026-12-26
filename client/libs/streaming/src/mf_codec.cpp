@@ -11,6 +11,7 @@
 #include <mfidl.h>
 #include <mftransform.h>
 #include <objbase.h>
+#include <oleauto.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -85,6 +86,17 @@ MediaStatus MftStatus(const char* operation, HRESULT hr) {
         code = MediaErrorCode::kUnsupportedFormat;
     }
     return MediaStatus::Error(code, HrMsg(operation, hr));
+}
+
+bool IsUnsupportedCodecControl(HRESULT hr) {
+    return hr == S_FALSE || hr == E_NOTIMPL ||
+           hr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) ||
+           hr == HRESULT_FROM_WIN32(ERROR_NOT_FOUND) ||  // E_PROP_ID_UNSUPPORTED
+           hr == HRESULT_FROM_WIN32(ERROR_SET_NOT_FOUND);  // E_PROP_SET_UNSUPPORTED
+}
+
+bool ValidVideoBitrate(std::uint32_t bitrate_kbps) {
+    return bitrate_kbps != 0 && bitrate_kbps <= std::numeric_limits<UINT32>::max() / 1000;
 }
 
 bool ScalesTo100ns(std::int64_t time, LONGLONG scale) {
@@ -332,14 +344,12 @@ public:
         if (FAILED(hr)) return hr;
         if (!sample) return E_UNEXPECTED;
 
-        before_input();
-        hr = mft->ProcessInput(0, sample, 0);
+        hr = before_input();
+        if (SUCCEEDED(hr)) hr = mft->ProcessInput(0, sample, 0);
         if (hr == MF_E_NOTACCEPTING) {
             hr = drain();
-            if (SUCCEEDED(hr)) {
-                before_input();
-                hr = mft->ProcessInput(0, sample, 0);
-            }
+            if (SUCCEEDED(hr)) hr = before_input();
+            if (SUCCEEDED(hr)) hr = mft->ProcessInput(0, sample, 0);
         }
         input_.Submitted();
         if (FAILED(hr)) return hr;
@@ -503,24 +513,42 @@ struct H264Encoder::Impl {
     IMFTransform* mft = nullptr;
     TransformIo io;
     ComPtr<ICodecAPI> encoder_api;
+    HRESULT encoder_api_status = E_NOINTERFACE;
     H264EncoderConfig cfg;
+    std::uint32_t applied_bitrate_kbps = 0;
     DWORD nv12_bytes = 0;
     UINT32 gop_frames = 0;
     std::uint64_t submitted_frames = 0;
+    bool idr_requested = false;
     std::vector<std::uint8_t> avcc;
     std::vector<std::uint8_t> sps;
     std::vector<std::uint8_t> pps;
     std::vector<std::uint8_t> avc_config;
 
-    void RequestPeriodicIdr() {
-        if (encoder_api && gop_frames != 0 && submitted_frames % gop_frames == 0) {
-            // GOP size alone can produce non-IDR intra pictures on the inbox
-            // MFT. Request a recovery point explicitly and still check NAL type 5.
-            VARIANT force{};
-            force.vt = VT_UI4;
-            force.ulVal = 1;
-            encoder_api->SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &force);
+    HRESULT RequestPeriodicIdr() {
+        if (!idr_requested && (gop_frames == 0 || submitted_frames % gop_frames != 0)) return S_OK;
+        // GOP size alone can produce non-IDR intra pictures on the inbox MFT.
+        // A fresh stream without the property naturally starts at a recovery point.
+        if (!encoder_api) return idr_requested && submitted_frames != 0 ? E_NOINTERFACE : S_OK;
+        VARIANT force{};
+        force.vt = VT_UI4;
+        force.ulVal = 1;
+        const HRESULT hr = encoder_api->SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &force);
+        if (idr_requested && submitted_frames != 0 && hr != S_OK) return FAILED(hr) ? hr : E_FAIL;
+        return S_OK;
+    }
+
+    MediaStatus VerifyBitrate(UINT32 expected) {
+        VARIANT actual{};
+        const auto hr = encoder_api->GetValue(&CODECAPI_AVEncCommonMeanBitRate, &actual);
+        if (hr == S_OK && actual.vt == VT_UI4 && actual.ulVal == expected) {
+            return MediaStatus::Ok();
         }
+        // Successful SetValue without the matching readback is not reliable evidence.
+        VariantClear(&actual);
+        applied_bitrate_kbps = 0;  // Encoder state is now unknown.
+        return MediaStatus::Error(MediaErrorCode::kPlatformError,
+                                  HrMsg("H.264 runtime bitrate readback did not match", hr));
     }
 
     HRESULT ReadAccessUnit(Bytes annexb, bool& keyframe, bool config_only = false) {
@@ -601,8 +629,7 @@ media::MediaStatus H264Encoder::Open(const H264EncoderConfig& cfg) {
     impl_->cfg = cfg;
     if (cfg.width == 0 || cfg.width > kVideoMaxWidth || (cfg.width % 2) != 0 ||
         cfg.height == 0 || cfg.height > kVideoMaxHeight || (cfg.height % 2) != 0 ||
-        cfg.fps == 0 || cfg.fps > k100nsPerSecond || cfg.bitrate_kbps == 0 ||
-        cfg.bitrate_kbps > std::numeric_limits<UINT32>::max() / 1000 ||
+        cfg.fps == 0 || cfg.fps > k100nsPerSecond || !ValidVideoBitrate(cfg.bitrate_kbps) ||
         cfg.gop_sec > std::numeric_limits<UINT32>::max() / cfg.fps) {
         return MediaStatus::Error(MediaErrorCode::kInvalidArgument,
                                   "invalid H.264 encoder dimensions, rate or GOP");
@@ -618,7 +645,7 @@ media::MediaStatus H264Encoder::Open(const H264EncoderConfig& cfg) {
     // Static codec properties precede the output media type. Keep ICodecAPI to
     // request a periodic IDR rather than relying on the GOP's intra pictures.
     impl_->gop_frames = std::max<UINT32>(1, cfg.fps * cfg.gop_sec);
-    impl_->mft->QueryInterface(IID_PPV_ARGS(impl_->encoder_api.GetAddressOf()));
+    impl_->encoder_api_status = impl_->mft->QueryInterface(IID_PPV_ARGS(impl_->encoder_api.GetAddressOf()));
     if (impl_->encoder_api) {
         VARIANT v{};
         v.vt = VT_UI4;
@@ -691,8 +718,62 @@ media::MediaStatus H264Encoder::Open(const H264EncoderConfig& cfg) {
     hr = impl_->io.Configure(impl_->mft, impl_->nv12_bytes);
     if (SUCCEEDED(hr)) hr = impl_->ReadSequenceHeader();
     if (FAILED(hr)) Close();
+    else impl_->applied_bitrate_kbps = cfg.bitrate_kbps;
     return MftStatus("H.264 encoder stream setup", hr);
 }
+
+void H264Encoder::RequestIdr() { impl_->idr_requested = true; }
+
+media::MediaStatus H264Encoder::SetBitrateKbps(std::uint32_t bitrate_kbps) {
+    if (!impl_->mft || !ValidVideoBitrate(bitrate_kbps)) {
+        return MediaStatus::Error(MediaErrorCode::kInvalidArgument, "encoder not open or invalid H.264 bitrate");
+    }
+    if (impl_->applied_bitrate_kbps == bitrate_kbps) return MediaStatus::Ok();
+
+    const auto* property = &CODECAPI_AVEncCommonMeanBitRate;
+    HRESULT hr = impl_->encoder_api_status;
+    if (impl_->encoder_api) {
+        hr = impl_->encoder_api->IsSupported(property);
+        if (hr == S_OK) hr = impl_->encoder_api->IsModifiable(property);
+        if (hr == S_OK) {
+            VARIANT rate{};
+            rate.vt = VT_UI4;
+            rate.ulVal = bitrate_kbps * 1000;
+            hr = impl_->encoder_api->SetValue(property, &rate);
+            if (hr == S_OK) {
+                auto status = impl_->VerifyBitrate(bitrate_kbps * 1000);
+                if (status.ok()) {
+                    impl_->applied_bitrate_kbps = bitrate_kbps;
+                    impl_->cfg.bitrate_kbps = bitrate_kbps;
+                }
+                return status;
+            }
+        }
+    }
+    if (!(IsUnsupportedCodecControl(hr) || (!impl_->encoder_api && hr == E_NOINTERFACE))) {
+        return MediaStatus::Error(MediaErrorCode::kPlatformError, HrMsg("H.264 runtime bitrate control failed", hr));
+    }
+
+    // Feedback policy limits the call frequency. Only a demonstrated lack of
+    // runtime support permits a reopen; keep the format and caller's input PTS.
+    auto cfg = impl_->cfg;
+    cfg.bitrate_kbps = bitrate_kbps;
+    auto status = Open(cfg);
+    if (!status.ok()) return status;
+    ComPtr<IMFMediaType> type;
+    hr = impl_->mft->GetOutputCurrentType(0, type.GetAddressOf());
+    UINT32 negotiated_bps = 0;
+    if (SUCCEEDED(hr)) hr = type->GetUINT32(MF_MT_AVG_BITRATE, &negotiated_bps);
+    if (FAILED(hr) || negotiated_bps != bitrate_kbps * 1000) {
+        impl_->applied_bitrate_kbps = 0;
+        return MediaStatus::Error(MediaErrorCode::kPlatformError,
+                                  HrMsg("reopened H.264 output bitrate did not match", hr));
+    }
+    RequestIdr();
+    return MediaStatus::Ok();
+}
+
+std::uint32_t H264Encoder::applied_bitrate_kbps() const { return impl_->applied_bitrate_kbps; }
 
 media::MediaStatus H264Encoder::EncodeBgra32(const media::VideoFrame& frame,
                                              std::vector<EncodedVideoPacket>& out_packets) {
@@ -719,7 +800,10 @@ media::MediaStatus H264Encoder::EncodeBgra32To(const media::VideoFrame& frame,
             Bgra32ToNv12(frame.data.data(), frame.width, frame.height, frame.stride, dst.data());
         },
         [&] { return impl_->Drain(frame.pts_us, sink); },
-        [&] { impl_->RequestPeriodicIdr(); }, [&] { ++impl_->submitted_frames; });
+        [&] { return impl_->RequestPeriodicIdr(); }, [&] {
+            ++impl_->submitted_frames;
+            impl_->idr_requested = false;
+        });
     return MftStatus("H.264 encode", hr);
 }
 
@@ -740,8 +824,11 @@ media::MediaStatus H264Encoder::Flush(std::vector<EncodedVideoPacket>& out_packe
 
 void H264Encoder::Close() {
     impl_->encoder_api.Reset();
+    impl_->encoder_api_status = E_NOINTERFACE;
     CloseTransform(impl_->mft, impl_->io);
+    impl_->applied_bitrate_kbps = 0;
     impl_->submitted_frames = 0;
+    impl_->idr_requested = false;
     impl_->sps.clear();
     impl_->pps.clear();
     impl_->avc_config.clear();
@@ -898,7 +985,7 @@ struct H264Decoder::Impl {
                             });
                     });
                 });
-            }, [] {}, [&] {
+            }, [] { return S_OK; }, [&] {
                 sent_sps_pps = true;
                 if (pool && has_picture) rtc_times.Push(pts_us);
             });
@@ -1083,7 +1170,7 @@ struct AacEncoder::Impl {
                         return S_OK;
                     });
                 });
-            }, [] {}, [] {});
+            }, [] { return S_OK; }, [] {});
     }
 };
 
@@ -1268,7 +1355,7 @@ struct AacDecoder::Impl {
                             });
                     });
                 });
-            }, [] {}, [] {});
+            }, [] { return S_OK; }, [] {});
     }
 };
 

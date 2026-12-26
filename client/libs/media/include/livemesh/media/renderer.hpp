@@ -42,6 +42,9 @@ struct RenderCounters {
     std::uint64_t presented = 0;
     std::uint64_t discarded = 0;  // accepted frames that were never presented
     std::chrono::steady_clock::time_point first_presentation{};
+    // Valid when presented is nonzero; sampled when rendering completes, not on submission.
+    std::chrono::steady_clock::time_point last_presentation{};
+    std::int64_t last_pts_us = 0;
 };
 
 class IVideoRenderer {
@@ -82,11 +85,10 @@ public:
             std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
         }
         std::lock_guard<std::mutex> lock(mu_);
-        if (++counters_.presented == 1) counters_.first_presentation = std::chrono::steady_clock::now();
-        last_pts_us_ = frame.pts_us;
+        if (IsClosed()) return;
         last_width_ = frame.width;
         last_height_ = frame.height;
-        last_source_tag_ = frame.source_tag.data();
+        last_source_tag_ = frame.source_tag;
         last_non_zero_ = false;
         const std::size_t check_len = std::min<std::size_t>(frame.data.size(), 4096);
         for (std::size_t i = 0; i < check_len; ++i) {
@@ -95,6 +97,9 @@ public:
                 break;
             }
         }
+        counters_.last_presentation = std::chrono::steady_clock::now();
+        counters_.last_pts_us = frame.pts_us;
+        if (++counters_.presented == 1) counters_.first_presentation = counters_.last_presentation;
     }
 
     bool IsClosed() const override { return closed_.load(std::memory_order_acquire); }
@@ -111,12 +116,12 @@ public:
 
     std::int64_t last_pts_us() const {
         std::lock_guard<std::mutex> lock(mu_);
-        return last_pts_us_;
+        return counters_.last_pts_us;
     }
 
     std::string last_source_tag() const {
         std::lock_guard<std::mutex> lock(mu_);
-        return last_source_tag_;
+        return last_source_tag_.data();
     }
 
     bool last_non_zero() const {
@@ -127,10 +132,9 @@ public:
 private:
     mutable std::mutex mu_;
     RenderCounters counters_;
-    std::int64_t last_pts_us_ = 0;
     std::uint32_t last_width_ = 0;
     std::uint32_t last_height_ = 0;
-    std::string last_source_tag_;
+    std::array<char, 64> last_source_tag_{};
     bool last_non_zero_ = false;
     std::atomic<std::uint32_t> artificial_delay_ms_{0};
     std::atomic<bool> closed_{true};

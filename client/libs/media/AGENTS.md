@@ -10,13 +10,13 @@
 | `CMakeLists.txt` | 文件 | `livemesh_media` 静态库目标及 Windows 系统库链接配置 |
 | `include/livemesh/media/types.hpp` | 文件 | 帧/音频块结构、设备信息、错误码与统一单调时钟基准 |
 | `include/livemesh/media/frame_pool.hpp` | 文件 | 预分配有界帧池 `FramePool<T>` 与无锁丢旧有界队列 `BoundedFrameQueue<T>` |
-| `include/livemesh/media/sources.hpp` | 文件 | 音视频源抽象、设备枚举和工厂；可选的摄像头输出尺寸约束与 WASAPI 请求格式 |
-| `include/livemesh/media/renderer.hpp` | 文件 | 渲染器抽象 `IVideoRenderer`、帧池所有权交接接口、呈现/丢弃计数、无头测试桩与 Win32 工厂 |
+| `include/livemesh/media/sources.hpp` | 文件 | 音视频源抽象、设备枚举和工厂；采集格式约束与监听短写、设备积压查询 |
+| `include/livemesh/media/renderer.hpp` | 文件 | 渲染器抽象 `IVideoRenderer`、帧池所有权交接、呈现/丢弃计数与最近呈现的 PTS/单调时间、无头测试桩与 Win32 工厂 |
 | `include/livemesh/media/preview_controller.hpp` | 文件 | 本地预览控制器 `PreviewController`（启停、静音、监听、动态切源、统计） |
-| `src/synthetic_sources.cpp` | 文件 | 内置彩条测试图与 440 Hz 正弦波测试音源 |
+| `src/synthetic_sources.cpp` | 文件 | 内置彩条测试图、显式选择的可重复动态纹理（`synthetic:motion`，供 RTC 调码实测）与 440 Hz 正弦波测试音源 |
 | `src/mf_camera.cpp` | 文件 | Windows Media Foundation 摄像头枚举、RGB32 格式协商与可取消的异步读取 |
-| `src/wasapi_audio.cpp` | 文件 | Windows WASAPI 麦克风枚举、采集与本地监听；按需以共享模式转换采样率与声道 |
-| `src/win32_renderer.cpp` | 文件 | Win32 GDI 显示；有界待显示槽与显示槽、可合并的窗口唤醒及无整帧拷贝的池帧交接 |
+| `src/wasapi_audio.cpp` | 文件 | Windows WASAPI 枚举、采集与监听；共享模式转换、按帧偏移写入及实际提交量与设备积压 |
+| `src/win32_renderer.cpp` | 文件 | Win32 GDI 显示；有界待显示槽与显示槽、可合并的窗口唤醒、无整帧拷贝的池帧交接与绘制完成打点 |
 | `src/preview_controller.cpp` | 文件 | 预览控制器调度、动态切源与三段式防泄漏释放 |
 
 ## 模块约束

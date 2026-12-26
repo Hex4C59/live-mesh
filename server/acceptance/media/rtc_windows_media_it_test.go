@@ -3,9 +3,11 @@
 package media
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,24 +18,86 @@ import (
 // either private grant, and evidence consists only of decoded/rendered counters.
 func TestStreamRelayWindowsRTCVideoAudioAC158(t *testing.T) {
 	relay, ctx, wsURL, stop := startRTCBackend(t)
-	host := StartConsole(t, ctx, wsURL, TestToken, "--auto-access", "--auto-rtc", "--headless")
-	guest := StartConsole(t, ctx, wsURL, SecondToken, "--auto-access", "--auto-rtc", "--headless", "--video", "synthetic", "--audio", "synthetic")
+	runWindowsRTCVideoAudio(t, relay, ctx, wsURL, nil, nil)
+	relay.checkLogs(t, stop())
+}
 
+// Both consoles are drained continuously, including during long measurements or
+// when waiting on only one of the processes. No raw line is logged before
+// verifying it is free of credentials. Keep a bounded transcript per process;
+// overflow fails the test but does not stop draining the pipe.
+const rtcConsoleLineLimit = 4096
+
+type rtcConsoleCapture struct {
+	mu      sync.Mutex
+	lines   []string
+	changed chan struct{}
+	closed  bool
+	leaked  bool
+	full    bool
+}
+
+func captureRTCConsole(relay *rtcRelay, console *Console) *rtcConsoleCapture {
+	c := &rtcConsoleCapture{changed: make(chan struct{})}
+	go func() {
+		for line := range console.Lines {
+			c.mu.Lock()
+			if rtcOutputContainsSecret(relay, line) {
+				c.leaked = true
+			} else if len(c.lines) < rtcConsoleLineLimit {
+				c.lines = append(c.lines, line)
+			} else {
+				c.full = true
+			}
+			close(c.changed)
+			c.changed = make(chan struct{})
+			c.mu.Unlock()
+		}
+		c.mu.Lock()
+		c.closed = true
+		close(c.changed)
+		c.mu.Unlock()
+	}()
+	return c
+}
+
+func rtcOutputContainsSecret(relay *rtcRelay, line string) bool {
+	return ContainsAccess(line) || strings.Contains(line, relay.token) || strings.Contains(line, "subscribe_access") ||
+		strings.Contains(line, TestToken) || strings.Contains(line, SecondToken) || strings.Contains(line, ThirdToken)
+}
+
+func runWindowsRTCVideoAudio(t *testing.T, relay *rtcRelay, ctx context.Context, wsURL string,
+	guestOptions []string, onApproved func(host, guest *rtcConsoleCapture)) {
+	t.Helper()
+	host := StartConsole(t, ctx, wsURL, TestToken, "--auto-access", "--auto-rtc", "--headless")
+	hostCapture := captureRTCConsole(relay, host)
+	video := "synthetic"
+	if onApproved != nil {
+		// AC-167 needs repeatable moving detail to exercise the codec's rate control.
+		video = "synthetic:motion"
+	}
+	guest := StartConsole(t, ctx, wsURL, SecondToken, append([]string{"--auto-access", "--auto-rtc", "--headless", "--video", video, "--audio", "synthetic"}, guestOptions...)...)
+	guestCapture := captureRTCConsole(relay, guest)
+	captures := map[*Console]*rtcConsoleCapture{host: hostCapture, guest: guestCapture}
+	cursors := make(map[*Console]int)
 	keepPlaying := false
 	wait := func(p *Console, deadline time.Time, label string, match func(string) bool) string {
 		t.Helper()
+		capture := captures[p]
 		timer := time.NewTimer(time.Until(deadline))
 		defer timer.Stop()
 		for {
-			select {
-			case line, ok := <-p.Lines:
-				if !ok {
-					t.Fatalf("client exited waiting for %s", label)
-				}
-				relay.checkLogs(t, line)
-				if ContainsAccess(line) || strings.Contains(line, TestToken) || strings.Contains(line, SecondToken) {
-					t.Fatal("credential in Windows client output")
-				}
+			capture.mu.Lock()
+			lines, changed, closed, leaked, full := capture.lines[cursors[p]:], capture.changed, capture.closed, capture.leaked, capture.full
+			capture.mu.Unlock()
+			if leaked {
+				t.Fatal("credential in Windows client output")
+			}
+			if full {
+				t.Fatal("too many Windows client console lines")
+			}
+			for _, line := range lines {
+				cursors[p]++
 				if keepPlaying && p == guest && (strings.HasPrefix(line, "MEDIA_PLAY_STOP ") || strings.HasPrefix(line, "PLAY_CLOSED")) {
 					t.Fatalf("HTTP-FLV playback stopped before the live ended while waiting for %s", label)
 				}
@@ -49,6 +113,12 @@ func TestStreamRelayWindowsRTCVideoAudioAC158(t *testing.T) {
 				if strings.HasPrefix(line, "REJECTED ") || strings.HasPrefix(line, "RECONNECTING ") {
 					t.Fatalf("control session failed while waiting for %s", label)
 				}
+			}
+			if closed {
+				t.Fatalf("client exited waiting for %s", label)
+			}
+			select {
+			case <-changed:
 			case <-timer.C:
 				t.Fatalf("timed out waiting for %s", label)
 			}
@@ -139,6 +209,9 @@ func TestStreamRelayWindowsRTCVideoAudioAC158(t *testing.T) {
 	}
 
 	approve("Q1", 1)
+	if onApproved != nil {
+		onApproved(captures[host], captures[guest])
+	}
 	guest.Send(t, "mic-leave L1 Q1")
 	stopped(1)
 	first := play(before)
@@ -154,9 +227,34 @@ func TestStreamRelayWindowsRTCVideoAudioAC158(t *testing.T) {
 	for _, p := range []*Console{guest, host} {
 		p.Send(t, "quit")
 		next(p, "CLOSED")
+		// Drain and finish scanning the pipe before Cmd.Wait closes it.
+		capture := captures[p]
+		deadline := time.After(5 * time.Second)
+		for {
+			capture.mu.Lock()
+			closed, changed, leaked, full := capture.closed, capture.changed, capture.leaked, capture.full
+			capture.mu.Unlock()
+			if leaked {
+				t.Fatal("credential in Windows client output")
+			}
+			if full {
+				t.Fatal("too many Windows client console lines")
+			}
+			if closed {
+				break
+			}
+			select {
+			case <-changed:
+			case <-deadline:
+				t.Fatal("Windows client did not close stdout after quit")
+			}
+		}
 		if err := p.Cmd.Wait(); err != nil {
 			t.Fatal(err)
 		}
 	}
-	relay.checkLogs(t, host.Stderr.String(), guest.Stderr.String(), stop())
+	relay.checkLogs(t, host.Stderr.String(), guest.Stderr.String())
+	if rtcOutputContainsSecret(relay, host.Stderr.String()) || rtcOutputContainsSecret(relay, guest.Stderr.String()) {
+		t.Fatal("credential in Windows client stderr")
+	}
 }

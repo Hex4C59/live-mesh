@@ -14,7 +14,7 @@ Windows 控制台客户端入口，产出 `live_mesh_client`。解析命令行�
 | `streaming_cli.hpp` | 文件 | C3 单路推拉流（`--publish` / `--play`）命令行选项（含后台 `ignore_stdin` 与 `auth_granted_steady_ms`）与入口声明 |
 | `streaming_cli.cpp` | 文件 | C3 单路 RTMP 推流与 HTTP-FLV 拉流（支持后台免 stdin 周期输出 `PUBLISH_STATS` / `PLAY_STATS` 及 `auth_to_ready_ms` / `auth_to_first_frame_ms` 三段计时） |
 | `media_bridge.hpp` / `.cpp` | 文件 | C1 × C3 纯状态机桥接层（`MediaController` 接口、`MediaControlBridge` 幂等与代次隔离、真实枚举大小写/`NONE` 撤权归一化与成员身份缓存、`RedactUrl` 脱敏、`use_access_urls` 下发 URL 模式或 `BuildPublishUrl`/`BuildPlayUrl` 模拟派生） |
-| `media_control_ui.hpp` / `.cpp` | 文件 | 装饰 `Console`，解耦分发 C3 与 RTC 控制事件，解析运行选项并报告脱敏媒体状态 |
+| `media_control_ui.hpp` / `.cpp` | 文件 | 装饰 `Console`，分发 C3 与 RTC 控制事件，解析选项并输出脱敏状态、播放窗口和反馈统计 |
 | `media_source_options.hpp` / `.cpp` | 文件 | C2、C3 与 RTC 共享的媒体源名称/索引转换与源工厂调用 |
 | `rtc_media_bridge.hpp` / `.cpp` | 文件 | 核对当前场次、公开席位和一次性私发凭据，按代次启停本地任务 |
 | `rtc_task_controller.hpp` / `.cpp` | 文件 | 无网络阻塞的授权/取消提交、单后台工作器与跨代次清理 |

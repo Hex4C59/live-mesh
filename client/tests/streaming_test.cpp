@@ -428,6 +428,21 @@ TEST(ClientSingleStreamTest, AvSyncEngineAndThreeStageTimingAC109) {
     EXPECT_EQ(m.av_dropped_late, 1U);
 }
 
+TEST(ClientRtcCodecTest, DecidesVideoFromInjectedPlaybackCursorAC164) {
+    constexpr std::int64_t cursor = 25'000;
+    const auto early = AvSyncEngine::DecideVideo(cursor + 70, cursor);
+    EXPECT_EQ(early.action, SyncAction::kWait);
+    EXPECT_EQ(early.wait_ms, 30);
+    EXPECT_EQ(early.offset_ms, 70);
+    EXPECT_EQ(AvSyncEngine::DecideVideo(cursor + 999, cursor).wait_ms, 100);
+    EXPECT_EQ(AvSyncEngine::DecideVideo(cursor + 40, cursor).action, SyncAction::kRender);
+    EXPECT_EQ(AvSyncEngine::DecideVideo(cursor - 80, cursor).action, SyncAction::kRender);
+    const auto late = AvSyncEngine::DecideVideo(cursor - 81, cursor);
+    EXPECT_EQ(late.action, SyncAction::kDropLate);
+    EXPECT_EQ(late.wait_ms, 0);
+    EXPECT_EQ(late.offset_ms, -81);
+}
+
 // AC-116: When C1 authorization precedes the play worker's AvSyncEngine construction,
 // the recorded auth_granted_at_ms must reflect that earlier real authorization instant.
 TEST(ClientSingleStreamTest, AvSyncEngineAuthOffsetPreservesTrueGrantTimeAC116) {
@@ -554,6 +569,105 @@ TEST(ClientRtcCodecTest, LateH264IdrDecodesIntoCallerPoolAC156) {
     EXPECT_GE(idrs, 2);
     EXPECT_GE(delivered, 3);
     EXPECT_EQ(pool.in_use(), 0U);
+}
+
+TEST(ClientRtcCodecTest, ForcesNextSubmittedH264FrameToActualIdrAC163) {
+    H264Encoder encoder;
+    const auto opened = encoder.Open({320, 180, 30, 800, 8});
+    ASSERT_TRUE(opened.ok()) << opened.message;
+    media::VideoFrame frame;
+    frame.width = 320;
+    frame.height = 180;
+    frame.stride = frame.width * 4;
+    frame.data.resize(frame.stride * frame.height, 0x80);
+    constexpr auto forced_pts = 4 * 33'333 + 137;
+    bool saw_before = false;
+    bool saw_forced = false;
+    bool saw_after = false;
+    for (std::int64_t i = 0; i < 12; ++i) {
+        frame.pts_us = i * 33'333 + 137;
+        if (frame.pts_us == forced_pts) {
+            encoder.RequestIdr();
+            encoder.RequestIdr();
+            auto invalid = frame;
+            invalid.width = 0;
+            EXPECT_FALSE(encoder.EncodeBgra32To(invalid, [](auto, auto, auto) {}).ok());
+        }
+        const auto status = encoder.EncodeBgra32To(frame, [&](auto avcc, auto pts, bool keyframe) {
+            bool has_idr = false;
+            while (!avcc.empty()) {
+                ASSERT_GE(avcc.size(), 4U);
+                const std::size_t len = (std::size_t{avcc[0]} << 24) |
+                                        (std::size_t{avcc[1]} << 16) |
+                                        (std::size_t{avcc[2]} << 8) | avcc[3];
+                avcc = avcc.subspan(4);
+                ASSERT_GT(len, 0U);
+                ASSERT_GE(avcc.size(), len);
+                has_idr |= (avcc[0] & 0x1f) == 5;
+                avcc = avcc.subspan(len);
+            }
+            EXPECT_EQ(keyframe, has_idr);
+            if (pts == forced_pts - 33'333) {
+                saw_before = true;
+                EXPECT_FALSE(has_idr);
+            } else if (pts == forced_pts) {
+                saw_forced = true;
+                EXPECT_TRUE(has_idr);
+                const auto& config = encoder.avc_config_record();
+                std::vector<std::uint8_t> sps, pps;
+                ASSERT_TRUE(ParseAvcDecoderConfigRecord(config.data(), config.size(), sps, pps));
+                ASSERT_FALSE(sps.empty());
+                ASSERT_FALSE(pps.empty());
+                EXPECT_EQ(sps[0] & 0x1f, 7);
+                EXPECT_EQ(pps[0] & 0x1f, 8);
+            } else if (pts == forced_pts + 33'333) {
+                saw_after = true;
+                EXPECT_FALSE(has_idr);
+            }
+        });
+        ASSERT_TRUE(status.ok()) << status.message;
+    }
+    EXPECT_TRUE(saw_before);
+    EXPECT_TRUE(saw_forced);
+    EXPECT_TRUE(saw_after);
+}
+
+TEST(ClientRtcCodecTest, ChangesH264EncoderRateWithoutResettingInputFormatOrTimeAC165) {
+    H264Encoder encoder;
+    EXPECT_FALSE(encoder.SetBitrateKbps(400).ok());
+    const auto opened = encoder.Open({320, 180, 30, 800, 8});
+    ASSERT_TRUE(opened.ok()) << opened.message;
+    EXPECT_EQ(encoder.applied_bitrate_kbps(), 800U);
+    EXPECT_FALSE(encoder.SetBitrateKbps(0).ok());
+    EXPECT_FALSE(encoder.SetBitrateKbps(4'294'968).ok());
+    EXPECT_EQ(encoder.applied_bitrate_kbps(), 800U);
+    media::VideoFrame frame;
+    frame.width = 320;
+    frame.height = 180;
+    frame.stride = frame.width * 4;
+    frame.data.resize(frame.stride * frame.height, 0x80);
+    std::int64_t last_pts = -1;
+    bool saw_new_rate_frame = false;
+    for (std::int64_t i = 0; i < 12; ++i) {
+        if (i == 4) {
+            const auto changed = encoder.SetBitrateKbps(400);
+            ASSERT_TRUE(changed.ok()) << changed.message;
+            EXPECT_EQ(encoder.applied_bitrate_kbps(), 400U);
+        }
+        frame.pts_us = 1'234'567 + i * 33'333;
+        const auto status = encoder.EncodeBgra32To(frame, [&](auto avcc, auto pts, bool) {
+            EXPECT_FALSE(avcc.empty());
+            EXPECT_GT(pts, last_pts);
+            EXPECT_LE(pts, frame.pts_us);
+            EXPECT_EQ((pts - 1'234'567) % 33'333, 0);
+            last_pts = pts;
+            if (pts >= 1'234'567 + 4 * 33'333) saw_new_rate_frame = true;
+        });
+        ASSERT_TRUE(status.ok()) << status.message;
+    }
+    EXPECT_TRUE(saw_new_rate_frame);
+    encoder.Close();
+    EXPECT_EQ(encoder.applied_bitrate_kbps(), 0U);
 }
 
 // AC-156: verify the encoder's actual negotiated ASC, a full AAC-LC block,

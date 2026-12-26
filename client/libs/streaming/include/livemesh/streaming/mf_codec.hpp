@@ -58,6 +58,12 @@ public:
     H264Encoder& operator=(const H264Encoder&) = delete;
 
     media::MediaStatus Open(const H264EncoderConfig& cfg);
+    // Owner-thread controls. An unchanged value is a no-op; implementations that
+    // explicitly lack runtime bitrate control can reopen with the same video format.
+    media::MediaStatus SetBitrateKbps(std::uint32_t bitrate_kbps);
+    std::uint32_t applied_bitrate_kbps() const;
+    // Coalesces requests before the next valid input. Output keyframe is based on NAL type 5.
+    void RequestIdr();
     media::MediaStatus EncodeBgra32(const media::VideoFrame& frame,
                                     std::vector<EncodedVideoPacket>& out_packets);
     // Each AVCC access unit excludes SPS/PPS (see avc_config_record()).

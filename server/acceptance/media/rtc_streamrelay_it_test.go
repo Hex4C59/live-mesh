@@ -126,17 +126,23 @@ func (c *itWSClient) waitMicRevoked(app string) {
 
 func startRTCBackend(t *testing.T) (*rtcRelay, context.Context, string, func() string) {
 	t.Helper()
+	return startRTCBackendOn(t, 90*time.Second, func(relay *rtcRelay) string { return relay.rtc })
+}
+
+func startRTCBackendOn(t *testing.T, timeout time.Duration, rtcURL func(*rtcRelay) string) (*rtcRelay, context.Context, string, func() string) {
+	t.Helper()
 	// Keep the rtc_it runner's existing environment contract and reuse the schema
 	// isolation and process lifecycle of the other black-box acceptance suites.
 	if os.Getenv("LIVEMESH_TEST_DATABASE_URL") == "" {
 		t.Setenv("LIVEMESH_TEST_DATABASE_URL", os.Getenv("LIVEMESH_DATABASE_URL"))
 	}
 	relay := startRTCRelay(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	target := rtcURL(relay)
+	ctx, cancel := context.WithTimeout(t.Context(), timeout)
 	t.Cleanup(cancel)
 	wsURL, stop := StartConfigured(t, ctx, ServiceDatabase(t), true,
 		[]string{"LIVEMESH_MEDIA_CONTROL_TOKEN=" + relay.token}, "-media-provider=streamrelay",
-		"-publish-base="+relay.rtmp, "-play-base="+relay.http, "-media-control-url="+relay.control, "-rtc-url="+relay.rtc)
+		"-publish-base="+relay.rtmp, "-play-base="+relay.http, "-media-control-url="+relay.control, "-rtc-url="+target)
 	return relay, ctx, wsURL, stop
 }
 

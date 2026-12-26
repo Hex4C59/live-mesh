@@ -207,13 +207,19 @@ private:
 
         // Only this window thread accesses the displayed slot after the swap.
         // GDI reads the pooled pixels directly, without holding the handoff lock.
-        const bool painted = Draw(hwnd, hdc, displayed_.Get());
-        if (new_frame) {
-            std::lock_guard<std::mutex> lock(frame_mu_);
-            if (!painted) ++counters_.discarded;
-            else if (++counters_.presented == 1)
-                counters_.first_presentation = std::chrono::steady_clock::now();
+        const auto* frame = displayed_.Get();
+        const bool painted = Draw(hwnd, hdc, frame);
+        if (!new_frame) return;
+        const auto painted_at = std::chrono::steady_clock::now();
+        std::lock_guard<std::mutex> lock(frame_mu_);
+        if (!painted) {
+            ++counters_.discarded;
+            displayed_.Clear();
+            return;
         }
+        counters_.last_presentation = painted_at;
+        counters_.last_pts_us = frame->pts_us;
+        if (++counters_.presented == 1) counters_.first_presentation = painted_at;
     }
 
     static bool Draw(HWND hwnd, HDC hdc, const VideoFrame* frame) {

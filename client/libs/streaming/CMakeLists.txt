@@ -12,6 +12,7 @@ target_link_libraries(livemesh_streaming PUBLIC livemesh_media PRIVATE
     mf
     mfuuid
     ole32
+    oleaut32
     wmcodecdspuuid
 )
 livemesh_apply_warnings(livemesh_streaming)

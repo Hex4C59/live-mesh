@@ -51,7 +51,9 @@ public:
     void UpdateAudioClockMs(std::int64_t audio_pts_ms);
     std::int64_t MasterClockMs() const;
 
-    // Evaluates whether a video frame at `video_pts_ms` should render now, wait, or drop.
+    // Evaluates without reading a clock or changing metrics (for a supplied playback cursor).
+    static SyncDecision DecideVideo(std::int64_t video_pts_ms, std::int64_t playhead_ms);
+    // C3 decision using this engine's master clock and retaining its metrics.
     SyncDecision EvaluateVideo(std::int64_t video_pts_ms);
 
     TimingMetrics GetMetrics() const;

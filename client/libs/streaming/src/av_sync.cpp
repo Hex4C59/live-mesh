@@ -1,6 +1,7 @@
 #include "livemesh/streaming/av_sync.hpp"
 
 #include <algorithm>
+#include <limits>
 
 namespace livemesh::streaming {
 
@@ -66,27 +67,25 @@ std::int64_t AvSyncEngine::MasterClockMs() const {
     return ElapsedMs();
 }
 
-SyncDecision AvSyncEngine::EvaluateVideo(std::int64_t video_pts_ms) {
-    SyncDecision d;
-    const std::int64_t master = MasterClockMs();
-    const std::int64_t diff = video_pts_ms - master;
-    d.offset_ms = diff;
-    last_offset_ms_.store(diff, std::memory_order_relaxed);
-
-    if (diff < kLateDropThresholdMs) {
-        dropped_late_.fetch_add(1, std::memory_order_relaxed);
-        d.action = SyncAction::kDropLate;
-        d.wait_ms = 0;
-        return d;
-    }
+SyncDecision AvSyncEngine::DecideVideo(std::int64_t video_pts_ms, std::int64_t playhead_ms) {
+    // Saturate an extreme difference instead of overflowing on mismatched epochs.
+    constexpr auto lo = std::numeric_limits<std::int64_t>::min();
+    constexpr auto hi = std::numeric_limits<std::int64_t>::max();
+    const auto diff = playhead_ms > 0 && video_pts_ms < lo + playhead_ms ? lo :
+                      playhead_ms < 0 && video_pts_ms > hi + playhead_ms ? hi :
+                      video_pts_ms - playhead_ms;
+    if (diff < kLateDropThresholdMs) return {SyncAction::kDropLate, 0, diff};
     if (diff > kEarlyThresholdMs) {
-        d.action = SyncAction::kWait;
-        d.wait_ms = std::min<std::int64_t>(diff - kEarlyThresholdMs, kMaxWaitMs);
-        return d;
+        return {SyncAction::kWait, std::min(diff - kEarlyThresholdMs, kMaxWaitMs), diff};
     }
-    d.action = SyncAction::kRender;
-    d.wait_ms = 0;
-    return d;
+    return {SyncAction::kRender, 0, diff};
+}
+
+SyncDecision AvSyncEngine::EvaluateVideo(std::int64_t video_pts_ms) {
+    const auto decision = DecideVideo(video_pts_ms, MasterClockMs());
+    last_offset_ms_.store(decision.offset_ms, std::memory_order_relaxed);
+    if (decision.action == SyncAction::kDropLate) dropped_late_.fetch_add(1, std::memory_order_relaxed);
+    return decision;
 }
 
 TimingMetrics AvSyncEngine::GetMetrics() const {

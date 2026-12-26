@@ -5,10 +5,12 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <string_view>
 #include <thread>
+#include <vector>
 
 namespace {
 using namespace std::chrono_literals;
@@ -19,6 +21,17 @@ std::span<const std::uint8_t> Bytes(std::string_view text) {
 }
 constexpr std::array<std::uint8_t, 13> kVideo{0x80, 0xe0, 0, 1, 0, 0, 0, 1, 1, 2, 3, 4, 0x65};
 constexpr std::array<std::uint8_t, 17> kAudio{0x80, 97, 0, 1, 0, 0, 0, 1, 4, 3, 2, 1, 0, 16, 0, 8, 0x20};
+constexpr std::array<std::uint8_t, 28> kSr{
+    0x80, 200, 0, 6, 1, 2, 3, 4, 0xd1, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef,
+    0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1};
+constexpr std::array<std::uint8_t, 32> kRr{
+    0x81, 201, 0, 7, 7, 8, 9, 10, 4, 3, 2, 1, 0, 0, 0, 0,
+    0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+constexpr std::array<std::uint8_t, 16> kNack{0x81, 205, 0, 3, 7, 8, 9, 10, 4, 3, 2, 1, 0, 1, 0, 0};
+constexpr std::array<std::uint8_t, 12> kPli{0x81, 206, 0, 2, 7, 8, 9, 10, 1, 2, 3, 4};
+constexpr std::array<std::uint8_t, 20> kOverfullNack{
+    0x81, 205, 0, 4, 7, 8, 9, 10, 4, 3, 2, 1, 0, 1, 0xff, 0xff, 0, 1, 0xff, 0xff};
+constexpr std::array<std::span<const std::uint8_t>, 3> kFeedback{kRr, kNack, kPli};
 const Endpoint kEndpoint{"127.0.0.1", 1990, "opaque/nested", "test-only"};
 
 TEST(RtcTransport, EndpointStrictlyDecodesOpaqueFieldsAC155) {
@@ -95,6 +108,84 @@ TEST(RtcTransport, DistinctTerminalReasonsAndCancelAC155) {
     EXPECT_TRUE(cancelled.Tick(t + 1s).empty());
 }
 
+TEST(RtcTransport, GatesRtcpByRoleAndReadyWithoutChangingRtpAC161) {
+    const Clock::time_point t{};
+    Association publisher{Role::Publish, kEndpoint, t};
+    Association listener{Role::Listen, kEndpoint, t};
+    for (auto packet : {std::span<const std::uint8_t>(kSr), kFeedback[0], kFeedback[1], kFeedback[2]}) {
+        for (auto* endpoint : {&publisher, &listener}) {
+            EXPECT_FALSE(endpoint->CanSendRtcp(packet));
+            EXPECT_EQ(endpoint->Receive(packet, t + 1ms), Incoming::Ignore);
+            EXPECT_EQ(endpoint->state(), State::Handshaking);
+        }
+    }
+    publisher.Receive(Bytes("HELLO_OK\n"), t + 2ms);
+    listener.Receive(Bytes("HELLO_OK\n"), t + 2ms);
+    EXPECT_TRUE(publisher.CanSendRtcp(kSr));
+    EXPECT_FALSE(listener.CanSendRtcp(kSr));
+    EXPECT_EQ(publisher.Receive(kSr, t + 3ms), Incoming::Ignore);
+    EXPECT_EQ(listener.Receive(kSr, t + 3ms), Incoming::Rtcp);
+    EXPECT_FALSE(publisher.CanSend(kSr));
+    for (const auto feedback : kFeedback) {
+        EXPECT_FALSE(publisher.CanSendRtcp(feedback));
+        EXPECT_TRUE(listener.CanSendRtcp(feedback));
+        EXPECT_EQ(publisher.Receive(feedback, t + 3ms), Incoming::Rtcp);
+        EXPECT_EQ(listener.Receive(feedback, t + 3ms), Incoming::Ignore);
+        EXPECT_FALSE(publisher.CanSend(feedback));
+    }
+    auto marked_audio = kAudio;
+    marked_audio[1] |= 0x80;
+    for (auto rtp : {std::span<const std::uint8_t>(kVideo), std::span<const std::uint8_t>(marked_audio)}) {
+        EXPECT_TRUE(publisher.CanSend(rtp));
+        EXPECT_FALSE(listener.CanSend(rtp));
+        EXPECT_FALSE(publisher.CanSendRtcp(rtp));
+        EXPECT_FALSE(listener.CanSendRtcp(rtp));
+        EXPECT_EQ(publisher.Receive(rtp, t + 4ms), Incoming::Ignore);
+        EXPECT_EQ(listener.Receive(rtp, t + 4ms), Incoming::Media);
+    }
+    publisher.Stop(EndReason::Cancelled);
+    listener.Stop(EndReason::Cancelled);
+    EXPECT_FALSE(publisher.CanSendRtcp(kSr));
+    EXPECT_FALSE(listener.CanSendRtcp(kPli));
+    EXPECT_EQ(publisher.Receive(kPli, t + 5ms), Incoming::Ignore);
+    EXPECT_EQ(listener.Receive(kSr, t + 5ms), Incoming::Ignore);
+    EXPECT_EQ(publisher.reason(), EndReason::Cancelled);
+    EXPECT_EQ(listener.reason(), EndReason::Cancelled);
+}
+
+TEST(RtcTransport, InvalidRtcpDoesNotDispatchAndRtcpNeverReplacesPongAC161) {
+    const Clock::time_point t{};
+    Association publisher{Role::Publish, kEndpoint, t};
+    Association listener{Role::Listen, kEndpoint, t};
+    publisher.Receive(Bytes("HELLO_OK\n"), t);
+    listener.Receive(Bytes("HELLO_OK\n"), t);
+    auto wrong_length = kSr;
+    wrong_length[3] = 5;
+    auto compound = std::vector<std::uint8_t>(kSr.begin(), kSr.end());
+    compound.insert(compound.end(), kPli.begin(), kPli.end());
+    for (auto packet : {std::span<const std::uint8_t>(wrong_length), std::span<const std::uint8_t>(compound),
+                        std::span<const std::uint8_t>(kOverfullNack)}) {
+        EXPECT_FALSE(publisher.CanSendRtcp(packet));
+        EXPECT_FALSE(listener.CanSendRtcp(packet));
+        EXPECT_EQ(publisher.Receive(packet, t + 1ms), Incoming::Ignore);
+        EXPECT_EQ(listener.Receive(packet, t + 1ms), Incoming::Ignore);
+    }
+    EXPECT_EQ(publisher.Tick(t + 1s), "PING\n");
+    EXPECT_EQ(listener.Tick(t + 1s), "PING\n");
+    publisher.Receive(Bytes("PONG\n"), t + 1100ms);
+    EXPECT_EQ(publisher.Receive(kRr, t + 4999ms), Incoming::Rtcp);
+    EXPECT_EQ(listener.Receive(kSr, t + 4999ms), Incoming::Rtcp);
+    EXPECT_EQ(listener.Receive(kSr, t + 5s), Incoming::Ignore);
+    EXPECT_EQ(listener.reason(), EndReason::PeerSilent);
+    EXPECT_TRUE(listener.Tick(t + 5s).empty());
+    EXPECT_EQ(publisher.Tick(t + 5s), "PING\n");
+    EXPECT_EQ(publisher.Receive(kPli, t + 6099ms), Incoming::Rtcp);
+    EXPECT_TRUE(publisher.Tick(t + 6100ms).empty());
+    EXPECT_EQ(publisher.reason(), EndReason::PeerSilent);
+    EXPECT_FALSE(publisher.CanSendRtcp(kSr));
+    EXPECT_FALSE(listener.CanSendRtcp(kPli));
+}
+
 class LoopbackPeer {
 public:
     ~LoopbackPeer() { if (socket != INVALID_SOCKET) closesocket(socket); }
@@ -163,5 +254,47 @@ TEST(RtcTransport, WinsockUsesOnePortAndIgnoresOtherSourcesAC155) {
     EXPECT_EQ(std::string_view(reinterpret_cast<const char*>(buffer.data()), size), "HELLO_OK\n");
     socket.Close();
     EXPECT_EQ(socket.local_port(), 0);
+}
+
+TEST(RtcTransport, RtcpAndRtpShareTheConnectedUdpSocketAC161) {
+    UdpSocket socket;
+    LoopbackPeer relay;
+    ASSERT_TRUE(relay.Bind());
+    auto ep = kEndpoint;
+    ep.port = ntohs(relay.address.sin_port);
+    ASSERT_TRUE(socket.Open(ep, {}));
+    const auto port = socket.local_port();
+    ASSERT_NE(port, 0);
+    const Clock::time_point t{};
+    Association publisher{Role::Publish, ep, t};
+    publisher.Receive(Bytes("HELLO_OK\n"), t);
+    ASSERT_TRUE(publisher.CanSend(kVideo));
+    ASSERT_TRUE(publisher.CanSendRtcp(kSr));
+    for (const auto data : {std::span<const std::uint8_t>(kVideo), std::span<const std::uint8_t>(kSr)}) {
+        ASSERT_EQ(socket.Send(data), IoResult::Ok);
+        sockaddr_in from{};
+        int len = sizeof(from);
+        std::array<std::uint8_t, kDatagramLimit> buffer{};
+        ASSERT_EQ(recvfrom(relay.socket, reinterpret_cast<char*>(buffer.data()), buffer.size(), 0,
+                           reinterpret_cast<sockaddr*>(&from), &len), static_cast<int>(data.size()));
+        EXPECT_EQ(ntohs(from.sin_port), port);
+        EXPECT_TRUE(std::equal(data.begin(), data.end(), buffer.begin()));
+    }
+    sockaddr_in client = relay.address;
+    client.sin_port = htons(port);
+    ASSERT_EQ(relay.Send(kNack, client), static_cast<int>(kNack.size()));
+    std::array<std::uint8_t, kDatagramLimit> buffer{};
+    std::size_t size = 0;
+    IoResult result = IoResult::Retry;
+    const auto until = Clock::now() + 2s;
+    do {
+        result = socket.Receive(buffer, size);
+        if (result != IoResult::Retry) break;
+        std::this_thread::yield();
+    } while (Clock::now() < until);
+    ASSERT_EQ(result, IoResult::Ok);
+    ASSERT_EQ(size, kNack.size());
+    EXPECT_TRUE(std::equal(kNack.begin(), kNack.end(), buffer.begin()));
+    EXPECT_EQ(publisher.Receive(std::span(buffer).first(size), t + 1ms), Incoming::Rtcp);
 }
 }  // namespace

@@ -23,7 +23,7 @@ std::optional<Endpoint> ParseEndpoint(std::string_view url);
 using Clock = std::chrono::steady_clock;
 enum class State { Handshaking, Ready, Stopped };
 enum class EndReason { None, Cancelled, HelloTimeout, Denied, IdleTimeout, PeerSilent, SocketError };
-enum class Incoming { Ignore, Media };
+enum class Incoming { Ignore, Media, Rtcp };
 enum class IoResult { Ok, Retry, Closed };
 inline constexpr std::size_t kRtpSendLimit = 1200;
 inline constexpr std::size_t kDatagramLimit = 1500;
@@ -35,6 +35,8 @@ public:
     std::string_view Tick(Clock::time_point now);
     Incoming Receive(std::span<const std::uint8_t> data, Clock::time_point now);
     bool CanSend(std::span<const std::uint8_t> data) const;
+    // Independent RTCP gate. CanSend retains its RTP-only semantics.
+    bool CanSendRtcp(std::span<const std::uint8_t> data) const;
     void Stop(EndReason reason);
     State state() const { return state_; }
     EndReason reason() const { return reason_; }

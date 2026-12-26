@@ -16,7 +16,8 @@ media::MediaStatus MakeVideoSource(std::string_view spec, media::VideoSourceConf
                                    std::unique_ptr<media::IVideoSource>& out) {
     out.reset();
     if (spec == "none") return media::MediaStatus::Ok();
-    if (spec == "synthetic") {
+    if (spec == "synthetic" || spec == "synthetic:motion") {
+        config.motion_pattern = spec == "synthetic:motion";
         out = media::CreateSyntheticVideoSource(config);
         return media::MediaStatus::Ok();
     }

@@ -54,6 +54,49 @@ TEST(RtcFraming, ClockWrapAndAacUsesSampleTicksAC156) {
     EXPECT_EQ(video.Update(2000, 1), 0);
     EXPECT_EQ(video.Update(5000, 1), 33'333);
 }
+TEST(RtcFraming, PreservesInterTrackOffsetAndAppliesOnlyFreshReportsAC164) {
+    using namespace std::chrono_literals;
+    RtpTime video(90'000), audio(48'000);
+    SenderEpoch epoch;
+    const Clock::time_point t{};
+    EXPECT_EQ(audio.Presentation(480'000, 1, epoch, t), 10'000'000);
+    EXPECT_EQ(video.Presentation(909'000, 2, epoch, t), 10'100'000);
+    constexpr auto ntp = std::uint64_t{100} << 32;
+    EXPECT_TRUE(audio.Observe({1, ntp, 528'000, 0, 0}, epoch, t));
+    EXPECT_TRUE(video.Observe({2, ntp, 990'090, 0, 0}, epoch, t));
+    EXPECT_EQ(video.Presentation(1'080'090, 2, epoch, t + 1s), 12'000'000);
+    EXPECT_FALSE(video.Observe({2, ntp, 12, 0, 0}, epoch, t + 2s));
+    EXPECT_FALSE(video.Observe({2, ntp + (1ull << 32), 900, 0, 0}, epoch, t + 2s));
+    EXPECT_FALSE(video.Observe({3, ntp + (1ull << 32), 1'080'090, 0, 0}, epoch, t + 2s));
+    EXPECT_EQ(video.Presentation(1'170'090, 2, epoch, t + 4s), 13'000'000);
+    EXPECT_FALSE(video.Fresh(t + 4s));
+    RtpTime rollover(48'000);
+    SenderEpoch none;
+    const auto before = rollover.Presentation(0xffffff00, 1, none, t);
+    const auto after = rollover.Presentation(0x300, 1, none, t + 21ms);
+    EXPECT_NEAR(after - before, 21'333, 1);
+}
+
+TEST(RtcFraming, EarlySenderReportsRespectSourceAndWrappedTrackAC164) {
+    using namespace std::chrono_literals;
+    constexpr auto ntp = std::uint64_t{100} << 32;
+    const Clock::time_point t{};
+    RtpTime video(90'000), audio(48'000);
+    SenderEpoch epoch;
+    // A late join after 50,000 seconds: video has wrapped, audio has not.
+    ASSERT_TRUE(audio.Observe({1, ntp, 2'400'000'000u, 0, 0}, epoch, t));
+    EXPECT_FALSE(audio.Observe({3, ntp + (1ull << 32), 2'400'048'000u, 0, 0}, epoch, t + 1s));
+    constexpr auto wrapped = static_cast<std::uint32_t>(4'500'000'000ull);
+    ASSERT_TRUE(video.Observe({2, ntp, wrapped, 0, 0}, epoch, t));
+    EXPECT_EQ(video.Presentation(wrapped + 9000, 2, epoch, t + 100ms), 50'000'100'000LL);
+    EXPECT_EQ(audio.Presentation(2'400'004'800u, 1, epoch, t + 100ms), 50'000'100'000LL);
+    RtpTime v2(90'000), a2(48'000);
+    SenderEpoch reverse;
+    ASSERT_TRUE(v2.Observe({2, ntp, wrapped, 0, 0}, reverse, t));
+    ASSERT_TRUE(a2.Observe({1, ntp, 2'400'000'000u, 0, 0}, reverse, t));
+    EXPECT_NEAR(v2.Presentation(wrapped, 2, reverse, t), a2.Presentation(2'400'000'000u, 1, reverse, t), 1);
+}
+
 TEST(RtcFraming, LaterMediaFoundationIdrSurvivesRtpAndDecodesAC156) {
     using namespace protocol;
     constexpr std::uint32_t kWidth = 320, kHeight = 180;

@@ -4,6 +4,8 @@
 
 #include "livemesh/rtc/transport.hpp"
 
+#include "livemesh/protocol/rtcp.hpp"
+
 #include <algorithm>
 #include <charconv>
 #include <limits>
@@ -58,6 +60,14 @@ bool LooksLikeMedia(std::span<const std::uint8_t> bytes) {
     if (bytes.size() <= 12 || bytes[0] != 0x80) return false;
     const auto pt = bytes[1] & 0x7f;
     return pt == 96 || pt == 97;
+}
+
+bool RtcpFrom(std::span<const std::uint8_t> bytes, Role sender) {
+    // Examine the full second byte: marked H.264/AAC use 224/225, outside RTCP.
+    if (bytes.size() < 2 || bytes[1] < 192 || bytes[1] > 223) return false;
+    const auto packet = protocol::parse_rtcp(bytes);
+    return packet && (std::holds_alternative<protocol::RtcpSenderReport>(*packet) ==
+                      (sender == Role::Publish));
 }
 
 // Windows' overlapped resolver allows shutdown to cancel a slow DNS query. The numeric
@@ -181,6 +191,7 @@ Incoming Association::Receive(std::span<const std::uint8_t> data, Clock::time_po
     if (text == "PONG\n") deadline_ = now + 5s;
     else if (text == "TIMEOUT\n") Stop(EndReason::IdleTimeout);
     else if (text == "HELLO_DENIED\n") Stop(EndReason::Denied);
+    else if (RtcpFrom(data, role_ == Role::Publish ? Role::Listen : Role::Publish)) return Incoming::Rtcp;
     else if (role_ == Role::Listen && LooksLikeMedia(data)) return Incoming::Media;
     return Incoming::Ignore;
 }
@@ -188,6 +199,10 @@ Incoming Association::Receive(std::span<const std::uint8_t> data, Clock::time_po
 bool Association::CanSend(std::span<const std::uint8_t> data) const {
     return state_ == State::Ready && role_ == Role::Publish && data.size() <= kRtpSendLimit &&
            LooksLikeMedia(data);
+}
+
+bool Association::CanSendRtcp(std::span<const std::uint8_t> data) const {
+    return state_ == State::Ready && RtcpFrom(data, role_);
 }
 
 void Association::Stop(EndReason reason) {

@@ -491,44 +491,53 @@ public:
         return MediaStatus::Ok();
     }
 
-    void Write(const AudioBlock& block) override {
-        if (!started_ || block.frame_count == 0) return;
+    MediaStatus GetPaddingFrames(std::uint32_t& frames) override {
+        frames = 0;
+        if (!started_) {
+            return MediaStatus::Error(MediaErrorCode::kDeviceOpenFailed, "WASAPI monitor not started");
+        }
+        UINT32 padding = 0;
+        if (FAILED(client_->GetCurrentPadding(&padding)) || padding > buffer_frames_) {
+            return MediaStatus::Error(MediaErrorCode::kPlatformError, "WASAPI render padding unavailable");
+        }
+        frames = padding;
+        return MediaStatus::Ok();
+    }
+
+    std::uint32_t buffer_capacity_frames() const override { return buffer_frames_; }
+
+    MediaStatus WriteFrames(const AudioBlock& block, std::uint32_t frame_offset,
+                            std::uint32_t& written) override {
+        written = 0;
+        if (frame_offset > block.frame_count) {
+            return MediaStatus::Error(MediaErrorCode::kInvalidArgument, "invalid audio frame offset");
+        }
+        std::uint32_t padding = 0;
+        auto status = GetPaddingFrames(padding);
+        if (!status.ok() || frame_offset == block.frame_count) return status;
         if (use_input_format_ &&
             (block.sample_rate != stream_rate_ || block.channels != stream_channels_ ||
              (!block.muted && block.samples.size() / stream_channels_ < block.frame_count))) {
-            return;
+            return MediaStatus::Error(MediaErrorCode::kUnsupportedFormat, "invalid audio render block format");
         }
-        UINT32 padding = 0;
-        if (FAILED(client_->GetCurrentPadding(&padding))) return;
-        const UINT32 available = (buffer_frames_ > padding) ? (buffer_frames_ - padding) : 0;
-        const UINT32 frames_to_write = std::min<UINT32>(available, block.frame_count);
-        if (frames_to_write == 0) return;
+        const auto frames_to_write = std::min(buffer_frames_ - padding, block.frame_count - frame_offset);
+        if (frames_to_write == 0) return MediaStatus::Ok();
 
         BYTE* out_buf = nullptr;
-        if (FAILED(render_->GetBuffer(frames_to_write, &out_buf))) return;
-        if (!out_buf || block.muted) {
-            render_->ReleaseBuffer(frames_to_write, AUDCLNT_BUFFERFLAGS_SILENT);
-            return;
+        if (FAILED(render_->GetBuffer(frames_to_write, &out_buf))) {
+            return MediaStatus::Error(MediaErrorCode::kPlatformError, "WASAPI render GetBuffer failed");
         }
-        if (use_input_format_) {
-            const auto bytes = static_cast<std::size_t>(frames_to_write) * stream_channels_ * sizeof(float);
-            std::memcpy(out_buf, block.samples.data(), bytes);
-            render_->ReleaseBuffer(frames_to_write, 0);
-            return;
+        if (block.muted) {
+            status = CommitFrames(frames_to_write, AUDCLNT_BUFFERFLAGS_SILENT);
+        } else if (!out_buf) {
+            render_->ReleaseBuffer(0, 0);
+            return MediaStatus::Error(MediaErrorCode::kPlatformError, "WASAPI render buffer missing");
+        } else {
+            CopyFrames(block, frame_offset, frames_to_write, out_buf);
+            status = CommitFrames(frames_to_write, 0);
         }
-
-        const std::uint32_t out_ch = stream_channels_;
-        const std::uint32_t in_ch = std::max<std::uint32_t>(1, block.channels);
-        auto* dst = reinterpret_cast<float*>(out_buf);
-        for (UINT32 f = 0; f < frames_to_write; ++f) {
-            for (std::uint32_t c = 0; c < out_ch; ++c) {
-                const std::uint32_t src_c = (c < in_ch) ? c : 0;
-                const std::size_t idx = static_cast<std::size_t>(f) * in_ch + src_c;
-                dst[static_cast<std::size_t>(f) * out_ch + c] =
-                    (idx < block.samples.size()) ? block.samples[idx] : 0.0f;
-            }
-        }
-        render_->ReleaseBuffer(frames_to_write, 0);
+        if (status.ok()) written = frames_to_write;
+        return status;
     }
 
     void Stop() override {
@@ -554,6 +563,34 @@ public:
     }
 
 private:
+    MediaStatus CommitFrames(UINT32 frames, DWORD flags) {
+        if (FAILED(render_->ReleaseBuffer(frames, flags))) {
+            return MediaStatus::Error(MediaErrorCode::kPlatformError, "WASAPI render ReleaseBuffer failed");
+        }
+        return MediaStatus::Ok();
+    }
+
+    void CopyFrames(const AudioBlock& block, std::uint32_t offset, std::uint32_t count,
+                    BYTE* out_buf) const {
+        if (use_input_format_) {
+            const auto bytes = static_cast<std::size_t>(count) * stream_channels_ * sizeof(float);
+            const auto sample_offset = static_cast<std::size_t>(offset) * stream_channels_;
+            std::memcpy(out_buf, block.samples.data() + sample_offset, bytes);
+            return;
+        }
+        // Legacy preview maps channels to the endpoint mix, padding a short block.
+        const auto in_ch = std::max<std::uint32_t>(1, block.channels);
+        auto* dst = reinterpret_cast<float*>(out_buf);
+        for (std::uint32_t f = 0; f < count; ++f) {
+            for (std::uint32_t c = 0; c < stream_channels_; ++c) {
+                const auto src_c = c < in_ch ? c : 0;
+                const auto idx = static_cast<std::size_t>(offset + f) * in_ch + src_c;
+                dst[static_cast<std::size_t>(f) * stream_channels_ + c] =
+                    idx < block.samples.size() ? block.samples[idx] : 0.0f;
+            }
+        }
+    }
+
     const bool use_input_format_;
     bool com_init_ = false;
     bool started_ = false;

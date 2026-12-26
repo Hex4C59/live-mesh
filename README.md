@@ -338,7 +338,26 @@ E:/Cache/Build/live-mesh/client/live_mesh_client.exe --auto-access --auto-rtc --
 2. B 输入 `mic-apply <live_id>`，A 输入 `mic-approve <live_id> <application_id>`。A 用耳机听 B 说话，并在 `LiveMesh RTC Guest` 窗口确认摄像头动作。摄像头拍计时器，与 A 显示的时间对照，记录估算的单向视频延迟，不保存媒体。
 3. B 输入 `mic-leave <live_id> <application_id>`；确认两端 `RTC_STOP`，`vpool=0 apool=0`，且 B 的 `PLAY_STATS` 帧计数仍增长。再次申请与审批，验证摄像头/麦克风能重开、A 再次见画闻声。最后 A `stop <live_id>`，双方 `quit`。
 
-`--auto-rtc` 默认关闭，独立于 `--auto-access`。`--headless` 使用无头渲染；没有 `--monitor on` 不向设备放音。`RTC_READY` 只表示 UDP 就绪；`RTC_STATS` 的 `vren`/`fps` 按无头渲染或 Win32 新帧绘制计数；启动时间按本端收到私发授权到首帧/PCM 计算，不是媒体单向延迟。`vgap`、`agap` 是观察到的分轨 RTP 序号缺口，`drop` 是本地资源不足、发送失败或渲染丢弃；`RTC_STOP` 只表示本地已停止，不证明上游已撤权。主播回房不重听旧流。合成源计数不替代实机听音。
+`--auto-rtc` 默认关闭，独立于 `--auto-access`。`--headless` 使用无头渲染；没有 `--monitor on` 不向设备放音。`RTC_READY` 只表示 UDP 就绪；`RTC_STATS` 的 `vren`/`fps` 按无头渲染或 Win32 新帧绘制计数；启动时间按本端收到私发授权到首帧/PCM 计算，不是媒体单向延迟。`drop` 记录本地丢弃；分轨 RTP 缺口计数的当前口径见下节。`RTC_STOP` 只表示本地已停止，不证明上游已撤权。主播回房不重听旧流。合成源计数不替代实机听音。
+
+### C4.3 RTC 弱网与音画同步
+
+[AC-161～168](openspec/specs/client-rtc-media/spec.md) 在原单端口和 PT 96/97 上复用精简 RTCP。StreamRelay 只转发 SR、RR、NACK 和视频 PLI；嘉宾发布端做原包补发、请求 IDR 和反馈调码，主播订阅端做 60～200 ms 重排、短缺补静音和音频消费时钟同步。仍是一位嘉宾，不改票据、Go/Protobuf 或 RTMP/HTTP-FLV。先升级到支持 C4.3 RTCP 的 StreamRelay，再升级两个 Windows 客户端；旧端仍可 RTP 互通，不能把通流当作反馈可用。
+
+```powershell
+# 快测：已构建客户端，且 MinGW bin 在 PATH 中
+ctest --test-dir E:/Cache/Build/live-mesh/client -R '^RtcPipelineSim\.' --no-tests=error --output-on-failure
+# 真实小闭环：上行一个视频包被丢弃，验证反馈及发布者补包
+pwsh -NoProfile -File scripts/itest.ps1 -Tags rtc_it -Run 'TestStreamRelayWindowsRTCWeakNetworkAC167/single-video-drop-up' -VerboseGo
+# 完整验证：先独立构建 StreamRelay debug，再由脚本构建本端并运行
+pwsh -NoProfile -File scripts/itest.ps1 -Tags rtc_it -VerboseGo -Timeout 600s
+```
+
+`RTC_STATS` 保留原字段。`gaps` 是首次观察到的缺口，`vgap`/`agap` 在 C4.3 是播放截止后的残余丢失，`repair` 含期限内自然重排和补包，`rtx` 是发布端成功原包补发。`played` 只计真实 PCM 完整消费，不计 `conceal`；`audio_clock` 区分 `device`、`virtual`、`monotonic`。`av_hist` 为真正呈现时的绝对 A/V 偏移毫秒分布，`-` 表示无样本；`buffer_ms` 是目标，`queue_peak_ms` 是实际压缩包等待峰值，二者不能混作链路延迟。目标、编码器应用和视频原负载实发分别看 `target_kbps`、`applied_kbps`、`video_kbps`，补发开销另看 `rtx_kbps`。
+
+**隔离局域网与设备人工清单（未测）**：只在开发者明确授权的隔离网络验证，不开放公网或将控制接口暴露给客户端；先记录两台 Windows、StreamRelay 版本、链路和编解码配置。在本机先按 [C4.2 实机步骤](#c42-双-windows-客户端单嘉宾连麦) 显式启用摄像头、麦克风、Win32 窗口和耳机输出，再在隔离网络复现同样的授权、观看和播放。用可见拍手／计时器核对口型、声音与画面，分别记录干净链路、受控丢包、延迟、限带和短断时的播放与 `audio_clock=device` 指标；核对下麦、再次授权、关播后资源释放。只留脱敏统计，不保存票据、完整地址或媒体。回环工具只支持 127.0.0.1，不用于改系统网络；没有现场条件就保留未测状态。
+
+完整矩阵、失败复盘与证据目录见[验证记录](openspec/changes/archive/2026-12-26-add-client-rtc-weak-network-sync/tasks.md#验证记录)。自动化使用合成源、真实编解码和无头虚拟消费，不代表真实听看或局域网性能。
 
 ### 普通会话客户端
 

@@ -70,7 +70,12 @@ add_executable(unit_tests
     tests/media_test.cpp
     tests/streaming_test.cpp
     tests/media_bridge_test.cpp
+    tests/rtcp_test.cpp
     tests/rtc_transport_test.cpp
+    tests/rtc_jitter_buffer_test.cpp
+    tests/rtc_publish_feedback_test.cpp
+    tests/rtc_playout_test.cpp
+    tests/rtc_pipeline_sim_test.cpp
     tests/rtc_media_bridge_test.cpp
     tests/rtc_media_test.cpp
     tests/rtc_task_controller_test.cpp

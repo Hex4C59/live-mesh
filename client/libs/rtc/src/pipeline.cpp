@@ -1,8 +1,14 @@
 #include "livemesh/rtc/pipeline.hpp"
 
+#include "pipeline_steps.hpp"
+
 #include "livemesh/media/renderer.hpp"
 #include "livemesh/protocol/aac_rtp.hpp"
+#include "livemesh/rtc/jitter_buffer.hpp"
 #include "livemesh/rtc/media_framing.hpp"
+#include "livemesh/rtc/playout.hpp"
+#include "livemesh/rtc/publish_feedback.hpp"
+#include "livemesh/streaming/av_sync.hpp"
 #include "livemesh/streaming/flv.hpp"
 #include "livemesh/streaming/mf_codec.hpp"
 
@@ -34,11 +40,29 @@ std::string_view Status(EndReason reason) {
     return "SOCKET_ERROR";
 }
 
+std::int64_t WallUs() {
+    return std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+std::uint64_t ToNtp(std::int64_t unix_us) {
+    constexpr std::uint64_t epoch_seconds = 2'208'988'800;
+    const auto us = static_cast<std::uint64_t>(unix_us);
+    return ((us / 1'000'000 + epoch_seconds) << 32) + ((us % 1'000'000) << 32) / 1'000'000;
+}
+
 struct Telemetry {
+    explicit Telemetry(Clock::time_point start) : authorized(start) {}
     Clock::time_point authorized;
     Clock::time_point last_report = Clock::now();
+    const Clock::time_point origin = last_report;
+    const std::int64_t origin_ms = WallUs() / 1000;
     std::uint64_t last_frames = 0;
     Stats stats;
+
+    std::int64_t WallMs(Clock::time_point when) const {
+        return origin_ms + std::chrono::duration_cast<std::chrono::milliseconds>(when - origin).count();
+    }
 
     std::int64_t SinceAuth() const {
         return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - authorized).count();
@@ -51,6 +75,7 @@ struct Telemetry {
         stats.fps = static_cast<double>(stats.rendered_video - last_frames) / duration;
         last_frames = stats.rendered_video;
         last_report = now;
+        stats.report_ms = WallMs(now);
         report("STATS", stats);
     }
 };
@@ -65,7 +90,7 @@ public:
         association_.emplace(role_, endpoint_, Clock::now());
         endpoint_ = {};
         while (Active() && association_->state() == State::Handshaking) {
-            Poll([](Bytes) {}, true);
+            Poll([](Bytes) {}, [](const RtcpPacket&) {}, true);
             if (association_->state() == State::Handshaking) std::this_thread::sleep_for(2ms);
         }
         return Active() && association_->state() == State::Ready;
@@ -78,8 +103,8 @@ public:
         if (stop_.stop_requested()) return "CANCELLED";
         return association_ ? Status(association_->reason()) : "SOCKET_ERROR";
     }
-    template <typename Receive>
-    bool Poll(Receive receive, bool stop_on_ready = false) {
+    template <typename Receive, typename Control>
+    bool Poll(Receive receive, Control control, bool stop_on_ready = false) {
         if (!Active()) return false;
         if (const auto text = association_->Tick(Clock::now()); !text.empty()) {
             auto bytes = Bytes(reinterpret_cast<const std::uint8_t*>(text.data()), text.size());
@@ -96,8 +121,12 @@ public:
             }
             activity = true;
             const auto packet = Bytes(buffer_.data(), size);
-            if (association_->Receive(packet, Clock::now()) == Incoming::Media && Active())
-                receive(packet);
+            const auto kind = association_->Receive(packet, Clock::now());
+            if (!Active()) break;
+            if (kind == Incoming::Media) receive(packet);
+            else if (kind == Incoming::Rtcp) {
+                if (const auto parsed = parse_rtcp(packet)) control(*parsed);
+            }
             // Leave any media queued behind HELLO_OK for the listener, not the handshake.
             if (stop_on_ready && association_->state() == State::Ready) break;
         }
@@ -105,6 +134,13 @@ public:
     }
     bool SendMedia(Bytes packet) {
         return Active() && association_->CanSend(packet) && Send(packet);
+    }
+    bool SendRtcp(const RtcpPacket& packet) {
+        if (!Active()) return false;
+        std::array<std::uint8_t, kRtcpMaxPacketSize> data;
+        const auto size = serialize_rtcp_into(packet, data);
+        const auto bytes = Bytes(data).first(size);
+        return size && association_->CanSendRtcp(bytes) && Send(bytes);
     }
     void Close() { socket_.Close(); }
 
@@ -227,33 +263,78 @@ std::string_view Publish(Link& link, Capture& capture, Telemetry& metrics, const
     std::uint32_t width = 0, height = 0;
     std::uint64_t queue_drops = 0;
     auto& stats = metrics.stats;
+    PublishFeedback feedback(ssrc, ssrc ^ 0x80000000u, capture.options.bitrate_kbps);
+    const auto unix_epoch_us = WallUs() - capture.clock.NowUs();
+    std::optional<Clock::time_point> last_change;
+    std::optional<std::int64_t> forced_from;
+    const std::function<bool(Bytes)> resend = [&](Bytes bytes) { return link.SendMedia(bytes); };
+    std::uint64_t video_bytes = 0, rtx_bytes = 0;
+    const auto collect = [&](Clock::time_point now) {
+        const auto& f = feedback.stats();
+        stats.sr = f.sr;
+        stats.rr = f.rr;
+        stats.pli = f.pli;
+        stats.nack = f.nack;
+        stats.rtx = f.rtx;
+        stats.rtx_failed = f.rtx_failed;
+        stats.rtx_miss = f.miss;
+        stats.limited = f.limited + f.pli_limited;
+        stats.target_kbps = feedback.target_kbps();
+        stats.applied_kbps = video.applied_bitrate_kbps();
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - metrics.last_report).count();
+        if (ms > 0) {
+            stats.video_kbps = (f.video_payload_bytes - video_bytes) * 8 / ms;
+            stats.rtx_kbps = (f.rtx_bytes - rtx_bytes) * 8 / ms;
+            video_bytes = f.video_payload_bytes;
+            rtx_bytes = f.rtx_bytes;
+        }
+        const auto state = feedback.feedback_state(capture.options.video != nullptr, now);
+        stats.feedback = state == FeedbackState::Fresh ? "fresh" : state == FeedbackState::Stale ? "stale" : "missing";
+        const auto rr = feedback.report(capture.options.video != nullptr, now);
+        stats.rtt_ms = rr && rr->rtt_us ? static_cast<std::int64_t>(*rr->rtt_us / 1000) : -1;
+        stats.jitter_ticks = rr ? rr->jitter : 0;
+        stats.fraction_lost = rr ? rr->fraction_lost : 0;
+        stats.local_drop = queue_drops + capture.video_dropped.load() + capture.audio_dropped.load();
+    };
 
+    const auto send_original = [&](Bytes packet) {
+        return detail::SendOriginal(feedback, packet, [&](Bytes bytes) { return link.SendMedia(bytes); },
+                                    [] { return Clock::now(); });
+    };
     const auto send_audio = [&](Bytes bytes, std::int64_t pts_us) {
         if (!link.Active()) return;
         const auto ts = audio_time.Next(pts_us);
-        if (audio_rtp.Packetize(bytes, ts, audio_packet) == AacPacketizeStatus::Ok && link.SendMedia(audio_packet)) {
+        if (audio_rtp.Packetize(bytes, ts, audio_packet) == AacPacketizeStatus::Ok && send_original(audio_packet)) {
             ++stats.sent_audio;
             ++stats.audio_packets;
         } else {
             ++queue_drops;
         }
     };
-    const auto send_video = [&](Bytes avcc, std::int64_t pts_us, bool) {
+    const auto send_video = [&](Bytes avcc, std::int64_t pts_us, bool idr) {
         if (!link.Active()) return;
         const auto packets = video_rtp.Packetize(avcc, video.avc_config_record(), pts_us);
         bool complete = !packets.empty();
         for (const auto& packet : packets) {
-            if (!link.SendMedia(packet)) { complete = false; break; }
+            if (!send_original(packet)) { complete = false; break; }
             ++stats.video_packets;
         }
-        if (complete) ++stats.sent_video;
-        else ++queue_drops;
+        if (complete) {
+            ++stats.sent_video;
+            // The encoder derives idr from NAL type 5; Packetize requires SPS/PPS on that AU.
+            if (idr && forced_from && pts_us >= *forced_from) {
+                ++stats.forced_idr;
+                forced_from.reset();
+            }
+        } else ++queue_drops;
     };
     const std::function<void(Bytes, std::int64_t)> a_sink = send_audio;
     const std::function<void(Bytes, std::int64_t, bool)> v_sink = send_video;
 
     while (link.Active()) {
-        bool busy = link.Poll([](Bytes) {});
+        bool busy = link.Poll([](Bytes) {}, [&](const RtcpPacket& packet) {
+            feedback.OnFeedback(packet, Clock::now(), resend);
+        });
         if (!link.Active()) break;
         media::AudioBlock* block = nullptr;
         if (capture.audio_queue.TryPop(block)) {
@@ -273,24 +354,50 @@ std::string_view Publish(Link& link, Capture& capture, Telemetry& metrics, const
             if (width != frame->width || height != frame->height) {
                 if (!GoodVideoDimensions(*frame) ||
                     !video.Open({frame->width, frame->height, capture.options.fps,
-                                 capture.options.bitrate_kbps, capture.options.gop_sec}).ok())
+                                 feedback.target_kbps(), capture.options.gop_sec}).ok())
                     return "H264_ENCODER_ERROR";
                 width = frame->width;
                 height = frame->height;
             }
-            if (!video.EncodeBgra32To(*frame, v_sink).ok()) return "H264_INPUT_ERROR";
+            const auto now = Clock::now();
+            if (video.applied_bitrate_kbps() != feedback.target_kbps() &&
+                (!last_change || now - *last_change >= 2s)) {
+                last_change = now;
+                if (!video.SetBitrateKbps(feedback.target_kbps()).ok()) {
+                    ++stats.bitrate_errors;
+                    collect(now);
+                    return "H264_BITRATE_ERROR";
+                }
+            }
+            if (!detail::SubmitVideo(feedback, now, queue_drops, [&](bool idr_requested) {
+                if (idr_requested) {
+                    video.RequestIdr();
+                    forced_from = frame->pts_us;
+                }
+                return video.EncodeBgra32To(*frame, v_sink).ok();
+            })) return "H264_INPUT_ERROR";
         }
-        stats.local_drop = queue_drops + capture.video_dropped.load() + capture.audio_dropped.load();
-        metrics.Update(report);
+        const auto now = Clock::now();
+        const auto us = capture.clock.NowUs();
+        const auto ntp = ToNtp(unix_epoch_us + us);
+        for (const bool is_video : {true, false}) {
+            if (auto sr = feedback.PollSr(is_video, now, us, ntp); sr && link.SendRtcp(*sr))
+                feedback.OnSrSent(*sr, now);
+        }
+        if (metrics.ReportDue()) {
+            collect(now);
+            metrics.Update(report);
+        }
         if (!busy) std::this_thread::sleep_for(2ms);
     }
+    collect(Clock::now());
     return link.Result();
 }
 
 class Playback {
 public:
-    Playback(const ListenOptions& opts, Telemetry& metrics, const Report& report, std::stop_token stop)
-        : metrics_(metrics), report_(report), stop_(stop),
+    Playback(Link& link, const ListenOptions& opts, Telemetry& metrics, const Report& report, std::stop_token stop)
+        : link_(link), metrics_(metrics), report_(report), stop_(stop),
           renderer_(opts.headless ? std::unique_ptr<media::IVideoRenderer>(std::make_unique<media::HeadlessVideoRenderer>())
                                   : media::CreateWin32PreviewRenderer("LiveMesh RTC Guest")),
           monitor_(opts.monitor ? media::CreateWasapiAudioMonitor(true) : nullptr) {
@@ -310,6 +417,10 @@ public:
     }
     bool Closed() const { return renderer_->IsClosed(); }
     void Stop() {
+        if (stopped_) return;
+        stopped_ = true;
+        ClearVideo();
+        playout_.Reset();
         if (monitor_) monitor_->Stop();
         renderer_->Stop();
         audio_.Close();
@@ -321,20 +432,87 @@ public:
 
     void Receive(Bytes packet) {
         if (stop_.stop_requested() || !error.empty()) return;
-        switch (packet[1] & 0x7f) {
-            case kH264RtpPayloadType: Video(packet); break;
-            case kAacRtpPayloadType: Audio(packet); break;
-            default: break;
-        }
+        auto& buffer = (packet[1] & 0x7f) == kH264RtpPayloadType ? video_buffer_ : audio_buffer_;
+        if (buffer.Push(packet, Clock::now())) CheckEpochs();
     }
-    void ReportStats() {
+    void Control(const RtcpPacket& packet) {
+        const auto* sr = std::get_if<RtcpSenderReport>(&packet);
+        if (!sr) return;
+        const auto now = Clock::now();
+        const bool video = video_buffer_.ssrc() == sr->sender_ssrc;
+        auto& buffer = video ? video_buffer_ : audio_buffer_;
+        auto& clock = video ? video_clock_ : audio_clock_;
+        if (buffer.ssrc() != sr->sender_ssrc) return;
+        if (clock.Observe(*sr, epoch_, now) && buffer.OnSenderReport(*sr, now)) ++metrics_.stats.sr;
+    }
+    void Tick() {
+        const auto now = Clock::now();
+        auto& s = metrics_.stats;
+        s.queue_peak_ms = std::max({s.queue_peak_ms, audio_buffer_.QueueAge(now).count(),
+                                    video_buffer_.QueueAge(now).count()});
+        s.buffer_ms = detail::AdvanceReceive(audio_buffer_, video_buffer_, now, deliver_audio_,
+                                             deliver_video_, feedback_, lost_audio_, lost_video_).count();
+        CheckEpochs();
+        if (!link_.Active() || !error.empty() || Closed()) return;
+        SamplePresentation();
+        if (!AdvanceAudio(Clock::now())) return;
+        Present();
+        quality_.Tick(Clock::now());
         if (!metrics_.ReportDue()) return;
         CollectStats();
         metrics_.Update(report_);
+        quality_.NextWindow();
+        s.queue_peak_ms = 0;
     }
     std::string_view error;
 
 private:
+    void ClearVideo() {
+        video_pool_.Release(waiting_);
+        waiting_ = nullptr;
+        Drain(video_pool_, decoded_);
+        fallback_.reset();
+    }
+    void CheckEpochs() {
+        if (video_epoch_ != video_buffer_.epoch()) {
+            if (video_epoch_) {
+                ClearVideo();
+                video_.Close();
+                v_rtp_.Reset();
+                video_clock_ = RtpTime(kVideoRtpClockRate);
+                last_pli_.reset();
+                quality_.continuous.reset();
+                epoch_ = {};
+            }
+            video_epoch_ = video_buffer_.epoch();
+        }
+        if (audio_epoch_ != audio_buffer_.epoch()) {
+            if (audio_epoch_) {
+                playout_.Reset();
+                audio_.Close();
+                a_rtp_.Reset();
+                audio_clock_ = RtpTime(kAudioRtpClockRate);
+                quality_.continuous.reset();
+                epoch_ = {};
+                if (monitor_ && audio_buffer_.ssrc()) {
+                    monitor_->Stop();
+                    if (!monitor_->Start(kAudioRtpClockRate, kAudioChannels).ok()) error = "AUDIO_OUTPUT_ERROR";
+                }
+            }
+            audio_epoch_ = audio_buffer_.epoch();
+        }
+    }
+    void RequestKeyframe() {
+        const auto now = Clock::now();
+        if (!video_buffer_.ssrc() || (last_pli_ && now - *last_pli_ < 500ms)) return;
+        last_pli_ = now;
+        if (link_.SendRtcp(RtcpPli{receiver_ssrc_, *video_buffer_.ssrc()})) ++metrics_.stats.pli;
+    }
+    void LostVideo() {
+        v_rtp_.Reset();
+        video_.Close();
+        RequestKeyframe();
+    }
     void CollectStats() {
         auto& s = metrics_.stats;
         const auto rendered = renderer_->GetRenderCounters();
@@ -342,22 +520,46 @@ private:
         if (s.auth_to_frame_ms == -1 && rendered.presented != 0)
             s.auth_to_frame_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                 rendered.first_presentation - metrics_.authorized).count();
-        s.video_packets = v_rtp_.Stats().packets_accepted;
-        s.audio_packets = a_rtp_.Stats().packets_accepted;
-        s.video_lost = v_rtp_.Stats().packets_lost;
-        s.audio_lost = a_rtp_.Stats().packets_lost;
-        s.local_drop = video_pool_.alloc_misses() + audio_pool_.alloc_misses() +
-                       rendered.discarded + rejected_frames_;
+        const auto& v = video_buffer_.stats();
+        const auto& a = audio_buffer_.stats();
+        s.video_lost = v.lost;
+        s.audio_lost = a.lost;
+        s.gaps = v.gaps + a.gaps;
+        s.repair = v.repaired + a.repaired;
+        s.reordered = v.reordered + a.reordered;
+        s.duplicates = v.duplicates + a.duplicates;
+        s.late = v.late + a.late;
+        s.played = playout_.played();
+        s.conceal = playout_.concealed();
+        s.max_vgap_ms = quality_.max_video_ms;
+        s.max_agap_ms = quality_.max_audio_ms;
+        s.continuous_ms = quality_.continuous ? metrics_.WallMs(*quality_.continuous) : 0;
+        s.av_hist = quality_.histogram;
+        s.audio_clock = playout_.cursor_us() ? (monitor_ ? "device" : "virtual") : "monotonic";
+        const auto now = Clock::now();
+        const auto& master = audio_buffer_.ssrc() ? audio_clock_ : video_clock_;
+        s.feedback = master.Fresh(now) ? "fresh" : master.has_report() ? "stale" : "missing";
+        s.local_drop = video_pool_.alloc_misses() + audio_pool_.alloc_misses() + playout_.dropped() +
+                       rendered.discarded + rejected_frames_ + s.video_late;
     }
 
     void Video(Bytes packet) {
-        const auto prior_sources = v_rtp_.Stats().ssrc_changes;
-        const auto prior_incomplete = v_rtp_.Stats().access_units_dropped_incomplete;
+        if (stop_.stop_requested() || !error.empty()) return;
+        const auto before = v_rtp_.Stats();
         std::size_t count = 0;
         const auto result = v_rtp_.Feed(packet, video_au_, count);
-        if (v_rtp_.Stats().ssrc_changes != prior_sources ||
-            v_rtp_.Stats().access_units_dropped_incomplete != prior_incomplete) video_.Close();
-        if (result != H264FeedStatus::AccessUnitReady) return;
+        const auto& after = v_rtp_.Stats();
+        metrics_.stats.video_packets += after.packets_accepted - before.packets_accepted;
+        if (after.access_units_dropped_incomplete != before.access_units_dropped_incomplete ||
+            result == H264FeedStatus::Rejected) {
+            video_.Close();
+            RequestKeyframe();
+        }
+        if (result != H264FeedStatus::AccessUnitReady) {
+            if (after.access_units_dropped_non_keyframe != before.access_units_dropped_non_keyframe)
+                RequestKeyframe();
+            return;
+        }
         views_.clear();
         Bytes sps, pps;
         for (const auto& nalu : std::span(video_au_.nalus).first(count)) {
@@ -369,7 +571,7 @@ private:
         if (video_au_.keyframe) {
             if (sps.size() < 4 || sps.size() > 65535 || pps.empty() || pps.size() > 65535 ||
                 (views_.front()[0] & 0x1f) != kNaluTypeSps) {
-                video_.Close();  // Following deltas could depend on the skipped IDR.
+                LostVideo();  // Following deltas could depend on the skipped IDR.
                 return;
             }
             if (!video_.is_open() || !std::ranges::equal(sps, last_sps_) || !std::ranges::equal(pps, last_pps_)) {
@@ -381,30 +583,61 @@ private:
                 }
             }
         }
-        if (!video_.is_open()) return;
-        const auto pts = video_clock_.Update(video_au_.timestamp, video_au_.ssrc);
-        if (!video_.DecodeNalusTo(views_, pts, video_pool_, video_sink_).ok()) {
-            // Never hand damaged state to following delta frames; reacquire a complete IDR.
-            video_.Close();
-        }
+        if (!video_.is_open()) { RequestKeyframe(); return; }
+        const auto pts = video_clock_.Presentation(video_au_.timestamp, video_au_.ssrc, epoch_, Clock::now());
+        if (!video_.DecodeNalusTo(views_, pts, video_pool_, video_sink_).ok()) LostVideo();
     }
 
     void Audio(Bytes packet) {
-        const auto prior_sources = a_rtp_.Stats().ssrc_changes;
+        if (stop_.stop_requested() || !error.empty()) return;
         if (a_rtp_.Feed(packet, audio_au_) != AacFeedStatus::AccessUnitReady) return;
-        if (a_rtp_.Stats().ssrc_changes != prior_sources) audio_.Close();
+        ++metrics_.stats.audio_packets;
         if (!audio_.is_open() && !audio_.Open(kAsc).ok()) { error = "AAC_DECODER_ERROR"; return; }
-        const auto pts = audio_clock_.Update(audio_au_.timestamp, audio_au_.ssrc);
+        const auto pts = audio_clock_.Presentation(audio_au_.timestamp, audio_au_.ssrc, epoch_, Clock::now());
         if (!audio_.DecodeRawAacTo(audio_au_.payload, pts, audio_pool_, audio_sink_).ok())
             audio_.Close();
     }
 
-    void Render(media::VideoFrame* frame) {
-        if (stop_.stop_requested() || Closed()) { video_pool_.Release(frame); return; }
-        preview_.width = frame->width;
-        preview_.height = frame->height;
-        preview_.video_render_fps = metrics_.stats.fps;
-        if (!renderer_->RenderPooled(frame, video_pool_, preview_)) ++rejected_frames_;
+    bool AdvanceAudio(Clock::time_point now) {
+        const auto played = playout_.played();
+        if (!playout_.Tick(now)) { error = "AUDIO_OUTPUT_ERROR"; return false; }
+        audio_tick_ = now;
+        if (playout_.played() != played) quality_.Audio(now);
+        return true;
+    }
+    void SamplePresentation() {
+        const auto rendered = renderer_->GetRenderCounters();
+        if (sampled_ == rendered.presented) return;
+        sampled_ = rendered.presented;
+        if (rendered.last_presentation >= audio_tick_ && !AdvanceAudio(rendered.last_presentation)) return;
+        quality_.Video(rendered.last_presentation, rendered.last_pts_us, playout_.cursor_us());
+    }
+    void QueueVideo(media::VideoFrame* frame) {
+        media::VideoFrame* dropped = nullptr;
+        if (!decoded_.PushDropOldest(frame, dropped)) { video_pool_.Release(frame); ++rejected_frames_; }
+        if (dropped) { video_pool_.Release(dropped); ++rejected_frames_; }
+    }
+    void Present() {
+        detail::PresentAvailable(decoded_, waiting_, [&](std::int64_t pts) {
+            const auto now = Clock::now();
+            const auto audio = playout_.cursor_us();
+            if (audio) { fallback_.reset(); return *audio; }
+            if (!fallback_) fallback_ = std::pair{now, pts};
+            return fallback_->second +
+                std::chrono::duration_cast<std::chrono::microseconds>(now - fallback_->first).count();
+        }, [&] { return link_.Active() && !Closed() && error.empty(); },
+        [&](media::VideoFrame* frame, streaming::SyncAction action) {
+            if (action == streaming::SyncAction::kDropLate) {
+                video_pool_.Release(frame);
+                ++metrics_.stats.video_late;
+                return;
+            }
+            preview_.width = frame->width;
+            preview_.height = frame->height;
+            preview_.video_render_fps = metrics_.stats.fps;
+            if (!renderer_->RenderPooled(frame, video_pool_, preview_)) ++rejected_frames_;
+            SamplePresentation();
+        });
     }
 
     void Play(media::AudioBlock* block) {
@@ -423,9 +656,10 @@ private:
             if (s.auth_to_non_silent_pcm_ms == -1) s.auth_to_non_silent_pcm_ms = metrics_.SinceAuth();
         }
         preview_.audio_rms = block->rms;
-        if (monitor_) monitor_->Write(*block);
+        playout_.Queue(lease.release());
     }
 
+    Link& link_;
     Telemetry& metrics_;
     const Report& report_;
     std::stop_token stop_;
@@ -444,14 +678,35 @@ private:
     RtpTime video_clock_{kVideoRtpClockRate}, audio_clock_{kAudioRtpClockRate};
     std::vector<Bytes> views_;
     std::vector<std::uint8_t> last_sps_, last_pps_;
-    const std::function<void(media::VideoFrame*)> video_sink_{[this](auto* frame) { Render(frame); }};
+    const std::uint32_t receiver_ssrc_ = std::random_device{}();
+    JitterBuffer video_buffer_{true, receiver_ssrc_}, audio_buffer_{false, receiver_ssrc_};
+    std::uint64_t video_epoch_ = 0, audio_epoch_ = 0, sampled_ = 0;
+    SenderEpoch epoch_;
+    std::optional<Clock::time_point> last_pli_;
+    std::optional<std::pair<Clock::time_point, std::int64_t>> fallback_;
+    AudioPlayout playout_{audio_pool_, monitor_.get()};
+    Clock::time_point audio_tick_{};
+    QualityWindow quality_;
+    bool stopped_ = false;
+    media::BoundedFrameQueue<media::VideoFrame> decoded_{4};
+    media::VideoFrame* waiting_ = nullptr;
+    const JitterBuffer::Deliver deliver_audio_{[this](Bytes packet) { Audio(packet); }};
+    const JitterBuffer::Deliver deliver_video_{[this](Bytes packet) { Video(packet); }};
+    const JitterBuffer::Gap lost_audio_{[this](std::uint16_t) { playout_.Gap(); }};
+    const JitterBuffer::Gap lost_video_{[this](std::uint16_t) { LostVideo(); }};
+    const JitterBuffer::Feedback feedback_{[this](const RtcpPacket& packet) {
+        if (!link_.SendRtcp(packet)) return;
+        if (std::holds_alternative<RtcpNack>(packet)) ++metrics_.stats.nack;
+        if (std::holds_alternative<RtcpReceiverReport>(packet)) ++metrics_.stats.rr;
+    }};
+    const std::function<void(media::VideoFrame*)> video_sink_{[this](auto* frame) { QueueVideo(frame); }};
     const std::function<void(media::AudioBlock*)> audio_sink_{[this](auto* block) { Play(block); }};
 };
 }  // namespace
 
 void RunRtcPublish(Endpoint endpoint, PublishOptions options, Clock::time_point authorized,
                    std::stop_token stop, const Report& report) {
-    Telemetry metrics{authorized, Clock::now(), 0, {}};
+    Telemetry metrics(authorized);
     Link link(Role::Publish, std::move(endpoint), stop);
     if (!link.Open()) {
         link.Close();
@@ -471,7 +726,7 @@ void RunRtcPublish(Endpoint endpoint, PublishOptions options, Clock::time_point 
 
 void RunRtcListen(Endpoint endpoint, ListenOptions options, Clock::time_point authorized,
                   std::stop_token stop, const Report& report) {
-    Telemetry metrics{authorized, Clock::now(), 0, {}};
+    Telemetry metrics(authorized);
     Link link(Role::Listen, std::move(endpoint), stop);
     if (!link.Open()) {
         link.Close();
@@ -480,11 +735,12 @@ void RunRtcListen(Endpoint endpoint, ListenOptions options, Clock::time_point au
     }
     metrics.stats.auth_to_udp_ms = metrics.SinceAuth();
     report("READY", metrics.stats);
-    Playback playback(options, metrics, report, stop);
+    Playback playback(link, options, metrics, report, stop);
     if (playback.Start()) {
         while (link.Active() && !playback.Closed() && playback.error.empty()) {
-            const bool busy = link.Poll([&](Bytes packet) { playback.Receive(packet); });
-            playback.ReportStats();
+            const bool busy = link.Poll([&](Bytes packet) { playback.Receive(packet); },
+                                        [&](const RtcpPacket& packet) { playback.Control(packet); });
+            if (link.Active()) playback.Tick();
             if (!busy) std::this_thread::sleep_for(2ms);
         }
     }

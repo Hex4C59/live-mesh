@@ -3,8 +3,9 @@
 #include "livemesh/rtc/transport.hpp"
 
 #include <algorithm>
-#include <array>
 #include <bit>
+#include <cstdlib>
+#include <numeric>
 
 namespace livemesh::rtc {
 namespace {
@@ -30,6 +31,17 @@ bool FirstParameterSets(Bytes config, Bytes& sps, Bytes& pps) {
     const auto pps_count = data.front();
     data = data.subspan(1);
     return read(pps_count, pps, kNaluTypePps);
+}
+
+std::int64_t NtpDeltaUs(std::uint64_t stamp, std::uint64_t origin) {
+    const auto diff = stamp - origin;
+    const auto whole = std::bit_cast<std::int32_t>(static_cast<std::uint32_t>(diff >> 32));
+    return static_cast<std::int64_t>(whole) * 1'000'000 +
+           static_cast<std::int64_t>(((diff & 0xffffffffu) * 1'000'000) >> 32);
+}
+
+std::int64_t RtpDeltaUs(std::uint32_t stamp, std::uint32_t origin, std::uint32_t rate) {
+    return static_cast<std::int64_t>(std::bit_cast<std::int32_t>(stamp - origin)) * 1'000'000 / rate;
 }
 
 std::uint32_t ReadLength(Bytes b) {
@@ -94,6 +106,63 @@ std::int64_t RtpTime::Update(std::uint32_t timestamp, std::uint32_t ssrc) {
     }
     return rate_ == 0 ? 0 : static_cast<std::int64_t>(elapsed_ / rate_ * 1'000'000 +
                                   (elapsed_ % rate_) * 1'000'000 / rate_);
+}
+
+bool RtpTime::Fresh(Clock::time_point now) const {
+    return has_report() && now >= received_ && now - received_ <= std::chrono::seconds(3);
+}
+
+bool RtpTime::Observe(const protocol::RtcpSenderReport& report, SenderEpoch& epoch, Clock::time_point now) {
+    if (!rate_ || !report.ntp_timestamp || ((started_ || has_report()) && report.sender_ssrc != ssrc_))
+        return false;
+    if (has_report()) {
+        const auto elapsed = NtpDeltaUs(report.ntp_timestamp, last_ntp_);
+        const auto ticks = RtpDeltaUs(report.rtp_timestamp, report_timestamp_, rate_);
+        if (elapsed <= 0 || now < received_ || std::abs(ticks - elapsed) > 100'000) return false;
+    }
+    const auto mapped = started_ ? first_us_ + static_cast<std::int64_t>(elapsed_ * 1'000'000 / rate_) +
+                                       RtpDeltaUs(report.rtp_timestamp, last_, rate_) + correction_us_
+                                 : static_cast<std::int64_t>(report.rtp_timestamp) * 1'000'000 / rate_;
+    if (!epoch.ntp) epoch = {report.ntp_timestamp, mapped};
+    const auto expected = epoch.pts_us + NtpDeltaUs(report.ntp_timestamp, epoch.ntp);
+    auto error = expected - mapped;
+    if (!started_ && !has_report()) {
+        // Late joining may see different rollover counts on the 90 and 48 kHz
+        // tracks. Their possible phase differences are multiples of this period.
+        constexpr auto rate_lcm = std::lcm(kVideoRtpClockRate, kAudioRtpClockRate);
+        constexpr auto period_us = (1LL << 32) * 1'000'000 / rate_lcm;
+        const auto cycles = (error + (error < 0 ? -period_us / 2 : period_us / 2)) / period_us;
+        error -= cycles * period_us;
+    }
+    if (std::abs(error) > 250'000) return false;
+    last_ntp_ = report.ntp_timestamp;
+    received_ = now;
+    report_timestamp_ = report.rtp_timestamp;
+    ssrc_ = report.sender_ssrc;
+    return true;
+}
+
+std::int64_t RtpTime::Presentation(std::uint32_t timestamp, std::uint32_t ssrc,
+                                   const SenderEpoch& epoch, Clock::time_point now) {
+    if (!rate_) return 0;
+    if (!started_ || ssrc_ != ssrc) {
+        if (ssrc_ != ssrc) *this = RtpTime(rate_);
+        first_us_ = Fresh(now) && epoch.ntp
+            ? epoch.pts_us + NtpDeltaUs(last_ntp_, epoch.ntp) + RtpDeltaUs(timestamp, report_timestamp_, rate_)
+            : static_cast<std::int64_t>(timestamp) * 1'000'000 / rate_;
+    }
+    const auto estimated = first_us_ + Update(timestamp, ssrc) + correction_us_;
+    if (Fresh(now) && epoch.ntp) {
+        const auto target = epoch.pts_us + NtpDeltaUs(last_ntp_, epoch.ntp) +
+                            RtpDeltaUs(timestamp, report_timestamp_, rate_);
+        // Slew by at most one millisecond per access unit; never jump to an arrival clock.
+        const auto adjustment = std::clamp<std::int64_t>(target - estimated, -1000, 1000);
+        correction_us_ += adjustment;
+        last_pts_us_ = std::max(last_pts_us_, estimated + adjustment);
+    } else {
+        last_pts_us_ = std::max(last_pts_us_, estimated);
+    }
+    return last_pts_us_;
 }
 
 std::uint32_t AacRtpTime::Next(std::int64_t first_pts_us) {

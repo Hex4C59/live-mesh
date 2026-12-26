@@ -57,7 +57,7 @@ Windows 客户端位于 `client/`（独立 C++20 + CMake + vcpkg 工程），遵
 | [C1 信令与交互](#c1-信令与交互) | 随 M1.1–M1.5、M2 逐项交付 | 先交付控制台建连和可读错误。M1.2 起分离界面与会话，房间界面显示成员、场次和角色操作。M2 展示弹幕、点赞、榜单和降级状态 |
 | [C2 本机预览](#c2-本机预览) | C1 有可运行入口后即可并行 | 内置测试图和测试音，接入摄像头与麦克风，完成本地预览、静音、切换、停止和资源释放。无外部服务也能验收，实机与模拟源分记 |
 | [C3 单路直播](#c3-单路直播) | C2 和外部单路协议可用后 | 主播端编码发布，观众端拉流、解码、渲染和音画同步。记录中途加入首帧、断流、重连及重新开播，不用 OBS 结果替代自研客户端 |
-| [C4 多人连麦](#c4-多人连麦) | M1.5 与 C4.0–C4.2 已验收；下一项 C4.3 | 单嘉宾 Windows 音视频已打通；先做弱网与音画同步，再扩展多麦位 |
+| [C4 多人连麦](#c4-多人连麦) | M1.5 与 C4.0–C4.3 已验收；下一项 C4.4 | 单嘉宾 Windows 音视频和弱网恢复已验证；下一步扩展多麦位 |
 
 ### C1 信令与交互
 
@@ -94,7 +94,7 @@ Windows 客户端位于 `client/`（独立 C++20 + CMake + vcpkg 工程），遵
 
 **已验收的起点（2026-12-25）**　[单嘉宾麦位](openspec/specs/mic-seats/spec.md)与[真实 RTC 授权](openspec/specs/streamrelay-rtc-mic/spec.md)已接通 StreamRelay 最小 RTP/SFU。[AC-135 联调](openspec/changes/archive/2026-12-25-add-streamrelay-rtc-mic/tasks.md)用 Windows 主播端推送 RTMP、测试对端收发 RTP，验证了转发和撤权。该次未验证两个 Windows 客户端的实际解码与播放；端侧合成源和实机结果见 [C4.2 验收记录](openspec/changes/archive/2026-12-26-add-client-rtc-media/tasks.md)。
 
-**下一项：C4.3 弱网与音画同步。** C4.2 已于 2026-12-26 验收，见[单嘉宾 RTC 现行规格](openspec/specs/client-rtc-media/spec.md)。LiveMesh 管理麦位与业务权限，Windows 客户端处理本端音视频，服务端媒体转发归 StreamRelay 等外部服务。两项目独立回归与联合验收分别留证。
+**下一项：C4.4 多麦位与多路订阅。** C4.2 和 C4.3 已于 2026-12-26 验收，见[单嘉宾 RTC 现行规格](openspec/specs/client-rtc-media/spec.md)。LiveMesh 管理麦位与业务权限，Windows 客户端处理本端音视频，服务端媒体转发归 StreamRelay 等外部服务。两项目独立回归与联合验收分别留证。
 
 **C4.0 会话与撤权可靠性已于 2026-12-26 验收**　StreamRelay 侧 `harden-rtc-session-reliability`（端点索引、重复 `HELLO` 幂等、同流键发布接管、`PING`/`PONG`/`TIMEOUT` 保活与空闲 `detach`、登记与撤权并发、空流清理与 `--rtc-idle-timeout-ms`）与 LiveMesh 侧 `retry-failed-media-revocations`（批次内票据全部尝试、失败票据内存待重试与定时重试、重复撤权、新场次隔离、到期停止与上限）已验收；现行规格见 [real-media-authorization](openspec/specs/real-media-authorization/spec.md) 与 [streamrelay-rtc-mic](openspec/specs/streamrelay-rtc-mic/spec.md)，验证与联调证据见[归档变更](openspec/changes/archive/2026-12-26-retry-failed-media-revocations/tasks.md)。
 
@@ -105,14 +105,14 @@ Windows 客户端位于 `client/`（独立 C++20 + CMake + vcpkg 工程），遵
 | C4.0 会话与撤权可靠性（已验收，2026-12-26） | StreamRelay 完善端点索引、重复 HELLO、保活、空闲清理、同流发布冲突和并发撤权；LiveMesh 适配器保留失败票据的撤权记录并重试 | 重复接入不增加会话或重复送包；登记与撤权交错后不再转发。单张撤销失败仍尝试其余票据，未确认时不报整场成功，重试不影响新场次 |
 | C4.1 RTP 分包与组帧（已验收，2026-12-26） | Windows 协议库复用 RTP 包头，按 RFC 6184 处理 H.264 单 NALU、FU-A、SPS/PPS 和 IDR，明确 AAC 负载格式、时钟及 MTU | 用独立字节样本核对 SSRC、序列号、时间戳与 Marker；覆盖乱序、重复、缺包和序号回绕，不把残帧交给解码器 |
 | C4.2 双端真实音视频（已验收，2026-12-26） | Windows 客户端接入 UDP，复用 C2 采集与渲染、C3 编解码；先验证单嘉宾发布、主播订阅 | 两个自研客户端不借助 Python 收发媒体；分别记录合成源与实机的远端首帧、声音、延迟、帧率和丢包。下麦释放资源，普通观看不受影响 |
-| C4.3 弱网与音画同步 | 客户端实现抖动缓冲、重排、时钟校正、过期帧丢弃与码率调整；双方约定 RTCP SR/RR、NACK 重传和 PLI 关键帧请求的处理分工 | 对比正常网络、丢包、抖动、带宽下降和短暂断网下的播放连续性、音画偏移、积压和恢复用时 |
+| C4.3 弱网与音画同步（已验收，2026-12-26） | 客户端实现抖动缓冲、重排、时钟校正、过期帧丢弃与码率调整；双方约定 RTCP SR/RR、NACK 重传和 PLI 关键帧请求的处理分工 | 对比正常网络、丢包、抖动、带宽下降和短暂断网下的播放连续性、音画偏移、积压和恢复用时 |
 | C4.4 多麦位与多路订阅 | Go 后台从一个嘉宾席扩至三个，处理并发预占、审批、持久化与恢复；按参与者和媒体流分别授权，客户端动态增减订阅 | 最后一席不超占，满席仍可观看；下麦或断线释放对应席位和权限，重连不自动恢复麦位，关播撤销全场权限 |
 | C4.5 四宫格与设备控制 | Windows 客户端多路解码、本地预览与远端动态布局、PCM 重采样与混音、独立静音和音量、摄像头开关与设备切换；评估回声消除、降噪和自动增益 | 四席画面与成员对应；切换设备或增减席位时其他路连续播放，无残影、重复放音或设备占用残留 |
 | C4.6 四端联合验收 | 主播与三名嘉宾四开，另接普通观众；双项目记录版本、机器、网络、码率与持续时长 | 实测四端同时发布和接收、抢席、上下麦、撤权、断网恢复和热切换；报告延迟、音画偏移、CPU、内存、线程和句柄变化。无 RTC 时明确拒绝上麦，保留普通观看 |
 
 **C4.2 前置：主播订阅凭据交付（2026-12-26 已验收）。** [归档变更](openspec/changes/archive/2026-12-26-add-host-rtc-subscription-access/proposal.md)将嘉宾 `MicUpdated.access`（只含 `publish_url`）与主播 `MicUpdated.subscribe_access`（只含 `listen_url`）分开私发，麦位结束或关播一并撤销；现行规格见 [rtc-subscription-access](openspec/specs/rtc-subscription-access/spec.md)，验证记录见[归档记录](openspec/changes/archive/2026-12-26-add-host-rtc-subscription-access/tasks.md)。主播暂离不单独撤票，重进不补发。C4.2 固定 AAC-LC 48 kHz 双声道、每帧 1024 样本、ASC `11 90`，不传 SDP 或配置包；C4.4 再扩展到多席位。
 
-**C4.3 测试条件草案**　以正常局域网为基线，分别注入 1%、5%、10% 丢包和 20～100 ms 抖动。以上是建议的输入条件，不是已达到的性能指标。
+**C4.3 验证边界**　[验收归档与证据](openspec/changes/archive/2026-12-26-add-client-rtc-weak-network-sync/tasks.md)记录正常、三档丢包、三档抖动、定向补包、限带及一秒短断的无头回环。正常 P95 ≤80 ms、短断后 ≤2 秒恢复是自动化门槛；隔离局域网及实机听看另测。C4.4 开工按[可运行闭环切片](docs/development.md#跨模块变更按可运行闭环切分)先确认一条最小真实链路，再扩展席位及多路订阅。
 
 ## 产品交付节点
 

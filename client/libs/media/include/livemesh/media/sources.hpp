@@ -20,6 +20,7 @@ struct VideoSourceConfig {
     std::uint32_t max_width = 0;
     std::uint32_t max_height = 0;
     bool require_even_dimensions = false;
+    bool motion_pattern = false;  // Opt-in moving texture for real rate-control measurements.
 
     constexpr bool AcceptsCameraDimensions(std::uint32_t actual_width,
                                            std::uint32_t actual_height) const {
@@ -68,7 +69,17 @@ class IAudioMonitor {
 public:
     virtual ~IAudioMonitor() = default;
     virtual MediaStatus Start(std::uint32_t sample_rate, std::uint32_t channels) = 0;
-    virtual void Write(const AudioBlock& block) = 0;
+    // C2/C3 best-effort write, discarding any unsubmitted remainder.
+    void Write(const AudioBlock& block) {
+        std::uint32_t ignored = 0;
+        (void)WriteFrames(block, 0, ignored);
+    }
+    // Submit a prefix starting at frame_offset (interleaved frame, not sample).
+    // An unavailable device is an error; a full device succeeds with written=0.
+    virtual MediaStatus WriteFrames(const AudioBlock& block, std::uint32_t frame_offset,
+                                    std::uint32_t& written) = 0;
+    virtual MediaStatus GetPaddingFrames(std::uint32_t& frames) = 0;
+    virtual std::uint32_t buffer_capacity_frames() const = 0;
     virtual void Stop() = 0;
 };
 

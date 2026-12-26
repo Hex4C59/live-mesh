@@ -140,6 +140,8 @@ TEST(ClientRtcMediaDeviceTest, HeadlessRenderPooledConsumesFrame) {
     EXPECT_EQ(counters.presented, 1U);
     EXPECT_EQ(counters.discarded, 0U);
     EXPECT_NE(counters.first_presentation, std::chrono::steady_clock::time_point{});
+    EXPECT_EQ(counters.last_pts_us, 123);
+    EXPECT_EQ(counters.last_presentation, counters.first_presentation);
     EXPECT_EQ(renderer.last_pts_us(), 123);
     EXPECT_EQ(renderer.last_source_tag(), "rtc:test");
     EXPECT_TRUE(renderer.last_non_zero());
@@ -201,6 +203,54 @@ TEST(ClientRtcMediaDeviceTest, Win32RenderPooledKeepsLatestAndReleasesOnStopAndR
         EXPECT_EQ(counters.presented + counters.discarded, 256U);
         EXPECT_EQ(counters.presented == 0, counters.first_presentation == std::chrono::steady_clock::time_point{});
     }
+}
+
+TEST(ClientRtcMediaDeviceTest, Win32ReportsPaintedFrameNotPendingOrRepaintAC166) {
+    using Clock = std::chrono::steady_clock;
+    FramePool<VideoFrame> pool(2, [](VideoFrame& frame) {
+        frame.width = 1;
+        frame.height = 1;
+        frame.stride = 4;
+        frame.data.resize(4, 0xFF);
+    });
+    const auto title = "LiveMesh presentation test " + std::to_string(GetCurrentProcessId());
+    auto renderer = CreateWin32PreviewRenderer(title);
+    const auto started = renderer->Start();
+    ASSERT_TRUE(started.ok()) << started.message;
+    const HWND window = FindWindowA(nullptr, title.c_str());
+    ASSERT_NE(window, nullptr);
+    EXPECT_EQ(renderer->GetRenderCounters().last_presentation, Clock::time_point{});
+
+    auto render = [&](std::int64_t pts) {
+        auto* frame = pool.Acquire();
+        ASSERT_NE(frame, nullptr);
+        frame->pts_us = pts;
+        EXPECT_TRUE(renderer->RenderPooled(frame, pool, {}));
+        // Force a real paint and wait for that window-thread call to complete.
+        ASSERT_TRUE(InvalidateRect(window, nullptr, FALSE));
+        ASSERT_NE(SendMessageTimeoutW(window, WM_PAINT, 0, 0, SMTO_ABORTIFHUNG, 3000, nullptr), 0);
+    };
+    const auto before = Clock::now();
+    render(123);
+    const auto first = renderer->GetRenderCounters();
+    EXPECT_EQ(first.presented, 1U);
+    EXPECT_EQ(first.last_pts_us, 123);
+    EXPECT_EQ(first.first_presentation, first.last_presentation);
+    EXPECT_GE(first.last_presentation, before);
+    EXPECT_LE(first.last_presentation, Clock::now());
+
+    render(456);
+    const auto second = renderer->GetRenderCounters();
+    EXPECT_EQ(second.presented, 2U);
+    EXPECT_EQ(second.last_pts_us, 456);
+    EXPECT_GE(second.last_presentation, first.last_presentation);
+    ASSERT_TRUE(InvalidateRect(window, nullptr, FALSE));
+    ASSERT_NE(SendMessageTimeoutW(window, WM_PAINT, 0, 0, SMTO_ABORTIFHUNG, 3000, nullptr), 0);
+    EXPECT_EQ(renderer->GetRenderCounters().last_presentation, second.last_presentation);
+    renderer->Stop();
+    EXPECT_EQ(pool.in_use(), 0U);
+    ASSERT_TRUE(renderer->Start().ok());
+    EXPECT_EQ(renderer->GetRenderCounters().last_presentation, Clock::time_point{});
 }
 
 TEST(ClientRtcMediaDeviceTest, Win32WindowCloseReturnsFrameAndRejectsLateFrames) {
@@ -265,6 +315,50 @@ TEST(ClientRtcMediaDeviceTest, WasapiRequestedFormatIsOptInAndRejectsInvalidInpu
     EXPECT_EQ(monitor->Start(48000, 0).code, MediaErrorCode::kInvalidArgument);
     EXPECT_EQ(monitor->Start(48000, 65536).code, MediaErrorCode::kInvalidArgument);
     monitor->Stop();
+}
+
+TEST(ClientRtcMediaDeviceTest, AudioMonitorReportsUnavailableInsteadOfZeroSpaceAC164) {
+    auto monitor = CreateWasapiAudioMonitor(true);
+    AudioBlock block;
+    block.frame_count = 1024;
+    block.muted = true;
+    std::uint32_t written = 99;
+    EXPECT_FALSE(monitor->WriteFrames(block, 123, written).ok());
+    EXPECT_EQ(written, 0U);
+    std::uint32_t padding = 99;
+    EXPECT_FALSE(monitor->GetPaddingFrames(padding).ok());
+    EXPECT_EQ(padding, 0U);
+    EXPECT_EQ(monitor->buffer_capacity_frames(), 0U);
+    // The original C2/C3 call remains best effort and safe on a stopped endpoint.
+    monitor->Write(block);
+}
+
+TEST(ClientRtcMediaDeviceTest, OptInMotionSourceContainsChangingDetailAC167) {
+    VideoSourceConfig cfg{160, 90, 30};
+    EXPECT_EQ(CreateSyntheticVideoSource(cfg)->Name(), "synthetic:colorbars");
+    cfg.motion_pattern = true;
+    auto source = CreateSyntheticVideoSource(cfg);
+    EXPECT_EQ(source->Name(), "synthetic:motion");
+    FramePool<VideoFrame> pool(4, [](auto& frame) { frame.data.reserve(160 * 90 * 4); });
+    BoundedFrameQueue<VideoFrame> queue(4);
+    MonotonicClock clock;
+    std::atomic<std::uint64_t> frames{0}, drops{0};
+    ASSERT_TRUE(source->Start(pool, queue, clock, frames, drops).ok());
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (frames.load() < 2 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::yield();
+    source->Stop();
+    VideoFrame *a = nullptr, *b = nullptr;
+    ASSERT_TRUE(queue.TryPop(a));
+    ASSERT_TRUE(queue.TryPop(b));
+    std::size_t changed = 0;
+    for (std::size_t i = 0; i < a->data.size(); i += 4)
+        if (a->data[i] != b->data[i]) ++changed;
+    EXPECT_GT(changed, 160u * 90 / 3);
+    pool.Release(a);
+    pool.Release(b);
+    while (queue.TryPop(a)) pool.Release(a);
+    EXPECT_EQ(pool.in_use(), 0u);
 }
 
 // AC-97: Synthetic video & audio generation + monotonic shared clock PTS.

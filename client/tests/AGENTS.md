@@ -22,8 +22,13 @@
 | `media_bridge_test.cpp` | 文件 | C1 × C3 `MediaControlBridge` 单测：开播/关播、授权/撤权、代次隔离、断线快照对账、下发 access URL 模式与 URL 脱敏（AC-113～AC-116、AC-126） |
 | `rtc_media_bridge_test.cpp` | 文件 | RTC 私发方向、授权顺序、拒绝旧事件与匹配结束（AC-154、AC-157） |
 | `rtc_task_controller_test.cpp` | 文件 | 受控工作器的取消、清理顺序与旧任务代次隔离（AC-157） |
-| `rtc_transport_test.cpp` | 文件 | 假时钟 UDP 握手/保活、接入格式、数据报边界、单 socket 回环与取消（AC-155） |
-| `rtc_media_test.cpp` | 文件 | 独立验证 H.264 IDR 带内参数集与双轨 RTP 时钟（AC-156） |
+| `rtcp_test.cpp` | 文件 | 四类 RTCP 独立样本、序列化、严格边界及 NACK 展开（AC-161） |
+| `rtc_transport_test.cpp` | 文件 | 假时钟 UDP 握手/保活、接入格式、单 socket 角色门控与取消（AC-155、161） |
+| `rtc_media_test.cpp` | 文件 | IDR 参数集、双轨相位、SR 校正和回绕（AC-156、164） |
+| `rtc_jitter_buffer_test.cpp` | 文件 | 跨帧重排、回绕、缺口、超期、NACK、RR 和水位（AC-161、162） |
+| `rtc_publish_feedback_test.cpp` | 文件 | 缓存、补发、PLI、SR/RR、反馈时效与视频调码（AC-161、163、165） |
+| `rtc_playout_test.cpp` | 文件 | 设备部分写、虚拟播放、补静音、偏移与连续播放窗口（AC-164、166） |
+| `rtc_pipeline_sim_test.cpp` | 文件 | 假时钟与有界链路驱动 RTC 生产调度，验证限带实发与释放、缓冲回落、实际呈现和资源释放（AC-164、165） |
 
 ## 模块约束
 

@@ -27,7 +27,29 @@ void RunRtcTask(const PublishCliOptions& publish, const PlayCliOptions& play,
             << " vpool=" << s.video_pool_in_use << " apool=" << s.audio_pool_in_use
             << " auth_to_udp_ms=" << s.auth_to_udp_ms << " auth_to_frame_ms=" << s.auth_to_frame_ms
             << " auth_to_pcm_ms=" << s.auth_to_pcm_ms
-            << " auth_to_non_silent_pcm_ms=" << s.auth_to_non_silent_pcm_ms << std::endl;
+            << " auth_to_non_silent_pcm_ms=" << s.auth_to_non_silent_pcm_ms
+            << " report_ms=" << s.report_ms << " continuous_ms=" << s.continuous_ms
+            << " sr=" << s.sr << " rr=" << s.rr << " nack=" << s.nack << " pli=" << s.pli
+            << " rtx=" << s.rtx << " repair=" << s.repair << " rtx_miss=" << s.rtx_miss
+            << " rtx_failed=" << s.rtx_failed << " limited=" << s.limited << " forced_idr=" << s.forced_idr
+            << " gaps=" << s.gaps << " duplicates=" << s.duplicates << " reordered=" << s.reordered
+            << " late=" << s.late << " conceal=" << s.conceal << " played=" << s.played
+            << " video_late=" << s.video_late << " audio_clock=" << s.audio_clock
+            << " feedback=" << s.feedback << " rtt_ms=" << s.rtt_ms << " jitter_ticks=" << s.jitter_ticks
+            << " fraction_lost=" << s.fraction_lost << " target_kbps=" << s.target_kbps
+            << " applied_kbps=" << s.applied_kbps << " bitrate_errors=" << s.bitrate_errors
+            << " video_kbps=" << s.video_kbps << " rtx_kbps=" << s.rtx_kbps
+            << " buffer_ms=" << s.buffer_ms << " queue_peak_ms=" << s.queue_peak_ms
+            << " max_vgap_ms=" << s.max_vgap_ms << " max_agap_ms=" << s.max_agap_ms << " av_hist=";
+        bool empty = true;
+        for (std::size_t ms = 0; ms < s.av_hist.size(); ++ms) {
+            if (!s.av_hist[ms]) continue;
+            if (!empty) out << ',';
+            out << ms << ':' << s.av_hist[ms];
+            empty = false;
+        }
+        if (empty) out << '-';
+        out << std::endl;
     };
     if (stop.stop_requested()) { report("CANCELLED", {}); return; }
     if (grant.role == rtc::Role::Listen) {

@@ -34,6 +34,7 @@
 | [`2026-12-26-add-client-rtp-framing/`](2026-12-26-add-client-rtp-framing/AGENTS.md) | 目录 | C4.1 已验收的客户端 RTP 时钟换算、H.264 单 NALU/FU-A 打包与访问单元组帧、AAC RFC 3640 负载及乱序/缺包/畸形处理归档记录（AC-142～AC-148），详见其内部 AGENTS.md |
 | [`2026-12-26-add-host-rtc-subscription-access/`](2026-12-26-add-host-rtc-subscription-access/AGENTS.md) | 目录 | C4.2 前置已验收的主播 RTC 订阅凭据私发与隔离、释放撤权、离房不重放与客户端校验归档记录（AC-149～AC-153，AC-12/AC-132/AC-135 修订），详见其内部 AGENTS.md |
 | [`2026-12-26-add-client-rtc-media/`](2026-12-26-add-client-rtc-media/AGENTS.md) | 目录 | C4.2 双 Windows 客户端单嘉宾 RTC 音视频、合成源回归和实机验收记录（AC-154～AC-160） |
+| [`2026-12-26-add-client-rtc-weak-network-sync/`](2026-12-26-add-client-rtc-weak-network-sync/AGENTS.md) | 目录 | C4.3 单嘉宾 RTC 弱网恢复、音画同步与联合回环验收记录（AC-161～AC-168） |
 
 ## 模块约束
 

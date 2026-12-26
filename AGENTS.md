@@ -2,6 +2,10 @@
 
 LiveMesh 是分布式实时互动直播应用。`server/` 为 Go 业务后台，`client/` 为独立的 C++20 Windows 客户端。根目录保留 Go 模块定义。M2.1 至 M2.3b 已验收，支持房间资料持久化、[房间查询与多级缓存](README.md#查询房间资料)、[实时弹幕](README.md#实时弹幕)与[直播点赞](README.md#直播点赞)。M2.4a [本场互动榜](README.md#本场互动榜)已验收，见[正式规格](openspec/specs/live-interaction-rank/spec.md)。M2.4b [场次热度榜](README.md#场次热度榜)和 M2.5 [热点房间保护](README.md#热点房间保护)已于 2026-12-20 验收，见[热度榜规格](openspec/specs/live-heat-rank/spec.md)和[热点房间规格](openspec/specs/hot-room-protection/spec.md)。M2.6a [客户端断线恢复](README.md#客户端断线恢复)已于 2026-12-21 验收，仅适用于原后台进程持续运行的情况，见[会话规格](openspec/specs/websocket-session/spec.md)与[房间恢复规格](openspec/specs/room-control-recovery/spec.md)。M2.6b 关键业务状态持久化已于 2026-12-23 验收，见[控制态持久化规格](openspec/specs/live-control-persistence/spec.md)。Go 后台启动须先从 PostgreSQL 读取预置房间资料与控制状态，详见[初始化说明](README.md#初始化房间资料)。M1.5 已验收，支持本机 WebSocket 会话下的进退房、成员名单推送、模拟开关播、观看授权、断线换发、撤权和单个嘉宾麦位的申请与审批。所有服务端媒体能力归外部媒体服务。2026-12-26 已验收 C4.0 会话与撤权可靠性：StreamRelay `harden-rtc-session-reliability`（RTC 端点索引、重复 HELLO、发布接管、保活/空闲与并发撤权）与 LiveMesh `retry-failed-media-revocations`（失败票据撤权记录与重试），见[真实授权规格](openspec/specs/real-media-authorization/spec.md)与[RTC 麦位规格](openspec/specs/streamrelay-rtc-mic/spec.md)。2026-12-26 已验收 C4.1 RTP 分包与组帧：客户端协议库支持 H.264 单 NALU/FU-A 与 AAC RFC 3640 负载的打包、访问单元组帧与完整性处理，见[RTP 组帧规格](openspec/specs/client-rtp-framing/spec.md)。2026-12-26 已验收 C4.2 前置主播订阅凭据：嘉宾 `MicUpdated.access` 与主播 `MicUpdated.subscribe_access` 分开私发，随麦位结束或关播一并撤销，见[主播订阅凭据规格](openspec/specs/rtc-subscription-access/spec.md)。2026-12-26 已验收 C4.2 双 Windows 客户端单嘉宾 RTC 音视频，见[端侧 RTC 规格](openspec/specs/client-rtc-media/spec.md)和[验收记录](openspec/changes/archive/2026-12-26-add-client-rtc-media/tasks.md)。
 
+## C4.3 单嘉宾 RTC 弱网与同步（2026-12-26 已验收）
+
+[单嘉宾 RTC 弱网与同步](openspec/changes/archive/2026-12-26-add-client-rtc-weak-network-sync/tasks.md)：LiveMesh 端负责报告、补发、调码、重排与播放，StreamRelay 仅转发精简 RTCP。见[现行规格](openspec/specs/client-rtc-media/spec.md)。独立回归、真实回环与实机未测项分别记录。
+
 ---
 
 ## 与 StreamRelay 协作
@@ -94,7 +98,7 @@ LiveMesh 是分布式实时互动直播应用。`server/` 为 Go 业务后台，
 
 1. 新功能编码前，Agent 将需求和范围、编号验收场景、关键设计交给开发者**集中确认一次**。超出范围或改变关键约定时，仅就变化部分重新确认。
 2. Agent **在确认范围内自主开发**，可直接修改 Go、C++、协议定义、测试、构建配置和文档，自行构建、运行、测试、调试和自审。改动前检查工作区，按涉及范围审查存量代码，保护开发者已有改动。
-3. 可自动验证的新行为和缺陷必须**先写测试并确认失败原因**，再写最小实现使其通过，重构后回归。不得削弱断言或擅改验收条件。纯重构、配置和文档按开发制度分别验证。
+3. 可自动验证的新行为和缺陷必须**先写测试并确认失败原因**，再写最小实现使其通过，重构后回归。不得削弱断言或擅改验收条件。跨模块或跨进程任务按[可运行闭环切片](docs/development.md#跨模块变更按可运行闭环切分)：尽早跑真实小闭环，高风险接线补确定性管线快测，文档随片更新；最终另跑完整回归。纯重构、配置和文档按开发制度分别验证。
 4. Agent **保留本地修改供开发者验收**，说明关键设计的理由和代价，按验收条件报告验证证据、风险及未验证项。技术验证通过与开发者验收分开记录。未经明确授权，不提交、推送、合并、部署或执行破坏性操作。
 5. 仅在开发者明确验收相应变更后，才同步现行规格并归档。OpenSpec 的结构校验、任务进度和归档结果不能替代测试证据或人工验收。
 6. 技术方案或知识点的讲解按 [学习问答约定](docs/qa/AGENTS.md) 完整整理到对应主题，保留问题、推导、图示和实例。开发者复述后接着记录原答、解释与纠正，默认展开并维护索引。

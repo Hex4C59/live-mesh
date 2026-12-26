@@ -38,7 +38,7 @@ public:
 
     ~SyntheticVideoSource() override { Stop(); }
 
-    std::string Name() const override { return "synthetic:colorbars"; }
+    std::string Name() const override { return cfg_.motion_pattern ? "synthetic:motion" : "synthetic:colorbars"; }
 
     MediaStatus Start(FramePool<VideoFrame>& pool,
                       BoundedFrameQueue<VideoFrame>& queue,
@@ -101,8 +101,23 @@ private:
                     const std::uint32_t scan_y = static_cast<std::uint32_t>((seq * 4) % h);
 
                     auto* pixels = reinterpret_cast<std::uint32_t*>(frame->data.data());
+                    // The optional tiled texture changes every frame. Constant bars alone
+                    // compress far below even the RTC minimum rate, hiding rate changes.
+                    std::uint32_t pattern = 43u + static_cast<std::uint32_t>(seq);
                     for (std::uint32_t y = 0; y < h; ++y) {
                         std::uint32_t* row = pixels + static_cast<std::size_t>(y) * w;
+                        if (cfg_.motion_pattern) {
+                            if (y % 8 == 0) {
+                                for (std::uint32_t x = 0; x < w; x += 8) {
+                                    pattern = pattern * 1664525u + 1013904223u;
+                                    const auto gray = 32u + (pattern >> 25);
+                                    std::fill_n(row + x, std::min(8u, w - x), 0xff000000u | gray * 0x010101u);
+                                }
+                            } else {
+                                std::copy_n(row - w, w, row);
+                            }
+                            continue;
+                        }
                         for (std::uint32_t x = 0; x < w; ++x) {
                             const std::uint32_t idx = std::min<std::uint32_t>(7, x / bar_w);
                             row[x] = kBars[idx];
