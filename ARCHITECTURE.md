@@ -7,7 +7,7 @@
 ## 现状盘点
 
 - [Go 后台](server/main.go) 和 [Windows 客户端](client/src/main.cpp) 独立构建，通过[本机 WebSocket](README.md#本机会话演示)交换二进制消息。[Go 网关](server/internal/gateway/)在单进程内登记测试身份和连接，拒绝同一身份的第二条连接。释放时核对原会话对象，迟到的清理不会删除新会话。
-- [Windows 会话库](client/libs/session/)用 WinHTTP 收发分片，单独的会话逻辑负责请求关联和计时。认证等待 5 秒，业务心跳每 5 秒一次，连续 15 秒未得到有效保活则断开。网络库独立于 [RTP 包头库](client/libs/protocol/src/rtp.cpp)。
+- [Windows 会话库](client/libs/session/)用 WinHTTP 收发分片，单独的会话逻辑负责请求关联和计时。认证等待 5 秒，业务心跳每 5 秒一次，连续 15 秒未得到有效保活则断开。网络库独立于 [RTP 包头与负载库](client/libs/protocol/src/rtp.cpp)。
 - [业务信令 v1](shared/protobuf/client/v1/signaling.proto) 在同一个信封内按载荷区分 `Connect`、`Connected`、`Ping`、`Pong` 和 `Error`，建连时无需房间号。登录后用 `JoinRoom` / `Joined` 和 `LeaveRoom` / `Left` 进退房。后台用 `RoomSnapshot` 推送完整名单。原有[离线互通测试](README.md#单独运行离线互通测试)仍独立执行。
 - [房间资料](server/internal/roomstore/store.go)用独立 PostgreSQL 保存 1001 的标题、主播和资料版本。停服维护时按版本改名，后台在监听前一次读取，关闭数据库连接后传给网关与房间。运行期进房与权限校验不查库。登录后的 [独立查询](server/internal/roomquery/reader.go)可在缓存未命中时限额查库。资料版本与成员、场次、麦位版本分别维护。见[管理命令](README.md#初始化房间资料)。
 - [预置房间](server/internal/room/actor.go)由一个 Go 协程串行处理。A 为主播，B 和可选的 C 为观众，成员按已认证用户标识及本次会话绑定。仅实际增减成员时递增版本，给本人排入回复后再向其他成员投递快照。普通命令队列容量为 32，关播与连接清理各有容量为 2 的独立队列。本机小房间中，完整名单便于核对同一版本，人数扩展时须重评传输成本。
@@ -323,7 +323,7 @@ live-mesh/
 │   ├── CMakeLists.txt
 │   ├── vcpkg.json
 │   ├── src/                    客户端入口与端侧实现
-│   ├── libs/protocol/          RTP 头部读写
+│   ├── libs/protocol/          RTP 头部读写与 H.264/AAC RTP 分包/组帧
 │   ├── libs/signaling/         业务信令编解码
 │   └── tests/                  C++ 单元测试与互通辅助程序
 ├── docs/                       验收记录、学习材料与压测报告

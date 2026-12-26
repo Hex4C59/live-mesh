@@ -31,6 +31,7 @@
 | [`2026-12-25-add-client-media-control-binding/`](2026-12-25-add-client-media-control-binding/AGENTS.md) | 目录 | Windows 客户端 C1 × C3 已验收的控制面驱动单路媒体自动启停、代次隔离、三段 TTFF 与 StreamRelay 端到端联动归档记录（AC-113～AC-118），详见其内部 AGENTS.md |
 | [`2026-12-25-add-real-media-authorization/`](2026-12-25-add-real-media-authorization/AGENTS.md) | 目录 | 已验收的真实媒体授权与撤权、就绪确认、客户端 access 透传脱敏与 StreamRelay 双项目联调归档记录（AC-119～AC-130），详见其内部 AGENTS.md |
 | [`2026-12-26-retry-failed-media-revocations/`](2026-12-26-retry-failed-media-revocations/AGENTS.md) | 目录 | C4.0 已验收的失败票据撤权记录与重试、批次全部尝试、重复撤权与新场次隔离归档记录（AC-133 修订，AC-136～AC-141），详见其内部 AGENTS.md |
+| [`2026-12-26-add-client-rtp-framing/`](2026-12-26-add-client-rtp-framing/AGENTS.md) | 目录 | C4.1 已验收的客户端 RTP 时钟换算、H.264 单 NALU/FU-A 打包与访问单元组帧、AAC RFC 3640 负载及乱序/缺包/畸形处理归档记录（AC-142～AC-148），详见其内部 AGENTS.md |
 
 ## 模块约束
 

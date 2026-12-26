@@ -1,5 +1,7 @@
 add_library(livemesh_protocol STATIC
     src/rtp.cpp
+    src/h264_rtp.cpp
+    src/aac_rtp.cpp
 )
 
 # PUBLIC 表示链接方能自动获得 include/ 这个头文件搜索路径；

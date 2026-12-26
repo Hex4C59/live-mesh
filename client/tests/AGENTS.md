@@ -10,6 +10,7 @@
 | `watch_test.cpp` | 文件 | 验证观看私发、换发、查询、错配与过期消息处理 |
 | `test_main.cpp` | 文件 | 构建骨架冒烟测试，验证 GTest 链接与用例发现链路可用 |
 | `rtp_test.cpp` | 文件 | `livemesh_protocol` 的 RTP 头解析与序列化测试，含往返一致性与截断路径 |
+| `rtp_media_test.cpp` | 文件 | `livemesh_protocol` 的时钟换算、H.264 单 NALU/FU-A 打包与组帧、AAC RFC 3640 负载及乱序/重复/缺包/序号回绕测试（AC-142～AC-147） |
 | `signaling_test.cpp` | 文件 | 业务信令的字段契约、查询、弹幕、点赞、双榜与麦位载荷和单元测试 |
 | `session_test.cpp` | 文件 | 认证、重连次数和时限、心跳与往返计时、资料查询、响应关联和超时测试 |
 | `room_test.cpp` | 文件 | 断线恢复、补发校验、快照修复、房间请求、成员快照、心跳交错、迟到消息和操作超时 |

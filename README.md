@@ -26,7 +26,7 @@ M1.3 [模拟开关播](#开播与关播演示)已于 2026-12-19 验收。[24 个
 
 [工程基线](docs/baseline.md) · [开发制度](docs/development.md) · [系统架构与交互时序](ARCHITECTURE.md) · [目标目录](ARCHITECTURE.md#目标目录) · [业务信令](ARCHITECTURE.md#协议清单) · [分阶段路线图](ROADMAP.md)
 
-[M1.1 本机登录与心跳](openspec/specs/websocket-session/spec.md)已于 2026-12-19 验收，详见[验证记录](openspec/changes/archive/2026-12-19-add-websocket-session/tasks.md#验证记录)。已有 RTP 包头读写库和[离线业务信令互通测试](#单独运行离线互通测试)。
+[M1.1 本机登录与心跳](openspec/specs/websocket-session/spec.md)已于 2026-12-19 验收，详见[验证记录](openspec/changes/archive/2026-12-19-add-websocket-session/tasks.md#验证记录)。已有 RTP 包头读写、H.264/AAC RTP 分包与组帧库和[离线业务信令互通测试](#单独运行离线互通测试)。
 
 M1.2 [双人同房](#进入预置房间)已于 2026-12-19 验收。[验收场景](openspec/specs/room-membership/spec.md) · [验证记录](openspec/changes/archive/2026-12-19-add-room-membership/tasks.md#验证记录)。[Windows 客户端](ROADMAP.md#windows-客户端)的本机预览可独立推进。[产品交付节点](ROADMAP.md#产品交付节点)分别列出模拟业务与真实音视频的验收条件。
 
@@ -246,7 +246,7 @@ cmake --build client/build
 ctest --test-dir client/build --no-tests=error --output-on-failure
 ```
 
-[`client/CMakeLists.txt`](client/CMakeLists.txt) 首次配置从 `VCPKG_ROOT` 选择工具链。宿主工具和目标库默认都用 `x64-mingw-dynamic`。当前 CTest 共 114 项，覆盖构建冒烟、RTP、信令、会话、房间、开关播、观看授权、麦位、互动、C2 本机预览、C3 单路推拉流和 C1×C3 桥接测试。客户端的 WebSocket 传输使用系统 WinHTTP。目录索引见 [AGENTS.md](AGENTS.md)。
+[`client/CMakeLists.txt`](client/CMakeLists.txt) 首次配置从 `VCPKG_ROOT` 选择工具链。宿主工具和目标库默认都用 `x64-mingw-dynamic`。当前 CTest 共 133 项，覆盖构建冒烟、RTP 头与 H.264/AAC RTP 分包组帧、信令、会话、房间、开关播、观看授权、麦位、互动、C2 本机预览、C3 单路推拉流和 C1×C3 桥接测试。客户端的 WebSocket 传输使用系统 WinHTTP。目录索引见 [AGENTS.md](AGENTS.md)。
 
 ## 本机会话演示
 

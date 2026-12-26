@@ -57,7 +57,7 @@ Windows 客户端位于 `client/`（独立 C++20 + CMake + vcpkg 工程），遵
 | [C1 信令与交互](#c1-信令与交互) | 随 M1.1–M1.5、M2 逐项交付 | 先交付控制台建连和可读错误。M1.2 起分离界面与会话，房间界面显示成员、场次和角色操作。M2 展示弹幕、点赞、榜单和降级状态 |
 | [C2 本机预览](#c2-本机预览) | C1 有可运行入口后即可并行 | 内置测试图和测试音，接入摄像头与麦克风，完成本地预览、静音、切换、停止和资源释放。无外部服务也能验收，实机与模拟源分记 |
 | [C3 单路直播](#c3-单路直播) | C2 和外部单路协议可用后 | 主播端编码发布，观众端拉流、解码、渲染和音画同步。记录中途加入首帧、断流、重连及重新开播，不用 OBS 结果替代自研客户端 |
-| [C4 多人连麦](#c4-多人连麦) | M1.5 已验收；最小 RTP/SFU 转发与麦位授权已联调，C4.0 会话与撤权可靠性已验收，下一项 C4.1 | 先打通双端真实音视频，再做多麦位四宫格。当前仅验证过单嘉宾麦位和 RTP 转发，未验证 Windows 端连麦画面与声音 |
+| [C4 多人连麦](#c4-多人连麦) | M1.5 已验收；最小 RTP/SFU 转发与麦位授权已联调，C4.0 会话与撤权可靠性、C4.1 RTP 分包与组帧已验收，下一项 C4.2 | 先打通双端真实音视频，再做多麦位四宫格。当前仅验证过单嘉宾麦位和 RTP 转发，未验证 Windows 端连麦画面与声音 |
 
 ### C1 信令与交互
 
@@ -94,14 +94,16 @@ Windows 客户端位于 `client/`（独立 C++20 + CMake + vcpkg 工程），遵
 
 **已验收的起点（2026-12-25）**　[单嘉宾麦位](openspec/specs/mic-seats/spec.md)与[真实 RTC 授权](openspec/specs/streamrelay-rtc-mic/spec.md)已接通 StreamRelay 最小 RTP/SFU。[AC-135 联调](openspec/changes/archive/2026-12-25-add-streamrelay-rtc-mic/tasks.md)用 Windows 主播端推送 RTMP、测试对端收发 RTP，验证了转发和撤权。尚未验证两个 Windows 客户端通过 RTP 看到画面、听到声音。
 
-**下一步：C4.1。** C4.0 已于 2026-12-26 验收；以下其余阶段均为计划，按顺序分段确认 OpenSpec 范围、编号场景和验收指标。LiveMesh 管理麦位与业务权限，Windows 客户端处理本端音视频，服务端媒体转发归 StreamRelay 等外部服务。两项目独立回归与联合验收分别留证。
+**下一步：C4.2。** C4.0 与 C4.1 已于 2026-12-26 验收；以下其余阶段均为计划，按顺序分段确认 OpenSpec 范围、编号场景和验收指标。LiveMesh 管理麦位与业务权限，Windows 客户端处理本端音视频，服务端媒体转发归 StreamRelay 等外部服务。两项目独立回归与联合验收分别留证。
 
 **C4.0 会话与撤权可靠性已于 2026-12-26 验收**　StreamRelay 侧 `harden-rtc-session-reliability`（端点索引、重复 `HELLO` 幂等、同流键发布接管、`PING`/`PONG`/`TIMEOUT` 保活与空闲 `detach`、登记与撤权并发、空流清理与 `--rtc-idle-timeout-ms`）与 LiveMesh 侧 `retry-failed-media-revocations`（批次内票据全部尝试、失败票据内存待重试与定时重试、重复撤权、新场次隔离、到期停止与上限）已验收；现行规格见 [real-media-authorization](openspec/specs/real-media-authorization/spec.md) 与 [streamrelay-rtc-mic](openspec/specs/streamrelay-rtc-mic/spec.md)，验证与联调证据见[归档变更](openspec/changes/archive/2026-12-26-retry-failed-media-revocations/tasks.md)。
+
+**C4.1 RTP 分包与组帧已于 2026-12-26 验收**　客户端协议库 `livemesh_protocol` 新增微秒 PTS 到 RTP 时间戳换算、H.264 单 NALU/FU-A 打包与访问单元组帧（PT 96、90 kHz、带内 SPS/PPS/IDR、Marker 仅末包、关键帧同步、同访问单元乱序与重复/迟到/缺包/序号回绕处理、1024 包与 1500 字节上限）与 AAC RFC 3640 AAC-hbr 负载（PT 97、48 kHz、1024 样本、缺口只计数）；现行规格见 [client-rtp-framing](openspec/specs/client-rtp-framing/spec.md)，验证记录见[归档变更](openspec/changes/archive/2026-12-26-add-client-rtp-framing/tasks.md)。真实 UDP 传输与双端联调归 C4.2。
 
 | 阶段 | 主要工作与责任方 | 如何验证 |
 | --- | --- | --- |
 | C4.0 会话与撤权可靠性（已验收，2026-12-26） | StreamRelay 完善端点索引、重复 HELLO、保活、空闲清理、同流发布冲突和并发撤权；LiveMesh 适配器保留失败票据的撤权记录并重试 | 重复接入不增加会话或重复送包；登记与撤权交错后不再转发。单张撤销失败仍尝试其余票据，未确认时不报整场成功，重试不影响新场次 |
-| C4.1 RTP 分包与组帧 | Windows 协议库复用 RTP 包头，按 RFC 6184 处理 H.264 单 NALU、FU-A、SPS/PPS 和 IDR，明确 AAC 负载格式、时钟及 MTU | 用独立字节样本核对 SSRC、序列号、时间戳与 Marker；覆盖乱序、重复、缺包和序号回绕，不把残帧交给解码器 |
+| C4.1 RTP 分包与组帧（已验收，2026-12-26） | Windows 协议库复用 RTP 包头，按 RFC 6184 处理 H.264 单 NALU、FU-A、SPS/PPS 和 IDR，明确 AAC 负载格式、时钟及 MTU | 用独立字节样本核对 SSRC、序列号、时间戳与 Marker；覆盖乱序、重复、缺包和序号回绕，不把残帧交给解码器 |
 | C4.2 双端真实音视频 | Windows 客户端接入 UDP，复用 C2 采集与渲染、C3 编解码；先验证单嘉宾发布、主播订阅 | 两个自研客户端不借助 Python 收发媒体；分别记录合成源与实机的远端首帧、声音、延迟、帧率和丢包。下麦释放资源，普通观看不受影响 |
 | C4.3 弱网与音画同步 | 客户端实现抖动缓冲、重排、时钟校正、过期帧丢弃与码率调整；双方约定 RTCP SR/RR、NACK 重传和 PLI 关键帧请求的处理分工 | 对比正常网络、丢包、抖动、带宽下降和短暂断网下的播放连续性、音画偏移、积压和恢复用时 |
 | C4.4 多麦位与多路订阅 | Go 后台从一个嘉宾席扩至三个，处理并发预占、审批、持久化与恢复；按参与者和媒体流分别授权，客户端动态增减订阅 | 最后一席不超占，满席仍可观看；下麦或断线释放对应席位和权限，重连不自动恢复麦位，关播撤销全场权限 |
@@ -234,4 +236,4 @@ Go 负责计分，使用 Redis 有序集合（ZSet）异步批写，按目标榜
 
 1. **单路互通**　待 StreamRelay M1 就绪，先独立验证 OBS 推送 H.264/AAC 和 HTTP-FLV 播放。再经 LiveMesh 适配器获取地址，验证中途加入、首帧、断流和重新开播。只有地址时限定为隔离环境互通测试。
 2. **真实业务授权（已验收）**　对接 StreamRelay 访问控制（`--media-control-url`/`--media-control-token`），已实现媒体凭据签发与校验、基于真实 `ready` 的就绪确认、单观众与整场主动撤权；已实测未授权/旧票据返回 403、关播后上游实际停流、换发撤旧与日志脱敏。现行规格见 [real-media-authorization](openspec/specs/real-media-authorization/spec.md)，联调记录见[归档记录](openspec/changes/archive/2026-12-25-add-real-media-authorization/tasks.md)。适配器真实 RTC 麦位授权已于 2026-12-25 验收，现行规格见 [streamrelay-rtc-mic](openspec/specs/streamrelay-rtc-mic/spec.md)，联调记录见[归档记录](openspec/changes/archive/2026-12-25-add-streamrelay-rtc-mic/tasks.md)；C4 客户端多路渲染仍另立变更。
-3. **客户端与连麦**　C3 已用自研客户端合成源完成单路推拉流。连麦按 [C4.0～C4.6](#c4-多人连麦) 推进：先打通两个客户端真实 RTP 音视频，再扩多麦位，验证四开、四宫格、设备混选、静音、下麦、满席仍可观看和音画同步。服务端转发由外部提供。
+3. **客户端与连麦**　C3 已用自研客户端合成源完成单路推拉流。C4.1 客户端协议库 RTP 分包与组帧已于 2026-12-26 验收；其余按 [C4.0～C4.6](#c4-多人连麦) 推进：先打通两个客户端真实 RTP 音视频，再扩多麦位，验证四开、四宫格、设备混选、静音、下麦、满席仍可观看和音画同步。服务端转发由外部提供。

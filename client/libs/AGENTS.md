@@ -7,7 +7,7 @@
 | 名称 | 类型 | 作用说明 |
 | :--- | :--- | :--- |
 | `CMakeLists.txt` | 文件 | 声明本目录下参与构建的库子目录 |
-| `protocol/` | 目录 | `livemesh_protocol` 负责 RTP 包头的解析与序列化，详见其内部 AGENTS.md |
+| `protocol/` | 目录 | `livemesh_protocol` 负责 RTP 包头解析与序列化、时钟换算及 H.264/AAC RTP 分包与组帧，详见其内部 AGENTS.md |
 | `signaling/` | 目录 | `livemesh_signaling` 负责 Protobuf 业务信令，详见其内部 AGENTS.md |
 | `session/` | 目录 | `livemesh_session` 负责 Windows 端会话与网络收发，详见其内部 AGENTS.md |
 | `media/` | 目录 | `livemesh_media` 负责 C2 本机音视频采集、帧池/无锁队列、内置模拟源、Media Foundation/WASAPI 与 Win32 预览渲染，详见其内部 AGENTS.md |

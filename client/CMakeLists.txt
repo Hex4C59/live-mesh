@@ -56,6 +56,7 @@ livemesh_apply_warnings(live_mesh_client)
 add_executable(unit_tests
     tests/test_main.cpp
     tests/rtp_test.cpp
+    tests/rtp_media_test.cpp
     tests/signaling_test.cpp
     tests/session_test.cpp
     tests/interaction_test.cpp
