@@ -248,6 +248,32 @@ ctest --test-dir client/build --no-tests=error --output-on-failure
 
 [`client/CMakeLists.txt`](client/CMakeLists.txt) 首次配置从 `VCPKG_ROOT` 选择工具链。宿主工具和目标库默认都用 `x64-mingw-dynamic`。当前 CTest 共 136 项，覆盖构建冒烟、RTP 头与 H.264/AAC RTP 分包组帧、信令、会话、房间、开关播、观看授权、麦位与主播订阅私发、互动、C2 本机预览、C3 单路推拉流和 C1×C3 桥接测试。客户端的 WebSocket 传输使用系统 WinHTTP。目录索引见 [AGENTS.md](AGENTS.md)。
 
+## 本机一键开发与集成测试脚本
+
+日常重复验证不需要手写 WSL 与 Windows 环境变量桥接，在 PowerShell 7 中执行（或从 Git Bash 调 `pwsh -NoProfile -File ...`）：
+
+```powershell
+# 环境体检：Go、MinGW、可用 protoc、StreamRelay 与 pg_virtualenv 是否就绪
+pwsh -NoProfile -File scripts/dev.ps1 doctor
+
+# 常规全量门禁：Go build/vet/test + 客户端 CTest（加 -Race 同时跑网关/房间/适配器竞争检测）
+pwsh -NoProfile -File scripts/dev.ps1 test
+pwsh -NoProfile -File scripts/dev.ps1 test -Race
+
+# 重生成 Go Protobuf 类型（自动选可用 protoc，不经 Git Bash 改写参数）
+pwsh -NoProfile -File scripts/dev.ps1 gen-proto
+
+# 8 项 Go/C++ 离线互通（自动处理临时目录长度和 helper 绝对路径）
+pwsh -NoProfile -File scripts/dev.ps1 interop
+
+# 集成测试：自动起一次性 PostgreSQL（默认先重新构建后台与客户端），测完自动销毁
+pwsh -NoProfile -File scripts/itest.ps1 -Package ./server/acceptance/mic -Run '^TestMic'
+pwsh -NoProfile -File scripts/itest.ps1 -Tags rtc_it -VerboseGo   # StreamRelay 真实联调
+pwsh -NoProfile -File scripts/itest.ps1 -Tags sessiontest -WithRedis -Package ./server/acceptance/recovery -Run TestMultiInstanceCrossGatewayFlow
+```
+
+`itest.ps1` 需要 WSL 中已安装 PostgreSQL 16 和 `pg_virtualenv`。它创建一次性集群，设置 `LIVEMESH_TEST_DATABASE_URL` 和 MinGW DLL 路径，并将 `-Run` 正则和 `-Package` 路径作为独立参数交给 Windows `go.exe`。`-WithRedis` 另需 WSL 中的 `python3`、`redis-server` 和 `redis-cli`，测试成功或失败都会清理本次启动的临时 Redis，不停止已有服务。只有确认二进制已是最新时才用 `-SkipBuild` 跳过构建。
+
 ## 本机会话演示
 
 在仓库根目录打开两个 PowerShell 7.1 或更高版本的终端。只用临时测试值，别复用实际账号或密钥。传输为本机明文 WebSocket，服务端只绑定 `127.0.0.1`，拒绝浏览器 Origin。Go 启动时须能读取已初始化的 PostgreSQL 房间资料，客户端只连接 Go。无需外部媒体服务。

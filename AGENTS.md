@@ -40,6 +40,7 @@ LiveMesh 是分布式实时互动直播应用。`server/` 为 Go 业务后台，
 | `.gitignore` | 文件 | 构建产物、本地工具目录与证据输出的忽略规则 | - |
 | `直播基础服务系统开发.code-workspace` | 文件 | VS Code 同时打开 LiveMesh 与 StreamRelay | 可选工作区 |
 | `docs/` | 目录 | [开发制度](docs/development.md)、版本需求、技术方案、验收步骤、学习笔记与[学习问答](docs/qa/README.md)，详见其内部 AGENTS.md | - |
+| `scripts/` | 目录 | [本机一键开发、回归与隔离集成测试脚本](scripts/AGENTS.md)（`dev.ps1`、`itest.ps1`） | PowerShell 7，不入生产构建 |
 | `openspec/` | 目录 | 项目配置、活动变更、现行规格与历史归档，详见其内部 AGENTS.md | OpenSpec 2.4.1 |
 | `.agents/` | 目录 | 项目本地 CLI、Codex 技能与工具依赖 | Git 忽略 |
 | `out/` | 目录 | Go 可执行文件的本地输出 | Git 忽略 |
@@ -127,3 +128,18 @@ LiveMesh 是分布式实时互动直播应用。`server/` 为 Go 业务后台，
 | Go Protobuf 运行库与 protoc-gen-go | v1.36.12 | go.mod 与 [Go 类型生成步骤](README.md#重生成-go-类型) |
 
 > 沙箱内直接执行 `cmake` / `ninja` / `ctest` 会因子进程受限而挂起，需要在无沙箱权限下运行构建与测试命令。
+
+## 本机提速约定（避免重复踩坑）
+
+- 优先使用 `scripts/dev.ps1`（`doctor`/`build`/`test`/`interop`/`gen-proto`）与 `scripts/itest.ps1`（一次性 PG/可选 Redis 跑 `sessiontest`/`rtc_it`），不要每次手写 WSL↔cmd 嵌套命令。详见 [README 一键脚本](README.md#本机一键开发与集成测试脚本)。
+- **工具链已知坑**：
+  1. `vcpkg_installed/.../tools/protobuf/protoc.exe` 可能因 DLL 路径退出 127；用 `dev.ps1 gen-proto`（自动选可用 protoc 并在 PowerShell 原生执行，避免 MSYS 改写 `--go_opt`）。
+  2. `go test -race` 默认 `CC` 指向不存在的 `D:\Dev\Toolchains\LLVM\bin\clang.exe`；用 `CC=gcc CXX=g++` 或 `dev.ps1 test -Race`。
+  3. 直接跑 `ctest` / `live_mesh_client.exe` 前把 MinGW `bin` 加进 `PATH`，否则缺 DLL（`0xc0000139` / exit 1）。
+  4. 离线互通测试 `t.TempDir()` 嵌套过深会写不出 `request.bin`；用 `dev.ps1 interop`（把 `TMP` 指到仓库 `test-results`）。
+  5. 跑集成测试前确保 `out/livemesh.exe` 与客户端是**当次代码新构建的**（`itest.ps1` 默认先构建），避免拿旧 exe 验证新代码。
+  6. 端到端测试起外部进程只结束自己持有的 PID/句柄，禁止按端口 `fuser -k` 或 `taskkill /IM` 批量杀进程。
+- **验证与流程节奏**：
+  1. 测试模拟“未投递凭据被取消”时直接断言房间 `Update.Invalid` 通道关闭，不为测试改 actor 内部字段或加临时钩子。
+  2. 房间 `notifyMic` 私发凭据给主播前确保对应 `MicChanged` 已先投递（客户端按当前公开席位校验）；下麦/结束要同时失效主播与申请人的待发接入。
+  3. 一个里程碑验收后先同步规格归档，并建议开发者授权及时提交，再叠下一项变更，避免多个未提交变更混在同一工作区增加自审成本。
