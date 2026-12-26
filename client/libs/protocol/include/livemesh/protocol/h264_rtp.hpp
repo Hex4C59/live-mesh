@@ -49,6 +49,11 @@ public:
         std::uint32_t timestamp,
         std::vector<std::vector<std::uint8_t>>& out_packets);
 
+    // Only [0, used) contain this AU. Inactive buffers retain their capacity.
+    [[nodiscard]] H264PacketizeStatus Packetize(
+        std::span<const std::span<const std::uint8_t>> nalus, std::uint32_t timestamp,
+        std::vector<std::vector<std::uint8_t>>& buffers, std::size_t& used);
+
     [[nodiscard]] std::uint16_t next_sequence_number() const noexcept { return next_seq_; }
     [[nodiscard]] const H264PacketizerConfig& config() const noexcept { return config_; }
 
@@ -95,6 +100,8 @@ public:
     H264Depacketizer() = default;
 
     H264FeedStatus Feed(std::span<const std::uint8_t> packet, H264AccessUnit& out);
+    // Assembly slots outside [0, used) are retained for the next AU.
+    H264FeedStatus Feed(std::span<const std::uint8_t> packet, H264AccessUnit& out, std::size_t& used);
     [[nodiscard]] const H264DepacketizerStats& Stats() const noexcept { return stats_; }
     void Reset() noexcept;
 
@@ -116,8 +123,10 @@ private:
     void ResetAccessUnitState() noexcept;
     void InvalidateAccessUnit() noexcept;
     void DropBufferedAccessUnit() noexcept;
-    void StartAccessUnit(std::uint32_t timestamp, std::uint16_t sequence_number) noexcept;
-    bool TryEmitAccessUnit(H264AccessUnit& out);
+    void StartAccessUnit(std::uint32_t timestamp) noexcept;
+    std::int16_t PrefixGap() const noexcept;
+    void AccountPrefixGap() noexcept;
+    bool TryEmitAccessUnit(H264AccessUnit& out, std::size_t& used);
 
     H264DepacketizerStats stats_;
     bool has_ssrc_ = false;
@@ -130,7 +139,8 @@ private:
     // 访问单元结束后只重置计数，复用各条目的载荷缓冲。
     std::vector<PacketEntry> packets_;
     std::size_t packet_count_ = 0;
-    std::vector<std::vector<std::uint8_t>> assembled_;
+    H264AccessUnit compact_;
+
     bool need_keyframe_ = true;
     bool has_last_seq_ = false;
     std::uint16_t last_seq_ = 0;

@@ -1,7 +1,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 
-#include "livemesh/media/sources.hpp"
+#include "livemesh/media/frame_pool.hpp"
 #include "livemesh/streaming/av_sync.hpp"
 #include "livemesh/streaming/flv.hpp"
 #include "livemesh/streaming/http_flv_player.hpp"
@@ -10,12 +10,15 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <numbers>
+#include <span>
 #include <string>
 #include <thread>
 #include <vector>
@@ -448,6 +451,213 @@ TEST(ClientSingleStreamTest, AvSyncEngineAuthOffsetPreservesTrueGrantTimeAC116) 
     EXPECT_TRUE(m1.auth_granted_recorded);
     EXPECT_GE(m1.auth_to_ready_ms, 0);
     EXPECT_LE(m1.auth_to_ready_ms, 10);
+}
+
+// AC-156: start decoding at a subsequent IDR with in-band parameter sets. The
+// callback owns the actual pool slot and timestamps retain sub-millisecond precision.
+TEST(ClientRtcCodecTest, LateH264IdrDecodesIntoCallerPoolAC156) {
+    constexpr std::uint32_t kWidth = 320;
+    constexpr std::uint32_t kHeight = 180;
+    constexpr std::size_t kBytes = kWidth * kHeight * 4;
+    H264Encoder encoder;
+    const auto opened = encoder.Open({kWidth, kHeight, 30, 800, 1});
+    ASSERT_TRUE(opened.ok()) << opened.message;
+    H264Decoder decoder;
+    media::FramePool<media::VideoFrame> pool(1, [](media::VideoFrame& slot) {
+        slot.data.resize(kBytes);
+    });
+    auto* slot = pool.Acquire();
+    ASSERT_NE(slot, nullptr);
+    const auto* storage = slot->data.data();
+    pool.Release(slot);
+
+    media::VideoFrame frame;
+    frame.width = kWidth;
+    frame.height = kHeight;
+    frame.stride = kWidth * 4;
+    frame.data.resize(kBytes);
+    for (std::size_t i = 0; i < kBytes; i += 4) {
+        frame.data[i + 0] = 40;
+        frame.data[i + 1] = 100;
+        frame.data[i + 2] = 220;
+        frame.data[i + 3] = 255;
+    }
+
+    int idrs = 0;
+    int delivered = 0;
+    std::int64_t first_idr_pts = -1;
+    std::int64_t first_decoded_pts = -1;
+    std::int64_t last_decoded_pts = -1;
+    std::vector<std::uint8_t> sps, pps;
+    for (std::int64_t i = 0; i < 100 && delivered < 3; ++i) {
+        frame.pts_us = i * 33333 + 137;
+        const auto encoded = encoder.EncodeBgra32To(frame, [&](std::span<const std::uint8_t> avcc,
+                                                               std::int64_t pts, bool keyframe) {
+            EXPECT_EQ((pts - 137) % 33333, 0);
+            if (keyframe) {
+                if (idrs == 0) first_idr_pts = pts;
+                if (idrs == 1) {
+                    EXPECT_GT(pts, first_idr_pts);
+                    EXPECT_LE(pts - first_idr_pts, 31 * 33333);
+                }
+                ++idrs;
+            }
+            if (idrs < 2) return;
+            std::vector<std::span<const std::uint8_t>> nalus;
+            if (!decoder.is_open()) {
+                ASSERT_TRUE(keyframe);
+                const auto& config = encoder.avc_config_record();
+                ASSERT_TRUE(ParseAvcDecoderConfigRecord(config.data(), config.size(), sps, pps));
+                const auto decoder_opened = decoder.Open(config);
+                ASSERT_TRUE(decoder_opened.ok()) << decoder_opened.message;
+                first_decoded_pts = pts;
+                nalus = {std::span<const std::uint8_t>(sps), std::span<const std::uint8_t>(pps)};
+            }
+            bool contains_idr = false;
+            while (!avcc.empty()) {
+                ASSERT_GE(avcc.size(), 4U);
+                const std::size_t len = (std::size_t{avcc[0]} << 24) |
+                                        (std::size_t{avcc[1]} << 16) |
+                                        (std::size_t{avcc[2]} << 8) | avcc[3];
+                avcc = avcc.subspan(4);
+                ASSERT_GT(len, 0U);
+                ASSERT_GE(avcc.size(), len);
+                const auto type = avcc[0] & 0x1f;
+                EXPECT_NE(type, 7);
+                EXPECT_NE(type, 8);
+                contains_idr |= type == 5;
+                nalus.push_back(avcc.first(len));
+                avcc = avcc.subspan(len);
+            }
+            EXPECT_EQ(contains_idr, keyframe);
+            const auto decoded = decoder.DecodeNalusTo(nalus, pts, pool, [&](media::VideoFrame* f) {
+                EXPECT_EQ(f, slot);
+                EXPECT_EQ(f->data.data(), storage);
+                EXPECT_EQ(f->data.size(), kBytes);
+                EXPECT_EQ(f->width, kWidth);
+                EXPECT_EQ(f->height, kHeight);
+                EXPECT_EQ(f->format, media::PixelFormat::kBgra32);
+                EXPECT_EQ(f->pts_us, delivered == 0 ? first_decoded_pts : last_decoded_pts + 33333);
+                last_decoded_pts = f->pts_us;
+                if (f->data.size() == kBytes) {
+                    EXPECT_NEAR(f->data[2], 220, 12);
+                    EXPECT_EQ(f->data[3], 255);
+                }
+                EXPECT_EQ(pool.in_use(), 1U);
+                ++delivered;
+                pool.Release(f);
+            });
+            EXPECT_TRUE(decoded.ok()) << decoded.message;
+        });
+        ASSERT_TRUE(encoded.ok()) << encoded.message;
+    }
+    EXPECT_GE(idrs, 2);
+    EXPECT_GE(delivered, 3);
+    EXPECT_EQ(pool.in_use(), 0U);
+}
+
+// AC-156: verify the encoder's actual negotiated ASC, a full AAC-LC block,
+// decoded frequency/amplitude, and pool exhaustion/recovery without allocating a frame.
+TEST(ClientRtcCodecTest, NativeAacConfigAndRealFloatPcmInCallerPoolAC156) {
+    const std::vector<std::uint8_t> kRtcAsc{0x11, 0x90};
+    constexpr std::uint32_t kRate = 48000;
+    constexpr std::uint32_t kFrames = 1024;
+    constexpr std::uint32_t kChannels = 2;
+    AacEncoder encoder;
+    EXPECT_FALSE(encoder.has_native_config());
+    const auto opened = encoder.Open({kRate, kChannels, 96});
+    ASSERT_TRUE(opened.ok()) << opened.message;
+    ASSERT_TRUE(encoder.has_native_config());
+    ASSERT_EQ(encoder.audio_specific_config(), kRtcAsc);
+    AacDecoder decoder;
+    const auto decoder_opened = decoder.Open(kRtcAsc);
+    ASSERT_TRUE(decoder_opened.ok()) << decoder_opened.message;
+
+    media::FramePool<media::AudioBlock> pool(1, [](media::AudioBlock& slot) {
+        slot.samples.resize(kFrames * kChannels);
+    });
+    auto* slot = pool.Acquire();
+    ASSERT_NE(slot, nullptr);
+    const auto* storage = slot->samples.data();
+    media::AudioBlock input;
+    input.sample_rate = kRate;
+    input.channels = kChannels;
+    input.frame_count = kFrames;
+    input.samples.resize(kFrames * kChannels);
+    std::int64_t previous_pts = -1;
+    std::size_t encoded_count = 0;
+    std::size_t delivered = 0;
+    std::size_t tone_blocks = 0;
+    std::vector<std::int64_t> submitted_pts;
+    std::int64_t previous_decoded_pts = -1;
+    for (std::int64_t i = 0; i < 40; ++i) {
+        input.pts_us = 137 + i * kFrames * 1000000 / kRate;
+        for (std::uint32_t j = 0; j < kFrames; ++j) {
+            const float sample = static_cast<float>(0.3 * std::sin(
+                2.0 * std::numbers::pi * 440.0 * (i * kFrames + j) / kRate));
+            input.samples[j * 2] = sample;
+            input.samples[j * 2 + 1] = sample;
+        }
+        const auto encoded = encoder.EncodeFloatPcmTo(input, [&](std::span<const std::uint8_t> raw,
+                                                                std::int64_t pts) {
+            EXPECT_FALSE(raw.empty());
+            if (previous_pts >= 0) {
+                EXPECT_NEAR(pts - previous_pts, 21333, 1);
+            }
+            previous_pts = pts;
+            ++encoded_count;
+            submitted_pts.push_back(pts);
+            const auto decoded = decoder.DecodeRawAacTo(raw, pts, pool, [&](media::AudioBlock* b) {
+                EXPECT_EQ(b, slot);
+                EXPECT_EQ(b->samples.data(), storage);
+                EXPECT_EQ(b->sample_rate, kRate);
+                EXPECT_EQ(b->channels, kChannels);
+                EXPECT_EQ(b->frame_count, kFrames);
+                EXPECT_EQ(b->samples.size(), kFrames * kChannels);
+                // The transform can buffer an AU; expect its original PTS,
+                // not necessarily that of the latest submitted packet.
+                EXPECT_TRUE(std::find(submitted_pts.begin(), submitted_pts.end(), b->pts_us) !=
+                            submitted_pts.end());
+                EXPECT_GT(b->pts_us, previous_decoded_pts);
+                previous_decoded_pts = b->pts_us;
+                EXPECT_LE(b->peak, 1.0f);
+                EXPECT_TRUE(std::all_of(b->samples.begin(), b->samples.end(),
+                                        [](float s) { return std::isfinite(s); }));
+                if (b->rms > 0.10f) {
+                    std::size_t positive_crossings = 0;
+                    for (std::size_t j = kChannels; j < b->samples.size(); j += kChannels) {
+                        if (b->samples[j - kChannels] < 0.0f && b->samples[j] >= 0.0f) {
+                            ++positive_crossings;
+                        }
+                    }
+                    EXPECT_GE(positive_crossings, 8U);
+                    EXPECT_LE(positive_crossings, 10U);
+                    ++tone_blocks;
+                }
+                EXPECT_EQ(pool.in_use(), 1U);
+                ++delivered;
+                pool.Release(b);
+            });
+            EXPECT_TRUE(decoded.ok()) << decoded.message;
+        });
+        ASSERT_TRUE(encoded.ok()) << encoded.message;
+        if (pool.alloc_misses() > 0 && pool.in_use() == 1) pool.Release(slot);
+    }
+    EXPECT_GE(encoded_count, 37U);
+    EXPECT_EQ(pool.alloc_misses(), 1U);
+    EXPECT_GE(delivered, 34U);
+    EXPECT_GE(tone_blocks, 30U);
+    EXPECT_EQ(pool.in_use(), 0U);
+
+    EXPECT_FALSE(encoder.Open({0, kChannels, 96}).ok());
+    EXPECT_FALSE(encoder.has_native_config());
+    EXPECT_TRUE(encoder.audio_specific_config().empty());
+    ASSERT_TRUE(encoder.Open({44100, kChannels, 96}).ok());
+    EXPECT_TRUE(encoder.has_native_config());
+    EXPECT_EQ(encoder.audio_specific_config(), (std::vector<std::uint8_t>{0x12, 0x10}));
+    ASSERT_TRUE(encoder.Open({kRate, kChannels, 96}).ok());
+    EXPECT_TRUE(encoder.has_native_config());
+    EXPECT_EQ(encoder.audio_specific_config(), kRtcAsc);
 }
 
 }  // namespace

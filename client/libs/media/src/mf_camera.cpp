@@ -6,13 +6,18 @@
 #include <mfreadwrite.h>
 #include <objbase.h>
 
-#include <algorithm>
 #include <atomic>
-#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <future>
+#include <limits>
+#include <mutex>
+#include <new>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -84,16 +89,125 @@ VideoFrame* AcquireVideoWithReclaim(FramePool<VideoFrame>& pool,
     return nullptr;
 }
 
+struct ReleaseCom {
+    void operator()(IUnknown* object) const { object->Release(); }
+};
+
+template <typename T>
+using ComPtr = std::unique_ptr<T, ReleaseCom>;
+
+struct CameraRead {
+    HRESULT status = E_FAIL;
+    DWORD flags = 0;
+    ComPtr<IMFSample> sample;
+};
+
+// The reader holds a COM reference for queued callbacks. They own only this
+// one-sample mailbox, never the capture worker or its caller's pools/queues.
+class CameraReadCallback final : public IMFSourceReaderCallback {
+public:
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
+        if (!out) return E_POINTER;
+        *out = nullptr;
+        if (iid != __uuidof(IUnknown) && iid != __uuidof(IMFSourceReaderCallback))
+            return E_NOINTERFACE;
+        *out = static_cast<IMFSourceReaderCallback*>(this);
+        AddRef();
+        return S_OK;
+    }
+
+    ULONG STDMETHODCALLTYPE AddRef() override { return refs_.fetch_add(1, std::memory_order_relaxed) + 1; }
+
+    ULONG STDMETHODCALLTYPE Release() override {
+        const ULONG remaining = refs_.fetch_sub(1, std::memory_order_acq_rel) - 1;
+        if (remaining == 0) delete this;
+        return remaining;
+    }
+
+    HRESULT STDMETHODCALLTYPE OnReadSample(HRESULT status, DWORD, DWORD flags, LONGLONG,
+                                           IMFSample* sample) override {
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            if (cancelled_) return S_OK;
+            IMFSample* retained = SUCCEEDED(status) ? sample : nullptr;
+            if (retained) retained->AddRef();
+            read_ = CameraRead{status, flags, ComPtr<IMFSample>(retained)};
+            ready_ = true;
+        }
+        cv_.notify_one();
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE OnFlush(DWORD) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE OnEvent(DWORD, IMFMediaEvent*) override { return S_OK; }
+
+    bool Wait(std::stop_token stop, CameraRead& read) {
+        std::unique_lock<std::mutex> lock(mu_);
+        if (!cv_.wait(lock, stop, [this] { return ready_; }) || stop.stop_requested())
+            return false;
+        read = std::move(read_);
+        ready_ = false;
+        return true;
+    }
+
+    void CancelDelivery() {
+        ComPtr<IMFSample> sample;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            cancelled_ = true;
+            sample = std::move(read_.sample);
+        }
+    }
+
+private:
+    ~CameraReadCallback() = default;
+    std::atomic<ULONG> refs_{1};
+    std::mutex mu_;
+    std::condition_variable_any cv_;
+    CameraRead read_;
+    bool ready_ = false;
+    bool cancelled_ = false;
+};
+
+constexpr DWORD kVideoStream = static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
+
+struct CameraFormat {
+    UINT32 width = 0;
+    UINT32 height = 0;
+    LONG stride = 0;
+};
+
+bool ReadCameraFormat(IMFSourceReader& reader, const VideoSourceConfig& cfg,
+                      std::size_t slot_capacity, CameraFormat& format) {
+    IMFMediaType* current_raw = nullptr;
+    const HRESULT hr = reader.GetCurrentMediaType(kVideoStream, &current_raw);
+    ComPtr<IMFMediaType> current(current_raw);
+    GUID subtype{};
+    if (FAILED(hr) || !current || FAILED(current->GetGUID(MF_MT_SUBTYPE, &subtype)) ||
+        subtype != MFVideoFormat_RGB32 ||
+        FAILED(MFGetAttributeSize(current.get(), MF_MT_FRAME_SIZE, &format.width, &format.height)) ||
+        !cfg.AcceptsCameraDimensions(format.width, format.height) ||
+        format.width > static_cast<UINT32>((std::numeric_limits<LONG>::max)()) / 4 ||
+        slot_capacity / (static_cast<std::size_t>(format.width) * 4) < format.height) {
+        return false;
+    }
+    UINT32 stride = 0;
+    if (SUCCEEDED(current->GetUINT32(MF_MT_DEFAULT_STRIDE, &stride))) {
+        format.stride = static_cast<LONG>(stride);
+    } else if (FAILED(MFGetStrideForBitmapInfoHeader(subtype.Data1, format.width, &format.stride))) {
+        return false;
+    }
+    return std::abs(static_cast<std::int64_t>(format.stride)) >= static_cast<std::int64_t>(format.width) * 4;
+}
+
 class MFCameraVideoSource final : public IVideoSource {
 public:
     MFCameraVideoSource(std::size_t device_index, std::string device_name, VideoSourceConfig cfg)
-        : device_index_(device_index),
-          device_name_(std::move(device_name)),
-          cfg_(cfg) {}
+        : device_index_(device_index), source_tag_("camera:" + device_name), cfg_(cfg) {}
 
     ~MFCameraVideoSource() override { Stop(); }
 
-    std::string Name() const override { return "camera:" + device_name_; }
+    std::string Name() const override { return source_tag_; }
 
     MediaStatus Start(FramePool<VideoFrame>& pool,
                       BoundedFrameQueue<VideoFrame>& queue,
@@ -101,31 +215,32 @@ public:
                       std::atomic<std::uint64_t>& captured_count,
                       std::atomic<std::uint64_t>& dropped_count) override {
         Stop();
-        stop_.store(false, std::memory_order_release);
-
-        // Verify device can be opened synchronously before returning OK.
-        std::atomic<bool> ready{false};
-        MediaStatus start_status = MediaStatus::Ok();
-
-        worker_ = std::thread([this, &pool, &queue, &clock, &captured_count, &dropped_count,
-                               &ready, &start_status]() {
-            RunLoop(pool, queue, clock, captured_count, dropped_count, ready, start_status);
-        });
-
-        while (!ready.load(std::memory_order_acquire)) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        auto* slot = pool.Acquire();
+        if (!slot) {
+            return MediaStatus::Error(MediaErrorCode::kInvalidArgument, "no free camera frame slot");
         }
-        if (!start_status.ok()) {
-            Stop();
+        const auto slot_capacity = slot->data.capacity();
+        pool.Release(slot);
+
+        // Verify the device and negotiated format before returning OK.
+        std::promise<MediaStatus> ready;
+        auto started = ready.get_future();
+        try {
+            worker_ = std::jthread([this, &pool, &queue, &clock, &captured_count, &dropped_count,
+                                    slot_capacity, ready = std::move(ready)](std::stop_token stop) mutable {
+                RunLoop(pool, queue, clock, captured_count, dropped_count, slot_capacity, stop, ready);
+            });
+        } catch (const std::system_error&) {
+            return MediaStatus::Error(MediaErrorCode::kPlatformError, "camera thread creation failed");
         }
-        return start_status;
+        auto status = started.get();
+        if (!status.ok()) Stop();
+        return status;
     }
 
     void Stop() override {
-        stop_.store(true, std::memory_order_release);
-        if (worker_.joinable()) {
-            worker_.join();
-        }
+        worker_.request_stop();
+        if (worker_.joinable()) worker_.join();
     }
 
 private:
@@ -134,13 +249,16 @@ private:
                  MonotonicClock& clock,
                  std::atomic<std::uint64_t>& captured_count,
                  std::atomic<std::uint64_t>& dropped_count,
-                 std::atomic<bool>& ready,
-                 MediaStatus& start_status) {
+                 std::size_t slot_capacity,
+                 std::stop_token stop,
+                 std::promise<MediaStatus>& ready) {
+        const auto fail = [&ready](MediaErrorCode code, const char* message) {
+            ready.set_value(MediaStatus::Error(code, message));
+        };
         ScopedCom com;
         ScopedMF mf;
         if (!mf.ok()) {
-            start_status = MediaStatus::Error(MediaErrorCode::kPlatformError, "MFStartup failed");
-            ready.store(true, std::memory_order_release);
+            fail(MediaErrorCode::kPlatformError, "MFStartup failed");
             return;
         }
 
@@ -152,9 +270,7 @@ private:
                                        MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID)) ||
             FAILED(MFEnumDeviceSources(enum_attrs, &devices, &count))) {
             if (enum_attrs) enum_attrs->Release();
-            start_status =
-                MediaStatus::Error(MediaErrorCode::kPlatformError, "MFEnumDeviceSources failed");
-            ready.store(true, std::memory_order_release);
+            fail(MediaErrorCode::kPlatformError, "MFEnumDeviceSources failed");
             return;
         }
         enum_attrs->Release();
@@ -162,9 +278,7 @@ private:
         if (device_index_ >= count) {
             for (UINT32 i = 0; i < count; ++i) devices[i]->Release();
             CoTaskMemFree(devices);
-            start_status =
-                MediaStatus::Error(MediaErrorCode::kDeviceNotFound, "camera index out of range");
-            ready.store(true, std::memory_order_release);
+            fail(MediaErrorCode::kDeviceNotFound, "camera index out of range");
             return;
         }
 
@@ -177,150 +291,149 @@ private:
             char hbuf[64];
             std::snprintf(hbuf, sizeof(hbuf), "ActivateObject failed (hr=0x%08lX)",
                           static_cast<unsigned long>(hr));
-            start_status = MediaStatus::Error(MediaErrorCode::kDeviceOpenFailed, hbuf);
-            ready.store(true, std::memory_order_release);
+            fail(MediaErrorCode::kDeviceOpenFailed, hbuf);
+            return;
+        }
+        ComPtr<IMFMediaSource> source(media_source);
+        ComPtr<CameraReadCallback> callback(new (std::nothrow) CameraReadCallback);
+        IMFAttributes* raw_attrs = nullptr;
+        hr = MFCreateAttributes(&raw_attrs, 2);
+        ComPtr<IMFAttributes> reader_attrs(raw_attrs);
+        if (FAILED(hr) || !callback ||
+            FAILED(reader_attrs->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE)) ||
+            FAILED(reader_attrs->SetUnknown(MF_SOURCE_READER_ASYNC_CALLBACK, callback.get()))) {
+            source->Shutdown();
+            fail(MediaErrorCode::kPlatformError, "camera async reader setup failed");
             return;
         }
 
-        IMFAttributes* reader_attrs = nullptr;
-        if (SUCCEEDED(MFCreateAttributes(&reader_attrs, 1))) {
-            reader_attrs->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE);
-        }
-
-        IMFSourceReader* reader = nullptr;
-        hr = MFCreateSourceReaderFromMediaSource(media_source, reader_attrs, &reader);
-        if (reader_attrs) reader_attrs->Release();
-        media_source->Release();
-
+        IMFSourceReader* raw_reader = nullptr;
+        hr = MFCreateSourceReaderFromMediaSource(source.get(), reader_attrs.get(), &raw_reader);
+        ComPtr<IMFSourceReader> reader(raw_reader);
+        reader_attrs.reset();
         if (FAILED(hr) || !reader) {
-            start_status = MediaStatus::Error(MediaErrorCode::kDeviceOpenFailed,
-                                              "MFCreateSourceReaderFromMediaSource failed");
-            ready.store(true, std::memory_order_release);
+            source->Shutdown();
+            fail(MediaErrorCode::kDeviceOpenFailed, "MFCreateSourceReaderFromMediaSource failed");
             return;
         }
+        source.reset();  // The reader now owns the source and shuts it down on release.
 
-        // Request RGB32 output via Media Foundation video processing pipeline.
-        IMFMediaType* desired = nullptr;
-        if (SUCCEEDED(MFCreateMediaType(&desired))) {
-            desired->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-            desired->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
-            if (cfg_.width > 0 && cfg_.height > 0) {
-                MFSetAttributeSize(desired, MF_MT_FRAME_SIZE, cfg_.width, cfg_.height);
-            }
-            reader->SetCurrentMediaType(
-                static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), nullptr, desired);
-            desired->Release();
+        // Request RGB32 at the preferred dimensions. Some devices only support
+        // their native size; retry RGB32 without a size constraint.
+        IMFMediaType* raw_desired = nullptr;
+        hr = MFCreateMediaType(&raw_desired);
+        ComPtr<IMFMediaType> desired(raw_desired);
+        if (FAILED(hr) || FAILED(desired->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video)) ||
+            FAILED(desired->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32))) {
+            fail(MediaErrorCode::kPlatformError, "camera RGB32 media type setup failed");
+            return;
         }
-
-        IMFMediaType* current = nullptr;
-        UINT32 actual_w = cfg_.width > 0 ? cfg_.width : 640;
-        UINT32 actual_h = cfg_.height > 0 ? cfg_.height : 360;
-        LONG default_stride = static_cast<LONG>(actual_w * 4);
-        if (SUCCEEDED(reader->GetCurrentMediaType(
-                static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), &current)) &&
-            current) {
-            MFGetAttributeSize(current, MF_MT_FRAME_SIZE, &actual_w, &actual_h);
-            UINT32 stride_u32 = 0;
-            if (SUCCEEDED(current->GetUINT32(MF_MT_DEFAULT_STRIDE, &stride_u32))) {
-                default_stride = static_cast<LONG>(stride_u32);
-            } else {
-                default_stride = static_cast<LONG>(actual_w * 4);
-            }
-            current->Release();
+        if (cfg_.width > 0 && cfg_.height > 0) {
+            MFSetAttributeSize(desired.get(), MF_MT_FRAME_SIZE, cfg_.width, cfg_.height);
         }
+        hr = reader->SetCurrentMediaType(kVideoStream, nullptr, desired.get());
+        if (FAILED(hr) && cfg_.width > 0 && cfg_.height > 0) {
+            desired->DeleteItem(MF_MT_FRAME_SIZE);
+            reader->SetCurrentMediaType(kVideoStream, nullptr, desired.get());
+        }
+        desired.reset();
 
-        ready.store(true, std::memory_order_release);
+        CameraFormat format;
+        if (!ReadCameraFormat(*reader, cfg_, slot_capacity, format)) {
+            fail(MediaErrorCode::kUnsupportedFormat,
+                 "camera did not negotiate supported RGB32 dimensions within the frame pool");
+            return;
+        }
+        ready.set_value(MediaStatus::Ok());
 
         std::uint64_t seq = 0;
-        while (!stop_.load(std::memory_order_acquire)) {
-            DWORD stream_index = 0;
-            DWORD flags = 0;
-            LONGLONG timestamp = 0;
-            IMFSample* sample = nullptr;
-            hr = reader->ReadSample(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), 0,
-                                    &stream_index, &flags, &timestamp, &sample);
-            if (FAILED(hr) || (flags & MF_SOURCE_READERF_ENDOFSTREAM)) {
-                if (sample) sample->Release();
-                std::this_thread::sleep_for(std::chrono::milliseconds(5));
-                continue;
+        bool pending = false;
+        while (!stop.stop_requested()) {
+            hr = reader->ReadSample(kVideoStream, 0, nullptr, nullptr, nullptr, nullptr);
+            if (FAILED(hr)) break;
+            CameraRead read;
+            if (!callback->Wait(stop, read)) {
+                pending = true;
+                break;
             }
-            if (!sample) {
-                continue;
-            }
-
-            IMFMediaBuffer* buffer = nullptr;
-            if (SUCCEEDED(sample->ConvertToContiguousBuffer(&buffer)) && buffer) {
-                BYTE* raw = nullptr;
-                DWORD max_len = 0;
-                DWORD cur_len = 0;
-                if (SUCCEEDED(buffer->Lock(&raw, &max_len, &cur_len)) && raw) {
-                    const std::size_t dst_stride = static_cast<std::size_t>(actual_w) * 4;
-                    const std::size_t needed = dst_stride * actual_h;
-                    VideoFrame* frame = AcquireVideoWithReclaim(pool, queue, dropped_count);
-                    if (frame) {
-                        if (frame->data.capacity() >= needed && cur_len >= needed) {
-                            frame->data.resize(needed);
-                            frame->width = actual_w;
-                            frame->height = actual_h;
-                            frame->stride = static_cast<std::uint32_t>(dst_stride);
-                            frame->format = PixelFormat::kBgra32;
-                            frame->pts_us = clock.NextVideoPtsUs();
-                            frame->frame_seq = ++seq;
-                            CopySourceTag(frame->source_tag, Name());
-
-                            if (default_stride >= 0) {
-                                const auto src_stride = static_cast<std::size_t>(default_stride);
-                                for (UINT32 y = 0; y < actual_h; ++y) {
-                                    const std::size_t src_off = static_cast<std::size_t>(y) * src_stride;
-                                    if (src_off + dst_stride <= cur_len) {
-                                        std::memcpy(frame->data.data() + static_cast<std::size_t>(y) * dst_stride,
-                                                    raw + src_off, dst_stride);
-                                    }
-                                }
-                            } else {
-                                // Bottom-up DIB stride: flip vertically to top-down BGRA32.
-                                const auto src_stride = static_cast<std::size_t>(-default_stride);
-                                for (UINT32 y = 0; y < actual_h; ++y) {
-                                    const std::size_t src_off =
-                                        static_cast<std::size_t>(actual_h - 1 - y) * src_stride;
-                                    if (src_off + dst_stride <= cur_len) {
-                                        std::memcpy(frame->data.data() + static_cast<std::size_t>(y) * dst_stride,
-                                                    raw + src_off, dst_stride);
-                                    }
-                                }
-                            }
-
-                            captured_count.fetch_add(1, std::memory_order_relaxed);
-                            VideoFrame* dropped = nullptr;
-                            if (!queue.PushDropOldest(frame, dropped)) {
-                                dropped_count.fetch_add(1, std::memory_order_relaxed);
-                                pool.Release(frame);
-                            }
-                            if (dropped) {
-                                dropped_count.fetch_add(1, std::memory_order_relaxed);
-                                pool.Release(dropped);
-                            }
-                        } else {
-                            pool.Release(frame);
-                        }
-                    } else {
-                        dropped_count.fetch_add(1, std::memory_order_relaxed);
-                    }
-                    buffer->Unlock();
-                }
-                buffer->Release();
-            }
-            sample->Release();
+            if (FAILED(read.status) || (read.flags & (MF_SOURCE_READERF_ERROR | MF_SOURCE_READERF_ENDOFSTREAM)))
+                break;
+            if ((read.flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) &&
+                !ReadCameraFormat(*reader, cfg_, slot_capacity, format))
+                break;
+            if (!read.sample) continue;
+            QueueFrame(*read.sample, format, pool, queue, clock, captured_count, dropped_count, seq);
         }
 
-        reader->Release();
+        // Stop never waits for the stalled sample or for a flush callback. The
+        // reader cancels/shuts down its source, and late callbacks cannot touch
+        // caller-owned state. COM resources still release on this worker.
+        callback->CancelDelivery();
+        if (pending) reader->Flush(kVideoStream);
+        reader.reset();
+    }
+
+    void QueueFrame(IMFSample& sample, const CameraFormat& format,
+                    FramePool<VideoFrame>& pool, BoundedFrameQueue<VideoFrame>& queue,
+                    MonotonicClock& clock, std::atomic<std::uint64_t>& captured_count,
+                    std::atomic<std::uint64_t>& dropped_count, std::uint64_t& seq) const {
+        IMFMediaBuffer* raw_buffer = nullptr;
+        const auto hr = sample.ConvertToContiguousBuffer(&raw_buffer);
+        ComPtr<IMFMediaBuffer> buffer(raw_buffer);
+        if (FAILED(hr) || !buffer) return;
+
+        BYTE* pixels = nullptr;
+        DWORD bytes = 0;
+        if (FAILED(buffer->Lock(&pixels, nullptr, &bytes))) return;
+        const std::size_t dst_stride = static_cast<std::size_t>(format.width) * 4;
+        const std::size_t src_stride = static_cast<std::size_t>(std::abs(static_cast<std::int64_t>(format.stride)));
+        const std::size_t needed = dst_stride * format.height;
+        const std::uint64_t source_bytes = static_cast<std::uint64_t>(src_stride) * (format.height - 1) + dst_stride;
+        VideoFrame* frame = nullptr;
+        if (pixels && source_bytes <= bytes) {
+            frame = AcquireVideoWithReclaim(pool, queue, dropped_count);
+            if (frame && frame->data.capacity() < needed) {
+                pool.Release(frame);
+                frame = nullptr;
+            }
+            if (frame) {
+                frame->data.resize(needed);
+                for (UINT32 y = 0; y < format.height; ++y) {
+                    const auto row = format.stride < 0 ? format.height - 1 - y : y;
+                    std::memcpy(frame->data.data() + y * dst_stride, pixels + row * src_stride, dst_stride);
+                }
+            }
+        }
+        buffer->Unlock();
+        if (!frame) {
+            dropped_count.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+
+        frame->width = format.width;
+        frame->height = format.height;
+        frame->stride = static_cast<std::uint32_t>(dst_stride);
+        frame->format = PixelFormat::kBgra32;
+        frame->pts_us = clock.NextVideoPtsUs();
+        frame->frame_seq = ++seq;
+        CopySourceTag(frame->source_tag, source_tag_);
+        captured_count.fetch_add(1, std::memory_order_relaxed);
+
+        VideoFrame* dropped = nullptr;
+        if (!queue.PushDropOldest(frame, dropped)) {
+            dropped_count.fetch_add(1, std::memory_order_relaxed);
+            pool.Release(frame);
+        }
+        if (dropped) {
+            dropped_count.fetch_add(1, std::memory_order_relaxed);
+            pool.Release(dropped);
+        }
     }
 
     std::size_t device_index_ = 0;
-    std::string device_name_;
+    std::string source_tag_;
     VideoSourceConfig cfg_;
-    std::atomic<bool> stop_{true};
-    std::thread worker_;
+    std::jthread worker_;
 };
 
 }  // namespace

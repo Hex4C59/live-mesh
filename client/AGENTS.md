@@ -10,7 +10,7 @@
 | `vcpkg.json` | 文件 | 固定依赖基线并声明 GoogleTest 和 Protobuf |
 | `.clangd` | 文件 | 按本机工作区层级定位外置的 `Cache/Build/live-mesh/client/compile_commands.json` |
 | `src/` | 目录 | Windows 客户端入口，详见其内部 AGENTS.md |
-| `libs/` | 目录 | RTP、业务信令和 Windows 会话库，详见其内部 AGENTS.md |
+| `libs/` | 目录 | RTP、业务信令、Windows 会话、采集、单路直播和单嘉宾 RTC 库，详见其内部 AGENTS.md |
 | `tests/` | 目录 | GoogleTest 单元测试和离线互通辅助程序，详见其内部 AGENTS.md |
 
 ## 模块约束

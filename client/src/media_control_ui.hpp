@@ -2,6 +2,7 @@
 
 #include "livemesh/session/client.hpp"
 #include "media_bridge.hpp"
+#include "rtc_task_controller.hpp"
 #include "streaming_cli.hpp"
 
 #include <atomic>
@@ -17,8 +18,7 @@ struct AutoMediaOptions {
     MediaBridgeConfig bridge{};
     PublishCliOptions publish_defaults{};
     PlayCliOptions play_defaults{};
-
-    bool enabled() const { return bridge.enabled(); }
+    bool auto_rtc = false;
 };
 
 // Concrete MediaController launching/stopping C3 single-stream publish/play sessions on background
@@ -64,6 +64,8 @@ private:
     session::Interface& inner_;
     LiveMediaController controller_;
     MediaControlBridge bridge_;
+    std::optional<RtcTaskController> rtc_worker_;
+    std::optional<RtcMediaBridge> rtc_bridge_;
 };
 
 }  // namespace livemesh

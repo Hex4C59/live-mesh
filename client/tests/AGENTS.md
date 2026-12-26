@@ -17,8 +17,13 @@
 | `signaling_interop.cpp` | 文件 | Go 互通测试单独调用的二进制样例辅助程序，独立目标 `signaling_interop` |
 | [`live_test.cpp`](live_test.cpp) | 文件 | 场次回执、成员与心跳交错、重复推送、私有接入、非法消息及超时验证 |
 | [`interaction_test.cpp`](interaction_test.cpp) | 文件 | 弹幕与点赞的事件号、独立回执、并发等待、批次过滤与总数校正，保护状态、重试提示、双榜命令和热度窗口、并发超时与关联失效 |
-| `streaming_test.cpp` | 文件 | C3 FLV 封解包、MF H.264/AAC 编解码、RTMP/HTTP-FLV 回环、401/403 停止重连（AC-127）、`AvSyncEngine` 三段 TTFF 与授权偏移（含 `-1ms` 哨兵边界）测试 |
+| `media_test.cpp` | 文件 | C2 本地预览、帧池并发、Win32 帧所有权与呈现计数、摄像头尺寸和 WASAPI 参数校验；不使用真实采集设备 |
+| `streaming_test.cpp` | 文件 | C3 FLV/RTMP/HTTP-FLV 回环、401/403 停止重连（AC-127）、TTFF 计时；共享 MF 编解码（AC-106）与 RTC 后续 IDR、实际 AAC 配置、浮点 PCM 和帧池交接（AC-156）测试 |
 | `media_bridge_test.cpp` | 文件 | C1 × C3 `MediaControlBridge` 单测：开播/关播、授权/撤权、代次隔离、断线快照对账、下发 access URL 模式与 URL 脱敏（AC-113～AC-116、AC-126） |
+| `rtc_media_bridge_test.cpp` | 文件 | RTC 私发方向、授权顺序、拒绝旧事件与匹配结束（AC-154、AC-157） |
+| `rtc_task_controller_test.cpp` | 文件 | 受控工作器的取消、清理顺序与旧任务代次隔离（AC-157） |
+| `rtc_transport_test.cpp` | 文件 | 假时钟 UDP 握手/保活、接入格式、数据报边界、单 socket 回环与取消（AC-155） |
+| `rtc_media_test.cpp` | 文件 | 独立验证 H.264 IDR 带内参数集与双轨 RTP 时钟（AC-156） |
 
 ## 模块约束
 

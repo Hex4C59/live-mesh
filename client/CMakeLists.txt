@@ -48,8 +48,11 @@ add_executable(live_mesh_client
     src/streaming_cli.cpp
     src/media_bridge.cpp
     src/media_control_ui.cpp
+    src/media_source_options.cpp
+    src/rtc_media_bridge.cpp
+    src/rtc_task_controller.cpp
 )
-target_link_libraries(live_mesh_client PRIVATE livemesh_session livemesh_media livemesh_streaming)
+target_link_libraries(live_mesh_client PRIVATE livemesh_session livemesh_media livemesh_streaming livemesh_rtc)
 livemesh_apply_warnings(live_mesh_client)
 
 # 单元测试程序
@@ -67,9 +70,15 @@ add_executable(unit_tests
     tests/media_test.cpp
     tests/streaming_test.cpp
     tests/media_bridge_test.cpp
+    tests/rtc_transport_test.cpp
+    tests/rtc_media_bridge_test.cpp
+    tests/rtc_media_test.cpp
+    tests/rtc_task_controller_test.cpp
+    src/rtc_task_controller.cpp
+    src/rtc_media_bridge.cpp
     src/media_bridge.cpp
 )
-target_link_libraries(unit_tests PRIVATE livemesh_protocol livemesh_session livemesh_media livemesh_streaming GTest::gtest_main)
+target_link_libraries(unit_tests PRIVATE livemesh_protocol livemesh_session livemesh_media livemesh_streaming livemesh_rtc GTest::gtest_main)
 livemesh_apply_warnings(unit_tests)
 
 add_executable(signaling_interop EXCLUDE_FROM_ALL tests/signaling_interop.cpp)

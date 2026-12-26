@@ -2,6 +2,7 @@
 
 #include "console.hpp"
 #include "media_bridge.hpp"
+#include "media_source_options.hpp"
 #include "livemesh/media/frame_pool.hpp"
 #include "livemesh/media/renderer.hpp"
 #include "livemesh/media/sources.hpp"
@@ -15,7 +16,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -26,6 +26,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <syncstream>
 #include <thread>
 #include <vector>
 
@@ -34,12 +35,12 @@ namespace {
 
 void WriteConsoleLine(HANDLE handle, std::string_view utf8_line) {
     if (!handle || handle == INVALID_HANDLE_VALUE) {
-        std::cout << utf8_line << std::endl;
+        std::osyncstream(std::cout) << utf8_line << std::endl;
         return;
     }
     DWORD mode = 0;
     if (!GetConsoleMode(handle, &mode)) {
-        std::cout << utf8_line << std::endl;
+        std::osyncstream(std::cout) << utf8_line << std::endl;
         return;
     }
     std::string line(utf8_line);
@@ -57,59 +58,6 @@ void WriteConsoleLine(HANDLE handle, std::string_view utf8_line) {
 
 void PrintOut(std::string_view line) { WriteConsoleLine(GetStdHandle(STD_OUTPUT_HANDLE), line); }
 void PrintErr(std::string_view line) { WriteConsoleLine(GetStdHandle(STD_ERROR_HANDLE), line); }
-
-bool ParseIndex(std::string_view text, std::size_t& out) {
-    if (text.empty()) return false;
-    auto [ptr, ec] = std::from_chars(text.data(), text.data() + text.size(), out);
-    return ec == std::errc{} && ptr == text.data() + text.size();
-}
-
-media::MediaStatus MakeVideoSource(std::string_view spec,
-                                   const PublishCliOptions& opts,
-                                   std::unique_ptr<media::IVideoSource>& out) {
-    out.reset();
-    if (spec == "none") return media::MediaStatus::Ok();
-    if (spec == "synthetic") {
-        out = media::CreateSyntheticVideoSource({opts.width, opts.height, opts.fps});
-        return media::MediaStatus::Ok();
-    }
-    if (spec == "camera") {
-        return media::CreateCameraVideoSource(0, {opts.width, opts.height, opts.fps}, out);
-    }
-    if (spec.rfind("camera:", 0) == 0) {
-        std::size_t idx = 0;
-        if (!ParseIndex(spec.substr(7), idx)) {
-            return media::MediaStatus::Error(media::MediaErrorCode::kInvalidArgument,
-                                             "invalid camera index");
-        }
-        return media::CreateCameraVideoSource(idx, {opts.width, opts.height, opts.fps}, out);
-    }
-    return media::MediaStatus::Error(media::MediaErrorCode::kInvalidArgument,
-                                     "unknown video source: " + std::string(spec));
-}
-
-media::MediaStatus MakeAudioSource(std::string_view spec,
-                                   std::unique_ptr<media::IAudioSource>& out) {
-    out.reset();
-    if (spec == "none") return media::MediaStatus::Ok();
-    if (spec == "synthetic") {
-        out = media::CreateSyntheticAudioSource({48000, 2, 20});
-        return media::MediaStatus::Ok();
-    }
-    if (spec == "mic") {
-        return media::CreateMicrophoneAudioSource(0, {}, out);
-    }
-    if (spec.rfind("mic:", 0) == 0) {
-        std::size_t idx = 0;
-        if (!ParseIndex(spec.substr(4), idx)) {
-            return media::MediaStatus::Error(media::MediaErrorCode::kInvalidArgument,
-                                             "invalid mic index");
-        }
-        return media::CreateMicrophoneAudioSource(idx, {}, out);
-    }
-    return media::MediaStatus::Error(media::MediaErrorCode::kInvalidArgument,
-                                     "unknown audio source: " + std::string(spec));
-}
 
 class NonBlockingReader {
 public:
@@ -166,13 +114,13 @@ private:
 
 int RunPublishStream(const PublishCliOptions& opts, std::atomic_bool& stop_flag) {
     std::unique_ptr<media::IVideoSource> vsrc;
-    auto st = MakeVideoSource(opts.video_spec, opts, vsrc);
+    auto st = MakeVideoSource(opts.video_spec, {opts.width, opts.height, opts.fps}, vsrc);
     if (!st.ok()) {
         PrintErr(std::string("PUBLISH_ERROR ") + media::ErrorCodeName(st.code) + " " + st.message);
         return 1;
     }
     std::unique_ptr<media::IAudioSource> asrc;
-    st = MakeAudioSource(opts.audio_spec, asrc);
+    st = MakeAudioSource(opts.audio_spec, {}, asrc);
     if (!st.ok()) {
         PrintErr(std::string("PUBLISH_ERROR ") + media::ErrorCodeName(st.code) + " " + st.message);
         return 1;

@@ -4,12 +4,14 @@
 #include "livemesh/media/sources.hpp"
 
 #include <gtest/gtest.h>
+#include <windows.h>
 
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -84,6 +86,186 @@ private:
     std::atomic<bool> stop_{true};
     std::thread worker_;
 };
+
+TEST(ClientRtcMediaDeviceTest, FramePoolRecyclesAcrossConcurrentAcquires) {
+    constexpr std::size_t capacity = 4;
+    FramePool<std::atomic<bool>> pool(capacity);
+    std::atomic<bool> double_acquire{false};
+    std::vector<std::jthread> workers;
+    for (int i = 0; i < 8; ++i) {
+        workers.emplace_back([&] {
+            for (int n = 0; n < 10000; ++n) {
+                auto* slot = pool.Acquire();
+                if (!slot) {
+                    std::this_thread::yield();
+                    continue;
+                }
+                if (slot->exchange(true, std::memory_order_relaxed)) {
+                    double_acquire.store(true, std::memory_order_relaxed);
+                    return;
+                }
+                slot->store(false, std::memory_order_relaxed);
+                pool.Release(slot);
+            }
+        });
+    }
+    workers.clear();  // Join each worker before inspecting the pool.
+    EXPECT_FALSE(double_acquire.load());
+    EXPECT_EQ(pool.in_use(), 0U);
+    std::vector<std::atomic<bool>*> slots;
+    for (std::size_t n = 0; n < capacity; ++n) {
+        auto* slot = pool.Acquire();
+        ASSERT_NE(slot, nullptr);
+        EXPECT_FALSE(slot->exchange(true));
+        slots.push_back(slot);
+    }
+    EXPECT_EQ(pool.Acquire(), nullptr);
+    for (auto* slot : slots) pool.Release(slot);
+    EXPECT_EQ(pool.in_use(), 0U);
+}
+
+TEST(ClientRtcMediaDeviceTest, HeadlessRenderPooledConsumesFrame) {
+    FramePool<VideoFrame> pool(1);
+    HeadlessVideoRenderer renderer;
+    ASSERT_TRUE(renderer.Start().ok());
+
+    auto* frame = pool.Acquire();
+    ASSERT_NE(frame, nullptr);
+    frame->data = {1};
+    frame->pts_us = 123;
+    CopySourceTag(frame->source_tag, "rtc:test");
+    EXPECT_TRUE(renderer.RenderPooled(frame, pool, {}));
+
+    const auto counters = renderer.GetRenderCounters();
+    EXPECT_EQ(counters.presented, 1U);
+    EXPECT_EQ(counters.discarded, 0U);
+    EXPECT_NE(counters.first_presentation, std::chrono::steady_clock::time_point{});
+    EXPECT_EQ(renderer.last_pts_us(), 123);
+    EXPECT_EQ(renderer.last_source_tag(), "rtc:test");
+    EXPECT_TRUE(renderer.last_non_zero());
+    EXPECT_EQ(pool.in_use(), 0U);
+}
+
+TEST(ClientRtcMediaDeviceTest, DefaultRenderPooledReleasesOnError) {
+    class FailingRenderer final : public IVideoRenderer {
+    public:
+        MediaStatus Start() override { return MediaStatus::Ok(); }
+        void Render(const VideoFrame&, const PreviewStats&) override {
+            throw std::runtime_error("render failed");
+        }
+        void Stop() override {}
+    };
+    FramePool<VideoFrame> pool(1);
+    FailingRenderer renderer;
+    auto* frame = pool.Acquire();
+    ASSERT_NE(frame, nullptr);
+    EXPECT_THROW(renderer.RenderPooled(frame, pool, {}), std::runtime_error);
+    EXPECT_EQ(pool.in_use(), 0U);
+}
+
+TEST(ClientRtcMediaDeviceTest, Win32RenderPooledKeepsLatestAndReleasesOnStopAndRestart) {
+    FramePool<VideoFrame> pool(4, [](VideoFrame& frame) {
+        frame.width = 2;
+        frame.height = 2;
+        frame.stride = 8;
+        frame.data.resize(16, 0xFF);
+    });
+    auto renderer = CreateWin32PreviewRenderer("LiveMesh pooled render test");
+
+    auto* before_start = pool.Acquire();
+    ASSERT_NE(before_start, nullptr);
+    EXPECT_FALSE(renderer->RenderPooled(before_start, pool, {}));
+    EXPECT_EQ(pool.in_use(), 0U);
+
+    for (int cycle = 0; cycle < 2; ++cycle) {
+        const auto status = renderer->Start();
+        ASSERT_TRUE(status.ok()) << status.message;
+        EXPECT_FALSE(renderer->IsClosed());
+        auto* truncated = pool.Acquire();
+        ASSERT_NE(truncated, nullptr);
+        truncated->data.pop_back();
+        EXPECT_FALSE(renderer->RenderPooled(truncated, pool, {}));
+        EXPECT_EQ(pool.in_use(), 0U);
+        for (int i = 0; i < 256; ++i) {
+            auto* frame = pool.Acquire();
+            ASSERT_NE(frame, nullptr);
+            frame->data.resize(16, 0xFF);
+            EXPECT_TRUE(renderer->RenderPooled(frame, pool, {}));
+            EXPECT_GE(pool.in_use(), 1U);
+            EXPECT_LE(pool.in_use(), 2U);
+        }
+        renderer->Stop();
+        EXPECT_TRUE(renderer->IsClosed());
+        EXPECT_EQ(pool.in_use(), 0U);
+        const auto counters = renderer->GetRenderCounters();
+        EXPECT_EQ(counters.presented + counters.discarded, 256U);
+        EXPECT_EQ(counters.presented == 0, counters.first_presentation == std::chrono::steady_clock::time_point{});
+    }
+}
+
+TEST(ClientRtcMediaDeviceTest, Win32WindowCloseReturnsFrameAndRejectsLateFrames) {
+    FramePool<VideoFrame> pool(2, [](VideoFrame& frame) {
+        frame.width = 1;
+        frame.height = 1;
+        frame.stride = 4;
+        frame.data.resize(4, 0xFF);
+    });
+    const auto title = "LiveMesh pooled close test " + std::to_string(GetCurrentProcessId());
+    auto renderer = CreateWin32PreviewRenderer(title);
+    const auto status = renderer->Start();
+    ASSERT_TRUE(status.ok()) << status.message;
+    const HWND window = FindWindowA(nullptr, title.c_str());
+    ASSERT_NE(window, nullptr);
+    DWORD owner = 0;
+    ASSERT_NE(GetWindowThreadProcessId(window, &owner), 0U);
+    ASSERT_EQ(owner, GetCurrentProcessId());
+
+    auto* frame = pool.Acquire();
+    ASSERT_NE(frame, nullptr);
+    EXPECT_TRUE(renderer->RenderPooled(frame, pool, {}));
+    ASSERT_EQ(pool.in_use(), 1U);
+    const LRESULT closed = SendMessageTimeoutW(window, WM_CLOSE, 0, 0, SMTO_ABORTIFHUNG, 3000, nullptr);
+    // DestroyWindow can invalidate the HWND before SendMessageTimeoutW returns.
+    ASSERT_TRUE(closed != 0 || !IsWindow(window));
+    EXPECT_TRUE(renderer->IsClosed());
+    EXPECT_EQ(pool.in_use(), 0U);
+
+    frame = pool.Acquire();
+    ASSERT_NE(frame, nullptr);
+    EXPECT_FALSE(renderer->RenderPooled(frame, pool, {}));
+    EXPECT_EQ(pool.in_use(), 0U);
+    renderer.reset();  // Joins even after the window closes itself.
+}
+
+TEST(ClientRtcMediaDeviceTest, CameraLimitsApplyToNegotiatedDimensionsOnlyWhenRequested) {
+    const VideoSourceConfig legacy;
+    EXPECT_TRUE(legacy.AcceptsCameraDimensions(2049, 1081));
+    EXPECT_FALSE(legacy.AcceptsCameraDimensions(0, 480));
+
+    const VideoSourceConfig rtc{640, 360, 30, 1920, 1080, true};
+    EXPECT_TRUE(rtc.AcceptsCameraDimensions(1280, 720));
+    EXPECT_TRUE(rtc.AcceptsCameraDimensions(1920, 1080));
+    EXPECT_FALSE(rtc.AcceptsCameraDimensions(1922, 720));
+    EXPECT_FALSE(rtc.AcceptsCameraDimensions(1280, 1082));
+    EXPECT_FALSE(rtc.AcceptsCameraDimensions(641, 480));
+    EXPECT_FALSE(rtc.AcceptsCameraDimensions(640, 481));
+}
+
+TEST(ClientRtcMediaDeviceTest, WasapiRequestedFormatIsOptInAndRejectsInvalidInput) {
+    EXPECT_FALSE(AudioSourceConfig{}.use_requested_format);
+    std::unique_ptr<IAudioSource> source;
+    EXPECT_EQ(CreateMicrophoneAudioSource(0, {0, 2, 20, true}, source).code,
+              MediaErrorCode::kInvalidArgument);
+    EXPECT_EQ(CreateMicrophoneAudioSource(0, {48000, 0, 20, true}, source).code,
+              MediaErrorCode::kInvalidArgument);
+    EXPECT_EQ(source, nullptr);
+
+    auto monitor = CreateWasapiAudioMonitor(true);
+    EXPECT_EQ(monitor->Start(0, 2).code, MediaErrorCode::kInvalidArgument);
+    EXPECT_EQ(monitor->Start(48000, 0).code, MediaErrorCode::kInvalidArgument);
+    EXPECT_EQ(monitor->Start(48000, 65536).code, MediaErrorCode::kInvalidArgument);
+    monitor->Stop();
+}
 
 // AC-97: Synthetic video & audio generation + monotonic shared clock PTS.
 TEST(ClientLocalPreviewTest, SyntheticSourcesAndMonotonicPtsAC97) {

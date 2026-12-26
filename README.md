@@ -311,7 +311,36 @@ E:/Cache/Build/live-mesh/out/livemesh.exe -listen 127.0.0.1:8787
 - 观看：`RequestWatch` / `RenewWatch` 生成 10 分钟有效的 `watch` 票据并私发带票据的 HTTP-FLV URL；换发时先签发新票据再撤销旧票据。
 - 撤权：`RevokeWatch` 撤销单个观看票据，仅断开目标观众；关播派发单个 `RevokeLive`，撤销本场发布票据与全部观看票据并由 StreamRelay 主动断开对应连接，按上游结果回 `Revoked` / `RevokeDenied`。批次内票据逐张尝试，单张失败不跳过其余；未全部确认回报 `RevokeDenied` 并在内存保留失败票据的待重试记录，由适配器按固定间隔（默认 1 秒）在票据有效期内重试，成功或到期后移除，重试不改变已记录的操作结果。重复撤权会连同待重试票据一起重试，未确认前仍回报 `RevokeDenied`；待重试记录不持久化，进程重启后未撤销票据依赖自身 TTL 过期。客户端 HTTP-FLV 播放器收到 `401`/`403` 时停止自动重连并输出 `PLAY_AUTH_FAILED`。
 - RTC 麦位：未配置 `--rtc-url` 时不支持（`MicDenied`）；配置 `--rtc-url rtc://127.0.0.1:<rtc-port>`（或 `LIVEMESH_RTC_URL`）并具备控制面后，`streamrelay` 适配器为同一麦位登记两枚独立票据。按 [C4.2 前置规格](openspec/specs/rtc-subscription-access/spec.md)，确认 `ACTIVE` 后只有获批嘉宾收到 `MicUpdated.access`（`{"publish_url":"..."}`），只有主播收到 `MicUpdated.subscribe_access`（`{"listen_url":"..."}`）。普通观众只能看到公开席位。下麦或关播撤销两票；主播暂离取消未投递订阅，已发票据不单独撤销，最迟自签发起 15 分钟过期。主播回房只收到席位与管理状态，不自动恢复订阅。
-- 升级：Protobuf v1 新增字段 4，原字段 3 的真实 RTC JSON 不再含 `listen_url`。使用同批构建的后台和客户端，旧版双 URL 取值方式不再适用；StreamRelay 接口与数据库不变。Windows 客户端目前只交付 RTC 授权事件，不自动收发 RTC 音视频。未提供控制参数时保留无鉴权隔离单路行为；`mock` 仍只给嘉宾模拟接入。终端输出的单路媒体 URL 不含查询参数，RTC 接入、票据与控制令牌不进入日志。
+- 升级：Protobuf v1 新增字段 4，原字段 3 的真实 RTC JSON 不再含 `listen_url`。使用同批构建的后台和客户端，旧版双 URL 取值方式不再适用；StreamRelay 接口与数据库不变。Windows 客户端默认只处理 RTC 授权事件；显式 `--auto-rtc` 才启用收发。未提供控制参数时保留无鉴权隔离单路行为；`mock` 仍只给嘉宾模拟接入。终端输出的单路媒体 URL 不含查询参数，RTC 接入、票据与控制令牌不进入日志。
+
+### C4.2 双 Windows 客户端单嘉宾连麦
+
+C4.2 已于 2026-12-26 验收，见[现行规格](openspec/specs/client-rtc-media/spec.md)与[验收记录](openspec/changes/archive/2026-12-26-add-client-rtc-media/tasks.md)。本阶段不含多麦位或双向 RTC。主播用 RTMP 正常开播，嘉宾保持 HTTP-FLV 观看；获批后额外从嘉宾发布 H.264/AAC RTP 到 StreamRelay，主播在独立窗口订阅。Go、Protobuf 与 StreamRelay 不需升级协议，本轮使用含 C4.0 的 StreamRelay `c68c8f3`。RTC 票据和媒体均为明文，只在本机可信回环联调，不向公网开放。
+
+**合成源自动验证**　按[一键脚本](#本机一键开发与集成测试脚本)准备 WSL 构建后，从仓库根运行：
+
+```powershell
+pwsh -NoProfile -File scripts/itest.ps1 -Tags rtc_it -Run AC158 -VerboseGo
+```
+
+用独立 PG、Go 和 StreamRelay 启动两个新构建的 Windows 客户端，不需要实机设备或脚本媒体对端。通过同一套 `rtc_it` 起旧用例，可另外核对真实转发、旧票拒绝和撤权重试。
+
+**实机验证（AC-159）**　按上节配置回环媒体控制面与 `--rtc-url`，StreamRelay 开启 `--rtc-port`。Windows 与 WSL 须互通回环 UDP，不修改防火墙或向局域网/公网开放端口。用 `--list-devices` 获取设备索引。按正常登录流程在不同终端各自输入临时凭据，从仓库根运行（端口非默认时给两端传实际 `--endpoint`）：
+
+```powershell
+# A 主播：保持合成源 RTMP；显式开启来宾音频输出
+E:/Cache/Build/live-mesh/client/live_mesh_client.exe --auto-access --auto-rtc --video synthetic --audio synthetic --monitor on
+# B 嘉宾：保留 HTTP-FLV；使用实际设备，不开本地回放
+E:/Cache/Build/live-mesh/client/live_mesh_client.exe --auto-access --auto-rtc --video camera:0 --audio mic:0
+```
+
+1. A、B 分别 `join 1001`。A 输入 `start`，等当前场次进入 `LIVE`、B 播放正常。
+2. B 输入 `mic-apply <live_id>`，A 输入 `mic-approve <live_id> <application_id>`。A 用耳机听 B 说话，并在 `LiveMesh RTC Guest` 窗口确认摄像头动作。摄像头拍计时器，与 A 显示的时间对照，记录估算的单向视频延迟，不保存媒体。
+3. B 输入 `mic-leave <live_id> <application_id>`；确认两端 `RTC_STOP`，`vpool=0 apool=0`，且 B 的 `PLAY_STATS` 帧计数仍增长。再次申请与审批，验证摄像头/麦克风能重开、A 再次见画闻声。最后 A `stop <live_id>`，双方 `quit`。
+
+`--auto-rtc` 默认关闭，独立于 `--auto-access`。`--headless` 使用无头渲染；没有 `--monitor on` 不向设备放音。`RTC_READY` 只表示 UDP 就绪；`RTC_STATS` 的 `vren`/`fps` 按无头渲染或 Win32 新帧绘制计数；启动时间按本端收到私发授权到首帧/PCM 计算，不是媒体单向延迟。`vgap`、`agap` 是观察到的分轨 RTP 序号缺口，`drop` 是本地资源不足、发送失败或渲染丢弃；`RTC_STOP` 只表示本地已停止，不证明上游已撤权。主播回房不重听旧流。合成源计数不替代实机听音。
+
+### 普通会话客户端
 
 **终端二 · Windows 客户端**　完成上面的 CMake 构建后，输入和 A 相同的测试值。
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "livemesh/media/frame_pool.hpp"
 #include "livemesh/media/types.hpp"
 
 #include <atomic>
@@ -37,11 +38,31 @@ struct PreviewStats {
     std::uint64_t audio_pool_misses = 0;
 };
 
+struct RenderCounters {
+    std::uint64_t presented = 0;
+    std::uint64_t discarded = 0;  // accepted frames that were never presented
+    std::chrono::steady_clock::time_point first_presentation{};
+};
+
 class IVideoRenderer {
 public:
     virtual ~IVideoRenderer() = default;
     virtual MediaStatus Start() = 0;
     virtual void Render(const VideoFrame& frame, const PreviewStats& stats) = 0;
+
+    // Consumes a frame acquired from pool, even if rejected. The caller must not
+    // access or release it again. The pool must outlive the renderer. Returns
+    // true when rendered or queued; a queued frame can be replaced before paint.
+    virtual bool RenderPooled(VideoFrame* frame, FramePool<VideoFrame>& pool,
+                              const PreviewStats& stats) {
+        const auto release = [&pool](VideoFrame* owned) { pool.Release(owned); };
+        const std::unique_ptr<VideoFrame, decltype(release)> owned(frame, release);
+        if (!owned || IsClosed()) return false;
+        Render(*owned, stats);
+        return true;
+    }
+
+    virtual RenderCounters GetRenderCounters() const { return {}; }
     virtual bool IsClosed() const { return false; }
     virtual void Stop() = 0;
 };
@@ -49,6 +70,8 @@ public:
 class HeadlessVideoRenderer final : public IVideoRenderer {
 public:
     MediaStatus Start() override {
+        std::lock_guard<std::mutex> lock(mu_);
+        counters_ = {};
         closed_.store(false, std::memory_order_release);
         return MediaStatus::Ok();
     }
@@ -59,7 +82,7 @@ public:
             std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
         }
         std::lock_guard<std::mutex> lock(mu_);
-        ++rendered_count_;
+        if (++counters_.presented == 1) counters_.first_presentation = std::chrono::steady_clock::now();
         last_pts_us_ = frame.pts_us;
         last_width_ = frame.width;
         last_height_ = frame.height;
@@ -74,15 +97,16 @@ public:
         }
     }
 
+    bool IsClosed() const override { return closed_.load(std::memory_order_acquire); }
     void Stop() override { closed_.store(true, std::memory_order_release); }
 
     void SetArtificialDelayMs(std::uint32_t delay_ms) {
         artificial_delay_ms_.store(delay_ms, std::memory_order_release);
     }
 
-    std::uint64_t rendered_count() const {
+    RenderCounters GetRenderCounters() const override {
         std::lock_guard<std::mutex> lock(mu_);
-        return rendered_count_;
+        return counters_;
     }
 
     std::int64_t last_pts_us() const {
@@ -102,14 +126,14 @@ public:
 
 private:
     mutable std::mutex mu_;
-    std::uint64_t rendered_count_ = 0;
+    RenderCounters counters_;
     std::int64_t last_pts_us_ = 0;
     std::uint32_t last_width_ = 0;
     std::uint32_t last_height_ = 0;
     std::string last_source_tag_;
     bool last_non_zero_ = false;
     std::atomic<std::uint32_t> artificial_delay_ms_{0};
-    std::atomic<bool> closed_{false};
+    std::atomic<bool> closed_{true};
 };
 
 std::unique_ptr<IVideoRenderer> CreateWin32PreviewRenderer(

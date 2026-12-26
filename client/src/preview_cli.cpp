@@ -1,6 +1,7 @@
 #include "preview_cli.hpp"
 
 #include "console.hpp"
+#include "media_source_options.hpp"
 #include "livemesh/media/preview_controller.hpp"
 #include "livemesh/media/renderer.hpp"
 #include "livemesh/media/sources.hpp"
@@ -8,7 +9,6 @@
 #include <windows.h>
 
 #include <algorithm>
-#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -65,62 +65,6 @@ void PrintErr(std::string_view utf8_line) {
         }
     }
     std::cerr << utf8_line << std::endl;
-}
-
-bool ParseIndex(std::string_view text, std::size_t& out) {
-    if (text.empty()) return false;
-    auto [ptr, ec] = std::from_chars(text.data(), text.data() + text.size(), out);
-    return ec == std::errc{} && ptr == text.data() + text.size();
-}
-
-media::MediaStatus MakeVideoSource(std::string_view spec,
-                                   std::unique_ptr<media::IVideoSource>& out) {
-    out.reset();
-    if (spec == "none") {
-        return media::MediaStatus::Ok();
-    }
-    if (spec == "synthetic") {
-        out = media::CreateSyntheticVideoSource();
-        return media::MediaStatus::Ok();
-    }
-    if (spec == "camera") {
-        return media::CreateCameraVideoSource(0, {}, out);
-    }
-    if (spec.rfind("camera:", 0) == 0) {
-        std::size_t idx = 0;
-        if (!ParseIndex(spec.substr(7), idx)) {
-            return media::MediaStatus::Error(media::MediaErrorCode::kInvalidArgument,
-                                             "invalid camera index");
-        }
-        return media::CreateCameraVideoSource(idx, {}, out);
-    }
-    return media::MediaStatus::Error(media::MediaErrorCode::kInvalidArgument,
-                                     "unknown video source: " + std::string(spec));
-}
-
-media::MediaStatus MakeAudioSource(std::string_view spec,
-                                   std::unique_ptr<media::IAudioSource>& out) {
-    out.reset();
-    if (spec == "none") {
-        return media::MediaStatus::Ok();
-    }
-    if (spec == "synthetic") {
-        out = media::CreateSyntheticAudioSource();
-        return media::MediaStatus::Ok();
-    }
-    if (spec == "mic") {
-        return media::CreateMicrophoneAudioSource(0, {}, out);
-    }
-    if (spec.rfind("mic:", 0) == 0) {
-        std::size_t idx = 0;
-        if (!ParseIndex(spec.substr(4), idx)) {
-            return media::MediaStatus::Error(media::MediaErrorCode::kInvalidArgument,
-                                             "invalid mic index");
-        }
-        return media::CreateMicrophoneAudioSource(idx, {}, out);
-    }
-    return media::MediaStatus::Error(media::MediaErrorCode::kInvalidArgument,
-                                     "unknown audio source: " + std::string(spec));
 }
 
 void PrintDevices() {
@@ -256,14 +200,14 @@ int RunLocalPreview(const PreviewCliOptions& opts, std::atomic_bool& stop_flag) 
     }
 
     std::unique_ptr<media::IVideoSource> vsrc;
-    auto st = MakeVideoSource(opts.video_spec, vsrc);
+    auto st = MakeVideoSource(opts.video_spec, {}, vsrc);
     if (!st.ok()) {
         PrintErr(std::string("PREVIEW_ERROR ") + media::ErrorCodeName(st.code) + " " + st.message);
         return 1;
     }
 
     std::unique_ptr<media::IAudioSource> asrc;
-    st = MakeAudioSource(opts.audio_spec, asrc);
+    st = MakeAudioSource(opts.audio_spec, {}, asrc);
     if (!st.ok()) {
         PrintErr(std::string("PREVIEW_ERROR ") + media::ErrorCodeName(st.code) + " " + st.message);
         return 1;
@@ -331,7 +275,7 @@ int RunLocalPreview(const PreviewCliOptions& opts, std::atomic_bool& stop_flag) 
                     std::string spec;
                     iss >> spec;
                     std::unique_ptr<media::IVideoSource> next_v;
-                    const auto vst = MakeVideoSource(spec, next_v);
+                    const auto vst = MakeVideoSource(spec, {}, next_v);
                     if (!vst.ok()) {
                         PrintOut(std::string("PREVIEW_ERROR ") + media::ErrorCodeName(vst.code) +
                                  " " + vst.message);
@@ -348,7 +292,7 @@ int RunLocalPreview(const PreviewCliOptions& opts, std::atomic_bool& stop_flag) 
                     std::string spec;
                     iss >> spec;
                     std::unique_ptr<media::IAudioSource> next_a;
-                    const auto ast = MakeAudioSource(spec, next_a);
+                    const auto ast = MakeAudioSource(spec, {}, next_a);
                     if (!ast.ok()) {
                         PrintOut(std::string("PREVIEW_ERROR ") + media::ErrorCodeName(ast.code) +
                                  " " + ast.message);
@@ -367,8 +311,8 @@ int RunLocalPreview(const PreviewCliOptions& opts, std::atomic_bool& stop_flag) 
                 } else if (cmd == "start") {
                     std::unique_ptr<media::IVideoSource> nv;
                     std::unique_ptr<media::IAudioSource> na;
-                    MakeVideoSource(opts.video_spec, nv);
-                    MakeAudioSource(opts.audio_spec, na);
+                    MakeVideoSource(opts.video_spec, {}, nv);
+                    MakeAudioSource(opts.audio_spec, {}, na);
                     const auto rst = ctrl.Start(std::move(nv), std::move(na));
                     if (!rst.ok()) {
                         PrintOut(std::string("PREVIEW_ERROR ") + media::ErrorCodeName(rst.code) +

@@ -32,25 +32,25 @@ H264PacketizeStatus H264Packetizer::Packetize(
     std::span<const std::span<const std::uint8_t>> nalus,
     std::uint32_t timestamp,
     std::vector<std::vector<std::uint8_t>>& out_packets) {
-    if (config_.mtu < kMinH264RtpMtuBytes) {
-        out_packets.clear();
-        return H264PacketizeStatus::InvalidConfig;
-    }
-    if (nalus.empty()) {
-        out_packets.clear();
-        return H264PacketizeStatus::EmptyAccessUnit;
-    }
+    std::size_t used = 0;
+    const auto status = Packetize(nalus, timestamp, out_packets, used);
+    out_packets.resize(used);
+    return status;
+}
+
+H264PacketizeStatus H264Packetizer::Packetize(
+    std::span<const std::span<const std::uint8_t>> nalus, std::uint32_t timestamp,
+    std::vector<std::vector<std::uint8_t>>& out_packets, std::size_t& used) {
+    used = 0;
+    if (config_.mtu < kMinH264RtpMtuBytes) return H264PacketizeStatus::InvalidConfig;
+    if (nalus.empty()) return H264PacketizeStatus::EmptyAccessUnit;
     for (const auto nalu : nalus) {
-        if (!IsValidNalu(nalu)) {
-            out_packets.clear();
-            return H264PacketizeStatus::InvalidNalu;
-        }
+        if (!IsValidNalu(nalu)) return H264PacketizeStatus::InvalidNalu;
     }
 
     const std::size_t max_single_payload = config_.mtu - kRtpFixedHeaderSize;
     const std::size_t max_fu_payload = config_.mtu - kRtpFixedHeaderSize - kRtpFuAOverhead;
     std::uint16_t seq = next_seq_;
-    std::size_t used = 0;
     auto next_buffer = [&out_packets, &used]() -> std::vector<std::uint8_t>& {
         if (used >= out_packets.size()) {
             out_packets.emplace_back();
@@ -113,13 +113,24 @@ H264PacketizeStatus H264Packetizer::Packetize(
         }
     }
 
-    out_packets.resize(used);
     next_seq_ = seq;
     return H264PacketizeStatus::Ok;
 }
 
 H264FeedStatus H264Depacketizer::Feed(std::span<const std::uint8_t> packet,
                                       H264AccessUnit& out) {
+    std::size_t used = 0;
+    const auto status = Feed(packet, compact_, used);
+    if (status == H264FeedStatus::AccessUnitReady) {
+        compact_.nalus.resize(used);
+        std::swap(out, compact_);
+    }
+    return status;
+}
+
+H264FeedStatus H264Depacketizer::Feed(std::span<const std::uint8_t> packet,
+                                     H264AccessUnit& out, std::size_t& used) {
+    used = 0;
     if (packet.size() > kMaxIncomingRtpPacketBytes) {
         stats_.packets_rejected++;
         return H264FeedStatus::Rejected;
@@ -167,10 +178,10 @@ H264FeedStatus H264Depacketizer::Feed(std::span<const std::uint8_t> packet,
                 DropBufferedAccessUnit();
             }
             ResetAccessUnitState();
-            StartAccessUnit(header.timestamp, header.sequence_number);
+            StartAccessUnit(header.timestamp);
         }
     } else {
-        StartAccessUnit(header.timestamp, header.sequence_number);
+        StartAccessUnit(header.timestamp);
     }
 
     if (!has_base_seq_) {
@@ -242,9 +253,9 @@ H264FeedStatus H264Depacketizer::Feed(std::span<const std::uint8_t> packet,
     while (pos < packet_count_ && packets_[pos].offset < offset) {
         ++pos;
     }
-    for (std::size_t i = packet_count_; i > pos; --i) {
-        packets_[i] = std::move(packets_[i - 1]);
-    }
+    // Move the spare slot to the insertion point without destroying its buffer.
+    std::rotate(packets_.begin() + pos, packets_.begin() + packet_count_,
+                packets_.begin() + packet_count_ + 1);
     PacketEntry& entry = packets_[pos];
     entry.offset = offset;
     entry.sequence_number = header.sequence_number;
@@ -253,7 +264,7 @@ H264FeedStatus H264Depacketizer::Feed(std::span<const std::uint8_t> packet,
     ++packet_count_;
     stats_.packets_accepted++;
 
-    return TryEmitAccessUnit(out) ? H264FeedStatus::AccessUnitReady : H264FeedStatus::Ok;
+    return TryEmitAccessUnit(out, used) ? H264FeedStatus::AccessUnitReady : H264FeedStatus::Ok;
 }
 
 void H264Depacketizer::Reset() noexcept {
@@ -262,7 +273,7 @@ void H264Depacketizer::Reset() noexcept {
     ssrc_ = 0;
     ResetAccessUnitState();
     packets_.clear();
-    assembled_.clear();
+    compact_ = {};
     need_keyframe_ = true;
     has_last_seq_ = false;
     last_seq_ = 0;
@@ -298,6 +309,7 @@ void H264Depacketizer::DropBufferedAccessUnit() noexcept {
         if (span > packet_count_) {
             stats_.packets_lost += span - packet_count_;
         }
+        AccountPrefixGap();
         bool marker_seen = false;
         for (std::size_t i = 0; i < packet_count_; ++i) {
             marker_seen = marker_seen || packets_[i].marker;
@@ -315,26 +327,27 @@ void H264Depacketizer::DropBufferedAccessUnit() noexcept {
     au_state_ = AuState::kNone;
 }
 
-void H264Depacketizer::StartAccessUnit(std::uint32_t timestamp,
-                                       std::uint16_t sequence_number) noexcept {
+void H264Depacketizer::StartAccessUnit(std::uint32_t timestamp) noexcept {
     au_state_ = AuState::kBuffering;
     au_timestamp_ = timestamp;
     has_base_seq_ = false;
     au_base_seq_ = 0;
     packet_count_ = 0;
-    if (has_last_seq_) {
-        const std::int16_t diff = static_cast<std::int16_t>(
-            static_cast<std::uint16_t>(sequence_number - static_cast<std::uint16_t>(last_seq_ + 1)));
-        if (diff != 0) {
-            if (diff > 0) {
-                stats_.packets_lost += static_cast<std::uint64_t>(diff);
-            }
-            need_keyframe_ = true;
-        }
+}
+
+std::int16_t H264Depacketizer::PrefixGap() const noexcept {
+    return has_last_seq_ ? static_cast<std::int16_t>(
+        static_cast<std::uint16_t>(packets_[0].sequence_number - static_cast<std::uint16_t>(last_seq_ + 1))) : 0;
+}
+
+void H264Depacketizer::AccountPrefixGap() noexcept {
+    if (const auto gap = PrefixGap(); gap > 0) {
+        stats_.packets_lost += static_cast<std::uint64_t>(gap);
+        need_keyframe_ = true;
     }
 }
 
-bool H264Depacketizer::TryEmitAccessUnit(H264AccessUnit& out) {
+bool H264Depacketizer::TryEmitAccessUnit(H264AccessUnit& out, std::size_t& used) {
     if (au_state_ != AuState::kBuffering || packet_count_ == 0) {
         return false;
     }
@@ -373,11 +386,12 @@ bool H264Depacketizer::TryEmitAccessUnit(H264AccessUnit& out) {
     std::size_t nalu_count = 0;
     bool in_fu = false;
     std::uint8_t fu_type = 0;
-    auto next_nalu = [this, &nalu_count]() -> std::vector<std::uint8_t>& {
-        if (nalu_count >= assembled_.size()) {
-            assembled_.emplace_back();
+    auto& assembled = out.nalus;
+    auto next_nalu = [&assembled, &nalu_count]() -> std::vector<std::uint8_t>& {
+        if (nalu_count >= assembled.size()) {
+            assembled.emplace_back();
         }
-        auto& nalu = assembled_[nalu_count];
+        auto& nalu = assembled[nalu_count];
         nalu.clear();
         return nalu;
     };
@@ -419,7 +433,7 @@ bool H264Depacketizer::TryEmitAccessUnit(H264AccessUnit& out) {
                 ok = false;
                 break;
             }
-            auto& nalu = assembled_[nalu_count];
+            auto& nalu = assembled[nalu_count];
             nalu.insert(nalu.end(), payload.begin() + 2, payload.end());
             if (end) {
                 ++nalu_count;
@@ -440,7 +454,7 @@ bool H264Depacketizer::TryEmitAccessUnit(H264AccessUnit& out) {
     bool has_sps = false;
     bool has_pps = false;
     for (std::size_t i = 0; i < nalu_count; ++i) {
-        const auto& nalu = assembled_[i];
+        const auto& nalu = assembled[i];
         if (nalu.empty()) {
             continue;
         }
@@ -459,6 +473,14 @@ bool H264Depacketizer::TryEmitAccessUnit(H264AccessUnit& out) {
         }
     }
 
+    const auto gap = PrefixGap();
+    // A sequence gap can hide the first slice even if the received suffix is
+    // contiguous and marked. A fresh in-band SPS/PPS/IDR is the one safe restart
+    // after a whole-AU gap; otherwise wait for the missing prefix or next AU.
+    const bool restart = keyframe && has_sps && has_pps &&
+                         (assembled.front().front() & 0x1f) == kNaluTypeSps;
+    if (gap < 0 || (gap > 0 && !restart && !need_keyframe_)) return false;
+    AccountPrefixGap();
     last_seq_ = SequenceFromOffset(au_base_seq_, max_offset);
     has_last_seq_ = true;
     if (need_keyframe_ && !keyframe) {
@@ -467,8 +489,7 @@ bool H264Depacketizer::TryEmitAccessUnit(H264AccessUnit& out) {
         return false;
     }
 
-    assembled_.resize(nalu_count);
-    out.nalus.swap(assembled_);
+    used = nalu_count;
     out.timestamp = au_timestamp_;
     out.ssrc = ssrc_;
     out.keyframe = keyframe;

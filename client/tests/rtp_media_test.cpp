@@ -454,6 +454,31 @@ TEST(RtpMediaH264Loss, MissingFragmentOrMarkerDropsWholeAccessUnitUntilKeyframe)
     EXPECT_EQ(depacketizer.Stats().access_units_emitted, 2u);
 }
 
+TEST(RtpMediaH264Loss, MissingFirstSliceDoesNotEmitPartialIdrAC156) {
+    const auto sps = MakeNalu(0x67, 8, 1);
+    const auto pps = MakeNalu(0x68, 4, 2);
+    const auto idr1 = MakeNalu(0x65, 16, 3);
+    const auto idr2 = MakeNalu(0x65, 16, 4);
+    H264Packetizer sender({1, 100, 1200});
+    std::vector<std::vector<std::uint8_t>> good, incomplete, later;
+    ASSERT_EQ(sender.Packetize(Views({sps, pps, idr1, idr2}), 3000, good), H264PacketizeStatus::Ok);
+    ASSERT_EQ(sender.Packetize(Views({idr1, idr2}), 6000, incomplete), H264PacketizeStatus::Ok);
+    ASSERT_EQ(sender.Packetize(Views({sps, pps, idr1, idr2}), 9000, later), H264PacketizeStatus::Ok);
+    ASSERT_EQ(incomplete.size(), 2u);
+    H264Depacketizer receiver;
+    H264AccessUnit out;
+    std::size_t used = 0;
+    for (const auto& packet : good) receiver.Feed(packet, out, used);
+    ASSERT_EQ(used, good.size());
+    EXPECT_EQ(receiver.Feed(incomplete.back(), out, used), H264FeedStatus::Ok);
+    EXPECT_EQ(used, 0u);
+    for (const auto& packet : later) receiver.Feed(packet, out, used);
+    EXPECT_EQ(used, later.size());
+    EXPECT_EQ(receiver.Stats().access_units_emitted, 2u);
+    EXPECT_EQ(receiver.Stats().access_units_dropped_incomplete, 1u);
+    EXPECT_EQ(receiver.Stats().packets_lost, 1u);
+}
+
 TEST(RtpMediaH264Reject, HeaderLevelRejectsDoNotChangeAccessUnitState) {
     constexpr std::uint32_t kSsrc = 0x33445566;
     constexpr std::uint32_t kTs = 7000;
@@ -849,4 +874,31 @@ TEST(RtpMediaAac, DuplicateGapLateWrapAndSsrcChange) {
     EXPECT_EQ(depacketizer.Stats().ssrc_changes, 1u);
 }
 
+TEST(RtpMediaH264Framing, PacketAndNaluSlotsSurviveSmallerAccessUnitAC156) {
+    const auto sps = MakeNalu(0x67, 12, 1);
+    const auto pps = MakeNalu(0x68, 7, 2);
+    const auto idr = MakeNalu(0x65, 200, 3);
+    const auto delta = MakeNalu(0x61, 16, 4);
+    H264Packetizer encoder({12, 1, 64});
+    H264Depacketizer decoder;
+    H264AccessUnit out;
+    std::vector<std::vector<std::uint8_t>> slots;
+    std::size_t used = 0;
+    std::size_t nalus = 0;
+    ASSERT_EQ(encoder.Packetize(Views({sps, pps, idr}), 0, slots, used), H264PacketizeStatus::Ok);
+    ASSERT_GT(used, 3u);
+    for (std::size_t i = 0; i < used; ++i) decoder.Feed(slots[i], out, nalus);
+    ASSERT_EQ(nalus, 3u);
+    const auto* packet_slot = slots[3].data();
+    const auto* nalu_slot = out.nalus[2].data();
+    ASSERT_EQ(encoder.Packetize(Views({delta}), 3000, slots, used), H264PacketizeStatus::Ok);
+    EXPECT_EQ(used, 1u);
+    ASSERT_GT(slots.size(), 3u);
+    EXPECT_EQ(slots[3].data(), packet_slot);
+    ASSERT_EQ(decoder.Feed(slots[0], out, nalus), H264FeedStatus::AccessUnitReady);
+    EXPECT_EQ(nalus, 1u);
+    ASSERT_GE(out.nalus.size(), 3u);
+    EXPECT_EQ(out.nalus[0], delta);
+    EXPECT_EQ(out.nalus[2].data(), nalu_slot);
+}
 }  // namespace

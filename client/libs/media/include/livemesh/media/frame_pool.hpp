@@ -20,7 +20,7 @@ public:
     using InitFn = std::function<void(T&)>;
 
     explicit FramePool(std::size_t capacity, InitFn init_fn = nullptr)
-        : capacity_(capacity), slots_(capacity), next_(capacity, kNullIndex) {
+        : capacity_(capacity), slots_(capacity), next_(capacity) {
         if (capacity == 0 || capacity > 65535) {
             throw std::invalid_argument("FramePool capacity must be in [1, 65535]");
         }
@@ -28,7 +28,8 @@ public:
             if (init_fn) {
                 init_fn(slots_[i]);
             }
-            next_[i] = (i + 1 < capacity_) ? static_cast<std::uint32_t>(i + 1) : kNullIndex;
+            next_[i].store((i + 1 < capacity_) ? static_cast<std::uint32_t>(i + 1) : kNullIndex,
+                           std::memory_order_relaxed);
         }
         head_.store(Pack(0, 0), std::memory_order_release);
     }
@@ -44,7 +45,10 @@ public:
                 alloc_misses_.fetch_add(1, std::memory_order_relaxed);
                 return nullptr;
             }
-            const std::uint32_t next_idx = next_[idx];
+            // A losing concurrent Acquire may still read this link while the
+            // slot is recycled. The tagged head prevents accepting a stale link;
+            // making links atomic also prevents a data race on that read.
+            const std::uint32_t next_idx = next_[idx].load(std::memory_order_relaxed);
             const std::uint64_t new_head = Pack(next_idx, UnpackTag(old_head) + 1);
             if (head_.compare_exchange_weak(
                     old_head, new_head, std::memory_order_acq_rel, std::memory_order_acquire)) {
@@ -64,7 +68,7 @@ public:
 
         std::uint64_t old_head = head_.load(std::memory_order_acquire);
         while (true) {
-            next_[idx] = UnpackIndex(old_head);
+            next_[idx].store(UnpackIndex(old_head), std::memory_order_relaxed);
             const std::uint64_t new_head = Pack(idx, UnpackTag(old_head) + 1);
             if (head_.compare_exchange_weak(
                     old_head, new_head, std::memory_order_acq_rel, std::memory_order_acquire)) {
@@ -93,7 +97,7 @@ private:
 
     std::size_t capacity_;
     std::vector<T> slots_;
-    std::vector<std::uint32_t> next_;
+    std::vector<std::atomic<std::uint32_t>> next_;
     std::atomic<std::uint64_t> head_{0};
     std::atomic<std::size_t> in_use_{0};
     std::atomic<std::uint64_t> alloc_misses_{0};

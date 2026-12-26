@@ -3,11 +3,25 @@
 #include "livemesh/media/types.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
-#include <string>
+#include <span>
 #include <vector>
 
+namespace livemesh::media {
+template <typename T>
+class FramePool;
+}
+
 namespace livemesh::streaming {
+
+// Callbacks run synchronously and must not re-enter the same codec. Encoded
+// byte views are borrowed until return; all callback timestamps are in µs.
+// Pooled decode callbacks take ownership of each delivered slot.
+using EncodedVideoSink = std::function<void(std::span<const std::uint8_t>, std::int64_t, bool)>;
+using EncodedAudioSink = std::function<void(std::span<const std::uint8_t>, std::int64_t)>;
+using DecodedVideoSink = std::function<void(media::VideoFrame*)>;
+using DecodedAudioSink = std::function<void(media::AudioBlock*)>;
 
 struct EncodedVideoPacket {
     std::vector<std::uint8_t> avcc_data;
@@ -46,6 +60,8 @@ public:
     media::MediaStatus Open(const H264EncoderConfig& cfg);
     media::MediaStatus EncodeBgra32(const media::VideoFrame& frame,
                                     std::vector<EncodedVideoPacket>& out_packets);
+    // Each AVCC access unit excludes SPS/PPS (see avc_config_record()).
+    media::MediaStatus EncodeBgra32To(const media::VideoFrame& frame, const EncodedVideoSink& sink);
     media::MediaStatus Flush(std::vector<EncodedVideoPacket>& out_packets);
     void Close();
 
@@ -70,6 +86,12 @@ public:
                                   std::size_t avcc_size,
                                   std::int64_t pts_ms,
                                   std::vector<media::VideoFrame>& out_frames);
+    // One complete RTC access unit (no B frames), without start codes or lengths.
+    // In-band SPS/PPS are not duplicated. Reserve BGRA storage in each pool slot;
+    // an exhausted pool drops output, and undersized storage is a format error.
+    media::MediaStatus DecodeNalusTo(std::span<const std::span<const std::uint8_t>> nalus,
+                                    std::int64_t pts_us, media::FramePool<media::VideoFrame>& pool,
+                                    const DecodedVideoSink& sink);
     void Close();
     bool is_open() const;
 
@@ -89,10 +111,13 @@ public:
     media::MediaStatus Open(const AacEncoderConfig& cfg);
     media::MediaStatus EncodeFloatPcm(const media::AudioBlock& block,
                                       std::vector<EncodedAudioPacket>& out_packets);
+    media::MediaStatus EncodeFloatPcmTo(const media::AudioBlock& block, const EncodedAudioSink& sink);
     void Close();
 
     const std::vector<std::uint8_t>& audio_specific_config() const;
     bool has_config() const;
+    // True only for ASC from the negotiated MFT type, not the C3 fallback.
+    bool has_native_config() const;
 
 private:
     struct Impl;
@@ -112,6 +137,11 @@ public:
                                     std::size_t size,
                                     std::int64_t pts_ms,
                                     std::vector<media::AudioBlock>& out_blocks);
+    // One raw AAC access unit. The pool must have reserved float PCM storage.
+    // An exhausted pool drops output; undersized storage is a format error.
+    media::MediaStatus DecodeRawAacTo(std::span<const std::uint8_t> bytes, std::int64_t pts_us,
+                                     media::FramePool<media::AudioBlock>& pool,
+                                     const DecodedAudioSink& sink);
     void Close();
     bool is_open() const;
 

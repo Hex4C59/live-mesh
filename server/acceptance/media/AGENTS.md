@@ -10,6 +10,7 @@ StreamRelay 真实 RTC 麦位与 RTP 转发的双项目联调（`rtc_it`）。
 | `rtc_fixture_it_test.go` | 文件 | 管理本次联调的 StreamRelay 子进程，通过公开接口核对分开的发布/订阅接入、端点状态、旧票拒绝及日志脱敏 |
 | `rtc_streamrelay_it_test.go` | 文件 | 真实 RTMP 开播、两端分别取得麦位凭据、RTP 转发、下麦/关播撤权与重放拒绝、Windows 主播回房与管理（`AC-135`、`AC-149`～`AC-152`） |
 | `rtc_revoke_retry_it_test.go` | 文件 | 真实 StreamRelay RTC 进程加控制面故障代理，验证注入撤权失败后 `RevokeDenied`、自动重试清理、旧票据拒绝与新场次不受影响（`AC-141`） |
+| `rtc_windows_media_it_test.go` | 文件 | 两个 Windows 产品进程通过 Go + StreamRelay 验证合成音视频发布与解码、下麦后 HTTP-FLV 继续、再次授权和关播释放（`AC-158`）；不使用脚本收发媒体或提取私发接入 |
 
 ## 模块约束
 

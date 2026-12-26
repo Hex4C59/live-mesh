@@ -16,12 +16,27 @@ struct VideoSourceConfig {
     std::uint32_t width = 640;
     std::uint32_t height = 360;
     std::uint32_t fps = 30;
+    // Optional constraints on negotiated camera output; 0 means no limit.
+    std::uint32_t max_width = 0;
+    std::uint32_t max_height = 0;
+    bool require_even_dimensions = false;
+
+    constexpr bool AcceptsCameraDimensions(std::uint32_t actual_width,
+                                           std::uint32_t actual_height) const {
+        return actual_width != 0 && actual_height != 0 &&
+               (max_width == 0 || actual_width <= max_width) &&
+               (max_height == 0 || actual_height <= max_height) &&
+               (!require_even_dimensions || ((actual_width | actual_height) & 1U) == 0);
+    }
 };
 
 struct AudioSourceConfig {
     std::uint32_t sample_rate = 48000;
     std::uint32_t channels = 2;
     std::uint32_t block_ms = 20;
+    // Microphones otherwise keep the endpoint mix format. When enabled, WASAPI
+    // converts the stream to this rate and channel count in shared mode.
+    bool use_requested_format = false;
 };
 
 class IVideoSource {
@@ -71,6 +86,9 @@ MediaStatus CreateMicrophoneAudioSource(std::size_t device_index,
                                         AudioSourceConfig cfg,
                                         std::unique_ptr<IAudioSource>& out);
 
-std::unique_ptr<IAudioMonitor> CreateWasapiAudioMonitor();
+// With use_input_format, Start requests that rate/channel count and WASAPI
+// converts matching input blocks to the endpoint mix format. Otherwise the
+// existing endpoint-mix path is used. Use Start/Write/Stop on the same thread.
+std::unique_ptr<IAudioMonitor> CreateWasapiAudioMonitor(bool use_input_format = false);
 
 }  // namespace livemesh::media

@@ -33,6 +33,7 @@
 | [`2026-12-26-retry-failed-media-revocations/`](2026-12-26-retry-failed-media-revocations/AGENTS.md) | 目录 | C4.0 已验收的失败票据撤权记录与重试、批次全部尝试、重复撤权与新场次隔离归档记录（AC-133 修订，AC-136～AC-141），详见其内部 AGENTS.md |
 | [`2026-12-26-add-client-rtp-framing/`](2026-12-26-add-client-rtp-framing/AGENTS.md) | 目录 | C4.1 已验收的客户端 RTP 时钟换算、H.264 单 NALU/FU-A 打包与访问单元组帧、AAC RFC 3640 负载及乱序/缺包/畸形处理归档记录（AC-142～AC-148），详见其内部 AGENTS.md |
 | [`2026-12-26-add-host-rtc-subscription-access/`](2026-12-26-add-host-rtc-subscription-access/AGENTS.md) | 目录 | C4.2 前置已验收的主播 RTC 订阅凭据私发与隔离、释放撤权、离房不重放与客户端校验归档记录（AC-149～AC-153，AC-12/AC-132/AC-135 修订），详见其内部 AGENTS.md |
+| [`2026-12-26-add-client-rtc-media/`](2026-12-26-add-client-rtc-media/AGENTS.md) | 目录 | C4.2 双 Windows 客户端单嘉宾 RTC 音视频、合成源回归和实机验收记录（AC-154～AC-160） |
 
 ## 模块约束
 

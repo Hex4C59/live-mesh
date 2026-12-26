@@ -6,6 +6,7 @@
 #include <iomanip>
 #include <iostream>
 #include <sstream>
+#include <syncstream>
 
 namespace livemesh {
 namespace {
@@ -18,7 +19,7 @@ void Write(std::wstring_view value) {
 void Print(std::string line) {
     DWORD mode{};
     if (!GetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), &mode)) {
-        std::cout << line << std::endl;
+        std::osyncstream(std::cout) << line << std::endl;
         return;
     }
     line += "\r\n";

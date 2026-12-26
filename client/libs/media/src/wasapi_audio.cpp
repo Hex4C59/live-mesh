@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <thread>
 #include <vector>
@@ -64,9 +65,33 @@ constexpr GUID kSubFormatPcm = {
     0x00000001, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
 constexpr GUID kSubFormatIeeeFloat = {
     0x00000003, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
+constexpr DWORD kSharedPcmConversion =
+    AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+
+bool IsValidRequestedFormat(std::uint32_t rate, std::uint32_t channels) {
+    return rate != 0 && channels != 0 &&
+           channels <= (std::numeric_limits<WORD>::max)() / sizeof(float) &&
+           rate <= (std::numeric_limits<DWORD>::max)() / (channels * sizeof(float));
+}
+
+WAVEFORMATEXTENSIBLE FloatStreamFormat(std::uint32_t rate, std::uint32_t channels) {
+    WAVEFORMATEXTENSIBLE fmt{};
+    fmt.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+    fmt.Format.nChannels = static_cast<WORD>(channels);
+    fmt.Format.nSamplesPerSec = rate;
+    fmt.Format.nBlockAlign = static_cast<WORD>(channels * sizeof(float));
+    fmt.Format.nAvgBytesPerSec = rate * fmt.Format.nBlockAlign;
+    fmt.Format.wBitsPerSample = 32;
+    fmt.Format.cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
+    fmt.Samples.wValidBitsPerSample = fmt.Format.wBitsPerSample;
+    if (channels == 1) fmt.dwChannelMask = SPEAKER_FRONT_CENTER;
+    if (channels == 2) fmt.dwChannelMask = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT;
+    fmt.SubFormat = kSubFormatIeeeFloat;
+    return fmt;
+}
 
 bool IsFloatFormat(const WAVEFORMATEX* fmt) {
-    if (!fmt) return false;
+    if (!fmt || fmt->wBitsPerSample != 32) return false;
     if (fmt->wFormatTag == WAVE_FORMAT_IEEE_FLOAT) return true;
     if (fmt->wFormatTag == WAVE_FORMAT_EXTENSIBLE &&
         fmt->cbSize >= (sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX))) {
@@ -107,12 +132,12 @@ std::string ReadDeviceName(IMMDevice* dev, std::size_t idx) {
 
 class WasapiMicrophoneSource final : public IAudioSource {
 public:
-    WasapiMicrophoneSource(std::size_t device_index, std::string device_name)
-        : device_index_(device_index), device_name_(std::move(device_name)) {}
+    WasapiMicrophoneSource(std::size_t device_index, std::string device_name, AudioSourceConfig cfg)
+        : device_index_(device_index), source_tag_("mic:" + device_name), cfg_(cfg) {}
 
     ~WasapiMicrophoneSource() override { Stop(); }
 
-    std::string Name() const override { return "mic:" + device_name_; }
+    std::string Name() const override { return source_tag_; }
 
     MediaStatus Start(FramePool<AudioBlock>& pool,
                       BoundedFrameQueue<AudioBlock>& queue,
@@ -208,19 +233,25 @@ private:
             return;
         }
 
+        WAVEFORMATEXTENSIBLE requested{};
         WAVEFORMATEX* mix_fmt = nullptr;
-        hr = client->GetMixFormat(&mix_fmt);
-        if (FAILED(hr) || !mix_fmt) {
-            client->Release();
-            start_status =
-                MediaStatus::Error(MediaErrorCode::kUnsupportedFormat, "GetMixFormat failed");
-            ready.store(true, std::memory_order_release);
-            return;
+        DWORD stream_flags = 0;
+        if (cfg_.use_requested_format) {
+            requested = FloatStreamFormat(cfg_.sample_rate, cfg_.channels);
+            stream_flags = kSharedPcmConversion;
+        } else {
+            hr = client->GetMixFormat(&mix_fmt);
+            if (FAILED(hr) || !mix_fmt) {
+                client->Release();
+                start_status =
+                    MediaStatus::Error(MediaErrorCode::kUnsupportedFormat, "GetMixFormat failed");
+                ready.store(true, std::memory_order_release);
+                return;
+            }
         }
-
-        const bool is_float = IsFloatFormat(mix_fmt);
-        const bool is_pcm16 = IsPcm16Format(mix_fmt);
-        if (!is_float && !is_pcm16) {
+        const auto* stream_format = cfg_.use_requested_format ? &requested.Format : mix_fmt;
+        const bool is_float = IsFloatFormat(stream_format);
+        if (!is_float && !IsPcm16Format(stream_format)) {
             CoTaskMemFree(mix_fmt);
             client->Release();
             start_status = MediaStatus::Error(MediaErrorCode::kUnsupportedFormat,
@@ -230,12 +261,15 @@ private:
         }
 
         const REFERENCE_TIME buffer_duration = 1000000;  // 100ms in 100ns units
-        hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, buffer_duration, 0, mix_fmt, nullptr);
+        hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, stream_flags, buffer_duration, 0,
+                                stream_format, nullptr);
         if (FAILED(hr)) {
             CoTaskMemFree(mix_fmt);
             client->Release();
-            start_status = MediaStatus::Error(MediaErrorCode::kDeviceOpenFailed,
-                                              "IAudioClient Initialize failed");
+            start_status = MediaStatus::Error(
+                hr == AUDCLNT_E_UNSUPPORTED_FORMAT ? MediaErrorCode::kUnsupportedFormat
+                                                   : MediaErrorCode::kDeviceOpenFailed,
+                "WASAPI capture Initialize failed");
             ready.store(true, std::memory_order_release);
             return;
         }
@@ -263,8 +297,9 @@ private:
             return;
         }
 
-        const std::uint32_t sample_rate = mix_fmt->nSamplesPerSec;
-        const std::uint32_t channels = mix_fmt->nChannels;
+        const std::uint32_t sample_rate = stream_format->nSamplesPerSec;
+        const std::uint32_t channels = stream_format->nChannels;
+        CoTaskMemFree(mix_fmt);
         ready.store(true, std::memory_order_release);
 
         std::uint64_t seq = 0;
@@ -297,7 +332,7 @@ private:
                     block->frame_count = copy_frames;
                     block->pts_us = clock.NextAudioPtsUs();
                     block->block_seq = ++seq;
-                    CopySourceTag(block->source_tag, Name());
+                    CopySourceTag(block->source_tag, source_tag_);
 
                     const bool is_muted = muted.load(std::memory_order_acquire);
                     block->muted = is_muted;
@@ -355,22 +390,27 @@ private:
 
         client->Stop();
         capture->Release();
-        CoTaskMemFree(mix_fmt);
         client->Release();
     }
 
     std::size_t device_index_ = 0;
-    std::string device_name_;
+    std::string source_tag_;
+    AudioSourceConfig cfg_;
     std::atomic<bool> stop_{true};
     std::thread worker_;
 };
 
 class WasapiAudioMonitor final : public IAudioMonitor {
 public:
+    explicit WasapiAudioMonitor(bool use_input_format) : use_input_format_(use_input_format) {}
     ~WasapiAudioMonitor() override { Stop(); }
 
-    MediaStatus Start(std::uint32_t /*sample_rate*/, std::uint32_t /*channels*/) override {
+    MediaStatus Start(std::uint32_t sample_rate, std::uint32_t channels) override {
         Stop();
+        if (use_input_format_ && !IsValidRequestedFormat(sample_rate, channels)) {
+            return MediaStatus::Error(MediaErrorCode::kInvalidArgument,
+                                      "invalid requested WASAPI render format");
+        }
         const HRESULT hr_com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         com_init_ = (hr_com == S_OK || hr_com == S_FALSE);
 
@@ -399,19 +439,41 @@ public:
             return MediaStatus::Error(MediaErrorCode::kDeviceOpenFailed, "render IAudioClient failed");
         }
 
-        hr = client_->GetMixFormat(&mix_fmt_);
-        if (FAILED(hr) || !mix_fmt_ || !IsFloatFormat(mix_fmt_)) {
-            Stop();
-            return MediaStatus::Error(MediaErrorCode::kUnsupportedFormat, "unsupported render mix format");
+        const auto free_mix_format = [](WAVEFORMATEX* fmt) { CoTaskMemFree(fmt); };
+        std::unique_ptr<WAVEFORMATEX, decltype(free_mix_format)> mix_fmt(nullptr, free_mix_format);
+        WAVEFORMATEXTENSIBLE requested{};
+        DWORD stream_flags = 0;
+        if (use_input_format_) {
+            requested = FloatStreamFormat(sample_rate, channels);
+            stream_flags = kSharedPcmConversion;
+        } else {
+            WAVEFORMATEX* mix = nullptr;
+            hr = client_->GetMixFormat(&mix);
+            mix_fmt.reset(mix);
+            if (FAILED(hr) || !IsFloatFormat(mix_fmt.get())) {
+                Stop();
+                return MediaStatus::Error(MediaErrorCode::kUnsupportedFormat,
+                                          "unsupported render mix format");
+            }
         }
-
+        const auto* stream_format = use_input_format_ ? &requested.Format : mix_fmt.get();
         const REFERENCE_TIME duration = 1000000;  // 100ms
-        hr = client_->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, duration, 0, mix_fmt_, nullptr);
+        hr = client_->Initialize(AUDCLNT_SHAREMODE_SHARED, stream_flags, duration, 0,
+                                 stream_format, nullptr);
         if (FAILED(hr)) {
             Stop();
-            return MediaStatus::Error(MediaErrorCode::kDeviceOpenFailed, "render Initialize failed");
+            return MediaStatus::Error(
+                hr == AUDCLNT_E_UNSUPPORTED_FORMAT ? MediaErrorCode::kUnsupportedFormat
+                                                   : MediaErrorCode::kDeviceOpenFailed,
+                "WASAPI render Initialize failed");
         }
-        client_->GetBufferSize(&buffer_frames_);
+        if (FAILED(client_->GetBufferSize(&buffer_frames_)) || buffer_frames_ == 0) {
+            Stop();
+            return MediaStatus::Error(MediaErrorCode::kDeviceOpenFailed,
+                                      "WASAPI render buffer unavailable");
+        }
+        stream_rate_ = stream_format->nSamplesPerSec;
+        stream_channels_ = stream_format->nChannels;
 
         hr = client_->GetService(__uuidof(IAudioRenderClient),
                                  reinterpret_cast<void**>(&render_));
@@ -430,7 +492,10 @@ public:
     }
 
     void Write(const AudioBlock& block) override {
-        if (!started_ || !client_ || !render_ || !mix_fmt_ || block.frame_count == 0) {
+        if (!started_ || block.frame_count == 0) return;
+        if (use_input_format_ &&
+            (block.sample_rate != stream_rate_ || block.channels != stream_channels_ ||
+             (!block.muted && block.samples.size() / stream_channels_ < block.frame_count))) {
             return;
         }
         UINT32 padding = 0;
@@ -440,9 +505,19 @@ public:
         if (frames_to_write == 0) return;
 
         BYTE* out_buf = nullptr;
-        if (FAILED(render_->GetBuffer(frames_to_write, &out_buf)) || !out_buf) return;
+        if (FAILED(render_->GetBuffer(frames_to_write, &out_buf))) return;
+        if (!out_buf || block.muted) {
+            render_->ReleaseBuffer(frames_to_write, AUDCLNT_BUFFERFLAGS_SILENT);
+            return;
+        }
+        if (use_input_format_) {
+            const auto bytes = static_cast<std::size_t>(frames_to_write) * stream_channels_ * sizeof(float);
+            std::memcpy(out_buf, block.samples.data(), bytes);
+            render_->ReleaseBuffer(frames_to_write, 0);
+            return;
+        }
 
-        const std::uint32_t out_ch = mix_fmt_->nChannels;
+        const std::uint32_t out_ch = stream_channels_;
         const std::uint32_t in_ch = std::max<std::uint32_t>(1, block.channels);
         auto* dst = reinterpret_cast<float*>(out_buf);
         for (UINT32 f = 0; f < frames_to_write; ++f) {
@@ -450,10 +525,10 @@ public:
                 const std::uint32_t src_c = (c < in_ch) ? c : 0;
                 const std::size_t idx = static_cast<std::size_t>(f) * in_ch + src_c;
                 dst[static_cast<std::size_t>(f) * out_ch + c] =
-                    (idx < block.samples.size() && !block.muted) ? block.samples[idx] : 0.0f;
+                    (idx < block.samples.size()) ? block.samples[idx] : 0.0f;
             }
         }
-        render_->ReleaseBuffer(frames_to_write, block.muted ? AUDCLNT_BUFFERFLAGS_SILENT : 0);
+        render_->ReleaseBuffer(frames_to_write, 0);
     }
 
     void Stop() override {
@@ -465,15 +540,13 @@ public:
             render_->Release();
             render_ = nullptr;
         }
-        if (mix_fmt_) {
-            CoTaskMemFree(mix_fmt_);
-            mix_fmt_ = nullptr;
-        }
         if (client_) {
             client_->Release();
             client_ = nullptr;
         }
         buffer_frames_ = 0;
+        stream_rate_ = 0;
+        stream_channels_ = 0;
         if (com_init_) {
             CoUninitialize();
             com_init_ = false;
@@ -481,12 +554,14 @@ public:
     }
 
 private:
+    const bool use_input_format_;
     bool com_init_ = false;
     bool started_ = false;
     IAudioClient* client_ = nullptr;
     IAudioRenderClient* render_ = nullptr;
-    WAVEFORMATEX* mix_fmt_ = nullptr;
     UINT32 buffer_frames_ = 0;
+    std::uint32_t stream_rate_ = 0;
+    std::uint32_t stream_channels_ = 0;
 };
 
 }  // namespace
@@ -544,9 +619,13 @@ std::vector<DeviceInfo> EnumerateAudioCaptureDevices() {
 }
 
 MediaStatus CreateMicrophoneAudioSource(std::size_t device_index,
-                                        AudioSourceConfig /*cfg*/,
+                                        AudioSourceConfig cfg,
                                         std::unique_ptr<IAudioSource>& out) {
     out.reset();
+    if (cfg.use_requested_format && !IsValidRequestedFormat(cfg.sample_rate, cfg.channels)) {
+        return MediaStatus::Error(MediaErrorCode::kInvalidArgument,
+                                  "invalid requested WASAPI capture format");
+    }
     const auto devices = EnumerateAudioCaptureDevices();
     if (device_index >= devices.size()) {
         return MediaStatus::Error(
@@ -554,12 +633,12 @@ MediaStatus CreateMicrophoneAudioSource(std::size_t device_index,
             "audio device index " + std::to_string(device_index) + " not found (available: " +
                 std::to_string(devices.size()) + ")");
     }
-    out = std::make_unique<WasapiMicrophoneSource>(device_index, devices[device_index].name);
+    out = std::make_unique<WasapiMicrophoneSource>(device_index, devices[device_index].name, cfg);
     return MediaStatus::Ok();
 }
 
-std::unique_ptr<IAudioMonitor> CreateWasapiAudioMonitor() {
-    return std::make_unique<WasapiAudioMonitor>();
+std::unique_ptr<IAudioMonitor> CreateWasapiAudioMonitor(bool use_input_format) {
+    return std::make_unique<WasapiAudioMonitor>(use_input_format);
 }
 
 }  // namespace livemesh::media
