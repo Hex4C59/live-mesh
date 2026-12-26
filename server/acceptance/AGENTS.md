@@ -24,8 +24,8 @@
 - 新增测试放入对应能力的包；跨包共享的夹具只加到 `server/internal/processtest`，不在各包复制一份。
 - 运行示例：`go test -tags sessiontest -count=1 -timeout 240s ./server/acceptance/...`、`go test -tags dbtest -count=1 ./server/acceptance/...`。
 - **WSL2 空闲回收陷阱**：本机 PostgreSQL 和 Redis 跑在 WSL2 Ubuntu 中。WSL 默认在没有 Windows 客户端连接持续挂着时约 60 秒自动关闭 VM，造成测试中 `127.0.0.1:5432`/`6379` 间歇性超时。跑套件前先从 PowerShell 另开一个前台窗口执行 `wsl`（或在另一个终端运行 `wsl -e sleep 1800` 并最后停止）保持 VM 常驻；在 WSL 内用 `nohup ... &` 无效（外层 `wsl` 退出后 systemd 会回收后台进程）。
-- 验收运行命令（先构建 `out/livemesh.exe` 和 `out/loadgen.exe`，并将 MinGW bin 加入 PATH）：
+- 优先在仓库根运行 `pwsh -NoProfile -File scripts/itest.ps1 -Tags sessiontest -WithRedis`。手动验收先用 `scripts/dev.ps1 build` 构建并将 MinGW bin 加入 PATH。M4 另需设置 `LIVEMESH_LOADGEN`、`LIVEMESH_TEST_RESULTS`（已有的绝对目录）；多实例场景需隔离 Redis。
   - `sessiontest`：`LIVEMESH_SERVER`、`LIVEMESH_CLIENT` 指向两个可执行文件，`LIVEMESH_TEST_DATABASE_URL` 指向独立测试库。
   - `sessiontest,cachetest`：另设 `LIVEMESH_TEST_REDIS_URL=redis://127.0.0.1:6379/0`。
   - `dbtest`：仅 `server/acceptance/admin` 需要 `dbtest` 标签（其 `TestMain` 提供离线命令子进程）。
-  - `rtc_it`：需 `LIVEMESH_TEST_DATABASE_URL`（或原 `LIVEMESH_DATABASE_URL`，仅隔离回环测试库）、`LIVEMESH_SR_WSL_DIR`（Linux 路径）与 `MSYS_NO_PATHCONV=1`。
+  - `rtc_it`：需 `LIVEMESH_TEST_DATABASE_URL`（或原 `LIVEMESH_DATABASE_URL`，仅隔离回环测试库）、`LIVEMESH_SR_WSL_DIR`、`LIVEMESH_SR_WSL_BIN`（Linux 绝对路径），以及 Windows 后台与客户端的环境变量。在 Git Bash 中直接传递 Linux 路径时使用 `MSYS_NO_PATHCONV=1`。

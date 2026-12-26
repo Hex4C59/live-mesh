@@ -14,7 +14,7 @@
 
 ## 模块约束
 
-- 使用仓库根目录的 Go 模块。从根目录执行 `go build -o ./out/livemesh.exe ./server`；压测工具执行 `go build -o ./out/loadgen.exe ./server/loadgen`。
+- 使用仓库根目录的 Go 模块。从根目录执行 `go build -o E:/Cache/Build/live-mesh/out/livemesh.exe ./server`；压测工具执行 `go build -o E:/Cache/Build/live-mesh/out/loadgen.exe ./server/loadgen`。
 - 入口只负责分发和生命周期。启动参数解析、依赖装配与媒体适配器选择在 `internal/startup`，离线维护命令在 `internal/roomadmin`；业务实现放在 `internal/` 下，仅供 `server/` 内的 Go 包使用。
 - 启动只从 `LIVEMESH_DATABASE_URL` 读取预先初始化的房间资料，维护命令不依赖用户凭据。资料查询和本场互动榜选配 `LIVEMESH_REDIS_URL` 和 `LIVEMESH_CACHE_NAMESPACE`。数据库和缓存配置不传给 Windows 客户端。
 - A、B 必需、C 可选的临时凭据通过进程环境传入，运行方法见根目录 README。仅提供回环接入。

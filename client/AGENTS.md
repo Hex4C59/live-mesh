@@ -8,11 +8,10 @@
 | :--- | :--- | :--- |
 | `CMakeLists.txt` | 文件 | 客户端、协议库和单元测试的构建入口 |
 | `vcpkg.json` | 文件 | 固定依赖基线并声明 GoogleTest 和 Protobuf |
-| `.clangd` | 文件 | 使用本目录下 build 中的编译数据库 |
+| `.clangd` | 文件 | 按本机工作区层级定位外置的 `Cache/Build/live-mesh/client/compile_commands.json` |
 | `src/` | 目录 | Windows 客户端入口，详见其内部 AGENTS.md |
 | `libs/` | 目录 | RTP、业务信令和 Windows 会话库，详见其内部 AGENTS.md |
 | `tests/` | 目录 | GoogleTest 单元测试和离线互通辅助程序，详见其内部 AGENTS.md |
-| `build/` | 目录 | 本地生成的构建产物，Git 忽略 |
 
 ## 模块约束
 

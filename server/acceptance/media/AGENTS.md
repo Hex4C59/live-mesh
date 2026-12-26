@@ -13,5 +13,5 @@ StreamRelay 真实 RTC 麦位与 RTP 转发的双项目联调（`rtc_it`）。
 
 ## 模块约束
 
-- `rtc_streamrelay_it_test.go` 需要 `LIVEMESH_SR_WSL_DIR` 和隔离的 `LIVEMESH_TEST_DATABASE_URL`（未设置时使用原 `LIVEMESH_DATABASE_URL`，也须是回环测试库）。复用 `processtest` 的真实后台与独立 schema，默认可执行文件为 `out/livemesh.exe` 与 `client/build/live_mesh_client.exe`。`AC-135` 通过两条独立 WS 测试会话分别取值并用外部对端验证 RTP，另用两个 Windows 客户端进程验证审批、主播回房、移除与保留观看；不从控制台提取凭据。运行：`go test -tags rtc_it -count=1 -v ./server/acceptance/media`。
-- `rtc_revoke_retry_it_test.go` 只需要 `LIVEMESH_SR_WSL_DIR`（StreamRelay debug 构建与 `tools/rtc_peer.py`），不需要数据库或客户端二进制。运行：`go test -tags rtc_it -count=1 -v ./server/acceptance/media -run TestStreamRelayRTCMicRevokeRetryJointAC141`。
+- `rtc_streamrelay_it_test.go` 需要 `LIVEMESH_SR_WSL_DIR` 和隔离的 `LIVEMESH_TEST_DATABASE_URL`（未设置时使用原 `LIVEMESH_DATABASE_URL`，也须是回环测试库）。复用 `processtest` 的真实后台与独立 schema，由 `scripts/itest.ps1` 传入 `LIVEMESH_SERVER`、`LIVEMESH_CLIENT` 及独立的 Linux 可执行文件 `LIVEMESH_SR_WSL_BIN`，不从源码目录寻找程序。`AC-135` 通过两条独立 WS 测试会话分别取值并用外部对端验证 RTP，另用两个 Windows 客户端进程验证审批、主播回房、移除与保留观看；不从控制台提取凭据。运行：`go test -tags rtc_it -count=1 -v ./server/acceptance/media`。
+- `rtc_revoke_retry_it_test.go` 只需要 `LIVEMESH_SR_WSL_DIR`（含 `tools/rtc_peer.py`）与 `LIVEMESH_SR_WSL_BIN`（StreamRelay debug 程序），不需要数据库或客户端二进制。运行：`go test -tags rtc_it -count=1 -v ./server/acceptance/media -run TestStreamRelayRTCMicRevokeRetryJointAC141`。

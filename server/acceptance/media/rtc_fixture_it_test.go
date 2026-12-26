@@ -30,8 +30,9 @@ type rtcRelay struct {
 func startRTCRelay(t *testing.T) *rtcRelay {
 	t.Helper()
 	dir := os.Getenv("LIVEMESH_SR_WSL_DIR")
-	if dir == "" {
-		t.Fatal("set LIVEMESH_SR_WSL_DIR to the StreamRelay WSL directory")
+	bin := os.Getenv("LIVEMESH_SR_WSL_BIN")
+	if !strings.HasPrefix(dir, "/") || !strings.HasPrefix(bin, "/") {
+		t.Fatal("set LIVEMESH_SR_WSL_DIR and LIVEMESH_SR_WSL_BIN to absolute Linux paths")
 	}
 	l, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -45,11 +46,11 @@ func startRTCRelay(t *testing.T) *rtcRelay {
 	// main thread's signalfd receives SIGTERM, not the UDP worker's default handler.
 	const run = `python3 -I -c 'import os,signal,sys
 signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGINT})
-os.execv(sys.argv[1], sys.argv[1:])' ./build/debug/streamrelay "$@" & pid=$!
+os.execv(sys.argv[1], sys.argv[1:])' "$@" & pid=$!
 read -r stop
 kill -TERM "$pid"
 wait "$pid"`
-	cmd := exec.Command("wsl", "--cd", dir, "-e", "sh", "-c", run, "rtc-test",
+	cmd := exec.Command("wsl", "--cd", dir, "-e", "sh", "-c", run, "rtc-test", bin,
 		"--rtmp", "--port", "0", "--http-port", "0", "--control-port", fmt.Sprint(port), "--rtc-port", "0")
 	cmd.Env = append(ChildEnv(), "WSLENV=STREAMRELAY_CONTROL_TOKEN/u", "STREAMRELAY_CONTROL_TOKEN="+r.token)
 	in, err := cmd.StdinPipe()

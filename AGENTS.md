@@ -30,21 +30,22 @@ LiveMesh 是分布式实时互动直播应用。`server/` 为 Go 业务后台，
 | `ARCHITECTURE.md` | 文件 | 现状、目标架构、身份权限、端侧职责、恢复边界与协议清单 | 功能按规格确认 |
 | `ROADMAP.md` | 文件 | Go 后台、Windows 客户端、媒体联调与产品交付节点 | 分阶段验收 |
 | `AGENTS.md` | 文件 | 根目录 AI 协作规范、全局工程约束与顶层目录索引 | 本文件 |
-| `go.mod` | 文件 | Go 业务后台和后续压测工具共用的模块定义 | Go 1.26 |
+| `go.mod` | 文件 | Go 业务后台和压测工具共用的模块定义 | Go 1.27.0 |
 | `go.sum` | 文件 | Go 模块依赖校验和 | 随 go.mod 维护 |
 | `client/` | 目录 | Windows C++20 客户端、RTP、业务信令、会话库与测试，详见其内部 AGENTS.md | CMake + vcpkg |
 | [`server/`](server/AGENTS.md) | 目录 | Go 后台进程入口（`main.go`）、内部实现（`internal/`）、按能力分组的黑盒验收测试（`acceptance/`）与压测工具（`loadgen/`），详见其内部 AGENTS.md | 业务逻辑在 `server/internal/` |
+| [`deploy/`](deploy/AGENTS.md) | 目录 | 部署和可观测性辅助配置 | Prometheus 告警规则 |
 | [`shared/`](shared/AGENTS.md) | 目录 | Go 与 C++ 共用的定义，详见其内部 AGENTS.md | `shared/protobuf/` 存放协议源文件 |
 | [`generated/`](generated/AGENTS.md) | 目录 | 纳入版本管理的生成源码，详见其内部 AGENTS.md | Go 生成类型，禁止手改 |
 | `.gitattributes` | 文件 | Go 源码与模块文件统一使用 LF，防止检出后出现格式差异 | - |
 | `.gitignore` | 文件 | 构建产物、本地工具目录与证据输出的忽略规则 | - |
 | `直播基础服务系统开发.code-workspace` | 文件 | VS Code 同时打开 LiveMesh 与 StreamRelay | 可选工作区 |
 | `docs/` | 目录 | [开发制度](docs/development.md)、版本需求、技术方案、验收步骤、学习笔记与[学习问答](docs/qa/README.md)，详见其内部 AGENTS.md | - |
-| `scripts/` | 目录 | [本机一键开发、回归与隔离集成测试脚本](scripts/AGENTS.md)（`dev.ps1`、`itest.ps1`） | PowerShell 7，不入生产构建 |
+| `scripts/` | 目录 | [本机一键开发、回归与隔离集成测试脚本](scripts/AGENTS.md)（`dev.ps1`、`itest.ps1`、`paths.ps1`） | PowerShell 7，不入生产构建 |
 | `openspec/` | 目录 | 项目配置、活动变更、现行规格与历史归档，详见其内部 AGENTS.md | OpenSpec 2.4.1 |
 | `.agents/` | 目录 | 项目本地 CLI、Codex 技能与工具依赖 | Git 忽略 |
-| `out/` | 目录 | Go 可执行文件的本地输出 | Git 忽略 |
-| `test-results/` | 目录 | 本地证据及旧构建备份，不复用其中的缓存 | Git 忽略 |
+
+本机产物与源码分离：`E:\Cache\Build\live-mesh\client` 放客户端及编译数据库，`E:\Cache\Build\live-mesh\out` 放后台和压测工具，`E:\Cache\TestResults\live-mesh` 放本次测试结果。历史证据不作为构建输入。
 
 > **说明**：当前目录与[目标目录](ARCHITECTURE.md#目标目录)分开维护。未确认的后续模块不提前创建。旧四人会议方案保留作端侧场景参考。
 
@@ -111,13 +112,13 @@ LiveMesh 是分布式实时互动直播应用。`server/` 为 Go 业务后台，
 1. **语言标准**：C++ 模块使用 C++20，遵循 RAII，优先使用标准库智能指针与固定宽度整数（`uint8_t`, `uint16_t`, `uint32_t`, `int64_t`）。目标控制面和压测工具使用 Go。
 2. **热路径性能铁律**：音视频帧采集、编解码、RTP 收发属于高频热路径，**禁止**在热路径中高频 `new/delete`、拷贝整帧大内存或打印同步磁盘日志；必须复用 `FramePool` 与无锁队列。
 3. **禁止越界依赖**：修改代码前确认所属模块边界；不得直接引入完整的 `libwebrtc` PeerConnection 替代自研流水线。
-4. **构建与验证**：结构性修改后从仓库根目录验证受影响的工程。Go 使用 `go build ./...` 和 `go test ./...`。C++ 使用 `cmake --build client/build` 和 `ctest --test-dir client/build --output-on-failure`。首次配置见 `README.md` 的「构建与测试」一节。
+4. **构建与验证**：结构性修改后从仓库根目录验证受影响的工程。Go 使用 `go build ./...` 和 `go test ./...`。本机 C++ 使用 `cmake --build E:/Cache/Build/live-mesh/client` 和 `ctest --test-dir E:/Cache/Build/live-mesh/client --no-tests=error --output-on-failure`。首次配置见 `README.md` 的「构建与测试」一节。
 
 ## 本机工具链基线
 
 | 组件 | 版本 | 位置 |
 | :--- | :--- | :--- |
-| Go | 1.26.3 | `D:\Dev\Runtimes\Go\bin\` |
+| Go | 1.27.0（见 `go.mod`） | `D:\Dev\Runtimes\Go\bin\` 的 1.26.3 启动器通过 `GOTOOLCHAIN=auto` 选择模块工具链 |
 | g++ | 16.2.0 (MSYS2 MinGW-w64) | `D:\Dev\Toolchains\MSYS2\mingw64\bin\` |
 | CMake | 4.5.1 | 同上 |
 | Ninja | 1.13.2 | 同上 |
@@ -136,8 +137,8 @@ LiveMesh 是分布式实时互动直播应用。`server/` 为 Go 业务后台，
   1. `vcpkg_installed/.../tools/protobuf/protoc.exe` 可能因 DLL 路径退出 127；用 `dev.ps1 gen-proto`（自动选可用 protoc 并在 PowerShell 原生执行，避免 MSYS 改写 `--go_opt`）。
   2. `go test -race` 默认 `CC` 指向不存在的 `D:\Dev\Toolchains\LLVM\bin\clang.exe`；用 `CC=gcc CXX=g++` 或 `dev.ps1 test -Race`。
   3. 直接跑 `ctest` / `live_mesh_client.exe` 前把 MinGW `bin` 加进 `PATH`，否则缺 DLL（`0xc0000139` / exit 1）。
-  4. 离线互通测试 `t.TempDir()` 嵌套过深会写不出 `request.bin`；用 `dev.ps1 interop`（把 `TMP` 指到仓库 `test-results`）。
-  5. 跑集成测试前确保 `out/livemesh.exe` 与客户端是**当次代码新构建的**（`itest.ps1` 默认先构建），避免拿旧 exe 验证新代码。
+  4. 离线互通测试 `t.TempDir()` 嵌套过深会写不出 `request.bin`；用 `dev.ps1 interop`（把 `TMP` 指到外置的短路径 `E:\Cache\Temp`）。
+  5. 跑集成测试前确保外置的 `livemesh.exe`、`loadgen.exe` 与客户端是**当次代码新构建的**（`itest.ps1` 默认先构建），避免拿旧 exe 验证新代码。
   6. 端到端测试起外部进程只结束自己持有的 PID/句柄，禁止按端口 `fuser -k` 或 `taskkill /IM` 批量杀进程。
 - **验证与流程节奏**：
   1. 测试模拟“未投递凭据被取消”时直接断言房间 `Update.Invalid` 通道关闭，不为测试改 actor 内部字段或加临时钩子。

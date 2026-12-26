@@ -40,7 +40,7 @@ gofmt -l server generated
 go build ./...
 go vet ./...
 go test -count=1 ./...
-go build -o ./out/livemesh.exe ./server
+go build -o E:/Cache/Build/live-mesh/out/livemesh.exe ./server
 ```
 
 在单独的 PowerShell 终端中复核 Linux 目标，避免这些环境变量影响后续 Windows 构建。
@@ -49,11 +49,11 @@ go build -o ./out/livemesh.exe ./server
 $env:GOOS = 'linux'
 $env:GOARCH = 'amd64'
 $env:CGO_ENABLED = '0'
-go build -o out/livemesh-linux-amd64 ./server
-go version -m out/livemesh-linux-amd64
+go build -o E:/Cache/Build/live-mesh/out/livemesh-linux-amd64 ./server
+go version -m E:/Cache/Build/live-mesh/out/livemesh-linux-amd64
 ```
 
-按 [C++ 构建与测试](../README.md#构建与测试)完成全新配置和构建。用 `ctest --test-dir client/build -N` 对照用例数量，随后执行 `ctest --test-dir client/build --no-tests=error --output-on-failure`。OpenSpec 的安装与检查见[本地工具与恢复](development.md#本地工具与恢复)。
+按 [C++ 构建与测试](../README.md#构建与测试)完成全新配置和构建。用 `ctest --test-dir E:/Cache/Build/live-mesh/client -N` 对照用例数量，随后执行 `ctest --test-dir E:/Cache/Build/live-mesh/client --no-tests=error --output-on-failure`。OpenSpec 的安装与检查见[本地工具与恢复](development.md#本地工具与恢复)。
 
 ## 旧练习的测试记录
 

@@ -33,10 +33,7 @@ func freeLoopbackAddr(t *testing.T) string {
 
 func runLoadgen(t *testing.T, ctx context.Context, args ...string) string {
 	t.Helper()
-	bin := filepath.Join("..", "..", "..", "out", "loadgen.exe")
-	if _, err := os.Stat(bin); err != nil {
-		t.Fatalf("loadgen binary missing at %s: %v", bin, err)
-	}
+	bin := Executable(t, "LIVEMESH_LOADGEN")
 	cmd := exec.CommandContext(ctx, bin, args...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -133,7 +130,14 @@ func TestM4ObservabilityAndLoadBenchmarkAC87toAC95(t *testing.T) {
 	t.Logf("REPORT_STEP_CONNECT:\n%s", repStep)
 
 	// 3. Scenario B: interaction-burst (30 viewers, 8s @ 300 ops/s) + concurrent 5s CPU pprof capture on Owner I1.
-	profDir := filepath.Join("..", "..", "..", "out", "m4_pprof")
+	results := os.Getenv("LIVEMESH_TEST_RESULTS")
+	if !filepath.IsAbs(results) {
+		t.Fatal("LIVEMESH_TEST_RESULTS must be an absolute results directory")
+	}
+	profDir, err := os.MkdirTemp(results, "m4_pprof-")
+	if err != nil {
+		t.Fatal(err)
+	}
 	cpuDone := make(chan struct{})
 	go func() {
 		defer close(cpuDone)

@@ -5,7 +5,7 @@
 .DESCRIPTION
     子命令：
       doctor    体检工具链与依赖路径（Go、MinGW、gtest DLL、protoc、StreamRelay）
-      build     构建 out/livemesh.exe 与 client/build（含 signaling_interop）
+      build     外置构建后台、loadgen、客户端和 signaling_interop
       test      跑 Go build/vet/test 与客户端 CTest；加 -Race 时自动使用 MinGW gcc/g++
       interop   构建并运行 8 项 Go/C++ 离线互通测试（自动处理 TMP 路径过长与 helper 路径）
       gen-proto 按 README 规则重生成 Go Protobuf 类型（自动挑选可用的 protoc 与 protoc-gen-go）
@@ -32,6 +32,7 @@ $ErrorActionPreference = 'Stop'
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $RepoRoot
+. (Join-Path $PSScriptRoot 'paths.ps1')
 
 $GoBinDir = 'D:\Dev\Runtimes\Go\bin'
 $MingwBinDir = 'D:\Dev\Toolchains\MSYS2\mingw64\bin'
@@ -53,11 +54,10 @@ function Invoke-Step {
 }
 
 function Get-WorkingProtoc {
-    # 实测 vcpkg_installed/tools/protobuf/protoc.exe 在部分 shell 下退出码 127（找不到依赖 DLL），
-    # vcpkg/packages 下的同名文件附带完整运行库目录，作为首选与回退都逐一实测 --version。
+    # 优先使用本次客户端配置安装的宿主工具；每个候选都实测 --version 和 DLL 加载。
     $candidates = @(
+        (Join-Path $ClientBuild 'vcpkg_installed/x64-mingw-dynamic/tools/protobuf/protoc.exe'),
         'D:\Dev\Toolchains\vcpkg\packages\protobuf_x64-mingw-dynamic\tools\protobuf\protoc.exe',
-        (Join-Path $RepoRoot 'client/build/vcpkg_installed/x64-mingw-dynamic/tools/protobuf/protoc.exe'),
         'D:\Dev\Toolchains\vcpkg\buildtrees\protobuf\x64-mingw-dynamic-rel\protoc.exe'
     )
     foreach ($candidate in $candidates) {
@@ -110,17 +110,21 @@ switch ($Command) {
         Write-Host ('protoc-gen-go: ' + $(if ($plugin) { "$(& $plugin --version)" } else { 'NOT INSTALLED (run gen-proto to install v1.36.12)' }))
         $dllsOk = Test-Path (Join-Path $MingwBinDir 'libstdc++-6.dll')
         Write-Host ('MinGW runtime DLLs on PATH: ' + $dllsOk)
-        $srDir = '/mnt/d/Projects/Applications/StreamRelay'
-        $srCheck = wsl.exe -e sh -c "test -x $srDir/build/debug/streamrelay -a -f $srDir/tools/rtc_peer.py && echo ok" 2>$null
-        Write-Host ('StreamRelay WSL build + rtc_peer.py (' + $srDir + '): ' + $(if ($srCheck -eq 'ok') { 'ready' } else { 'MISSING (set -StreamRelayDir)' }))
+        Write-Host 'Build:' $BuildRoot
+        $srDir = ConvertTo-WslPath $RelaySource
+        $srBin = ConvertTo-WslPath $RelayBinary
+        $srCheck = wsl.exe -e sh -c 'test -x "$1" && test -f "$2/tools/rtc_peer.py" && echo ok' doctor $srBin $srDir 2>$null
+        Write-Host ('StreamRelay WSL build + rtc_peer.py (' + $srBin + ', ' + $srDir + '): ' + $(if ($srCheck -eq 'ok') { 'ready' } else { 'MISSING' }))
         $pgOk = wsl.exe -e sh -c 'command -v pg_virtualenv >/dev/null && echo ok' 2>$null
         Write-Host ('WSL pg_virtualenv (disposable PostgreSQL): ' + $(if ($pgOk -eq 'ok') { 'ready' } else { 'MISSING' }))
         return
     }
     'build' {
-        Invoke-Step 'go build out/livemesh.exe' { & $GoExe build -o ./out/livemesh.exe ./server }
-        Invoke-Step 'cmake build client' { cmake --build client/build }
-        Invoke-Step 'cmake build signaling_interop' { cmake --build client/build --target signaling_interop }
+        [IO.Directory]::CreateDirectory($OutDir) | Out-Null
+        Invoke-Step 'go build livemesh' { & $GoExe build -o (Join-Path $OutDir 'livemesh.exe') ./server }
+        Invoke-Step 'go build loadgen' { & $GoExe build -o (Join-Path $OutDir 'loadgen.exe') ./server/loadgen }
+        Invoke-Step 'cmake build client' { cmake --build $ClientBuild }
+        Invoke-Step 'cmake build signaling_interop' { cmake --build $ClientBuild --target signaling_interop }
         return
     }
     'test' {
@@ -140,16 +144,16 @@ switch ($Command) {
         if ($Filter) { $goTestArgs += @('-run', $Filter) }
         Invoke-Step 'go test ./...' { & $GoExe @goTestArgs }
         if (-not $SkipClient) {
-            Invoke-Step 'cmake build client' { cmake --build client/build }
-            Invoke-Step 'ctest' { ctest --test-dir client/build --no-tests=error --output-on-failure }
+            Invoke-Step 'cmake build client' { cmake --build $ClientBuild }
+            Invoke-Step 'ctest' { ctest --test-dir $ClientBuild --no-tests=error --output-on-failure }
         }
         return
     }
     'interop' {
-        Invoke-Step 'build signaling_interop' { cmake --build client/build --target signaling_interop }
-        $helper = (Resolve-Path './client/build/signaling_interop.exe').Path
-        # 默认 TMP 下 t.TempDir() 嵌套路径过长会导致 helper 写 request.bin 失败。
-        $tmpRoot = Join-Path $RepoRoot 'test-results'
+        Invoke-Step 'build signaling_interop' { cmake --build $ClientBuild --target signaling_interop }
+        $helper = (Resolve-Path (Join-Path $ClientBuild 'signaling_interop.exe')).Path
+        # 使用短路径，避免 t.TempDir() 超过 helper 的路径限制。
+        $tmpRoot = Join-Path $CacheRoot 'Temp'
         New-Item -ItemType Directory -Force -Path $tmpRoot | Out-Null
         $prevTmp, $prevTemp, $prevHelper = $env:TMP, $env:TEMP, $env:LIVEMESH_INTEROP_HELPER
         try {

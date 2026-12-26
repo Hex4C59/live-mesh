@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -131,15 +130,6 @@ func startRTCBackend(t *testing.T) (*rtcRelay, context.Context, string, func() s
 	// isolation and process lifecycle of the other black-box acceptance suites.
 	if os.Getenv("LIVEMESH_TEST_DATABASE_URL") == "" {
 		t.Setenv("LIVEMESH_TEST_DATABASE_URL", os.Getenv("LIVEMESH_DATABASE_URL"))
-	}
-	for name, rel := range map[string]string{"LIVEMESH_SERVER": "out/livemesh.exe", "LIVEMESH_CLIENT": "client/build/live_mesh_client.exe"} {
-		if os.Getenv(name) == "" {
-			bin, err := filepath.Abs(filepath.Join("..", "..", "..", rel))
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv(name, bin)
-		}
 	}
 	relay := startRTCRelay(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)

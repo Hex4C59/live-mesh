@@ -17,7 +17,9 @@
 .PARAMETER WithRedis
     在 WSL 回环随机端口额外启动临时 Redis（用于 cachetest 或 M3 多实例测试），自动设 LIVEMESH_TEST_REDIS_URL。
 .PARAMETER StreamRelayDir
-    StreamRelay 的 WSL 路径（rtc_it 需要），默认 /mnt/d/Projects/Applications/StreamRelay。
+    StreamRelay 源码的 WSL 绝对路径（rtc_it 需要），默认同级 StreamRelay。
+.PARAMETER StreamRelayBin
+    Linux 可执行文件的绝对路径，默认使用外置缓存中的 StreamRelay debug 构建。
 .PARAMETER VerboseGo
     给 go test 加 -v。
 .PARAMETER SkipBuild
@@ -34,7 +36,8 @@ param(
     [string]$Package = '',
     [string]$Timeout = '240s',
     [switch]$WithRedis,
-    [string]$StreamRelayDir = '/mnt/d/Projects/Applications/StreamRelay',
+    [string]$StreamRelayDir = '',
+    [string]$StreamRelayBin = '',
     [switch]$VerboseGo,
     [switch]$SkipBuild
 )
@@ -50,12 +53,18 @@ if (-not $Package) {
 
 # \z 匹配实际末尾（$ 也能匹配末尾换行之前）；在构建或启动 WSL 前拒绝错误参数。
 if ($Tags -notmatch '\A[A-Za-z0-9_]+(?:,[A-Za-z0-9_]+)*\z') { throw 'Invalid -Tags value' }
-if ($StreamRelayDir -notmatch '\A[A-Za-z0-9_/.-]+\z') { throw 'Invalid -StreamRelayDir value' }
+if ($StreamRelayDir -and $StreamRelayDir -notmatch '\A/[A-Za-z0-9_/.-]+\z') { throw 'Invalid -StreamRelayDir value' }
+if ($StreamRelayBin -and $StreamRelayBin -notmatch '\A/[A-Za-z0-9_/.-]+\z') { throw 'Invalid -StreamRelayBin value' }
 if ($Package -notmatch '\A[A-Za-z0-9_./][A-Za-z0-9_./-]*\z') { throw 'Invalid -Package path' }
 if ($Timeout -cnotmatch '\A[0-9]+(ms|s|m|h)\z') { throw 'Invalid -Timeout duration' }
 if ($Run -match '[\x00-\x1f\x7f]') { throw 'Invalid control character in -Run' }
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'paths.ps1')
+if (-not $StreamRelayDir) { $StreamRelayDir = ConvertTo-WslPath $RelaySource }
+if (-not $StreamRelayBin) { $StreamRelayBin = ConvertTo-WslPath $RelayBinary }
+$results = Join-Path $CacheRoot 'TestResults/live-mesh'
+[IO.Directory]::CreateDirectory($results) | Out-Null
 if (-not $SkipBuild) {
     & (Join-Path $PSScriptRoot 'dev.ps1') build
 }
@@ -73,11 +82,17 @@ set -eu
 go_exe=$(wslpath -u "$1")
 export LIVEMESH_SR_WSL_DIR="$2"
 with_redis=$3
-shift 3
+export LIVEMESH_SR_WSL_BIN="$4"
+cache=$(wslpath -u "$5")
+shift 5
 export LIVEMESH_TEST_DATABASE_URL="postgresql://${PGUSER}:${PGPASSWORD}@127.0.0.1:${PGPORT}/${PGDATABASE}?sslmode=disable"
-export LIVEMESH_SERVER="$PWD/out/livemesh.exe"
-export LIVEMESH_CLIENT="$PWD/client/build/live_mesh_client.exe"
-export WSLENV='LIVEMESH_TEST_DATABASE_URL/w:LIVEMESH_SERVER/wp:LIVEMESH_CLIENT/wp:LIVEMESH_SR_WSL_DIR/w'
+export LIVEMESH_SERVER="$cache/Build/live-mesh/out/livemesh.exe"
+export LIVEMESH_LOADGEN="$cache/Build/live-mesh/out/loadgen.exe"
+export LIVEMESH_CLIENT="$cache/Build/live-mesh/client/live_mesh_client.exe"
+export LIVEMESH_TEST_RESULTS="$cache/TestResults/live-mesh"
+export GOCACHE="$cache/Build/go" GOMODCACHE="$cache/Packages/go-mod" GOPATH="$cache/Build/go-workspace"
+export TMP="$cache/Temp" TEMP="$cache/Temp"
+export WSLENV='LIVEMESH_TEST_DATABASE_URL/w:LIVEMESH_SERVER/wp:LIVEMESH_LOADGEN/wp:LIVEMESH_CLIENT/wp:LIVEMESH_TEST_RESULTS/wp:LIVEMESH_SR_WSL_DIR/w:LIVEMESH_SR_WSL_BIN/w:GOCACHE/wp:GOMODCACHE/wp:GOPATH/wp:TMP/wp:TEMP/wp'
 if [ "$with_redis" = 1 ]; then
     redis_port=$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
     redis-server --bind 127.0.0.1 --port "$redis_port" --save '' --appendonly no --loglevel warning --daemonize no &
@@ -107,7 +122,7 @@ $start.UseShellExecute = $false
 $start.Environment['PATH'] = 'D:\Dev\Toolchains\MSYS2\mingw64\bin;' + $env:Path
 $start.Environment.Remove('LIVEMESH_TEST_REDIS_URL') | Out-Null
 $wslArgs = @('--cd', $RepoRoot, '-e', 'pg_virtualenv', '-t', '-v', '16', 'sh', '-c',
-    ($runner -replace "`r`n", "`n"), 'itest', $goExe, $StreamRelayDir, [int]$WithRedis.IsPresent)
+    ($runner -replace "`r`n", "`n"), 'itest', $goExe, $StreamRelayDir, [int]$WithRedis.IsPresent, $StreamRelayBin, $CacheRoot)
 foreach ($value in ($wslArgs + $goArgs)) { $start.ArgumentList.Add($value) }
 
 Write-Host "==> itest tags=[$Tags] run=[$Run] pkg=[$Package] redis=$([bool]$WithRedis)" -ForegroundColor Cyan

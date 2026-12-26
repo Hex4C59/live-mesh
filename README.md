@@ -69,7 +69,7 @@ live-mesh/
 
 本机预置主播 A、观众 B，可选增加观众 C。使用同一身份再次普通登录会收到 `SESSION_IN_USE`，原连接保留。已认证的连接再次发出建连请求会收到 `ALREADY_CONNECTED`，身份不变。原会话释放后可重新登录。有效凭据接管见[客户端断线恢复](#客户端断线恢复)。
 
-使用 Go 1.26 或更高版本，从仓库根目录执行以下命令。`go.mod` 保留在根目录，后台入口为 `./server`。单独构建 Go 后台无需 CMake、MinGW 或 StreamRelay。
+按 `go.mod` 使用 Go 1.27.0 或更高版本（支持 `GOTOOLCHAIN=auto`）。在仓库根目录执行以下命令；本机手动构建可先在 PowerShell 中执行 `. E:\env.ps1`，使用 E 盘的工具链模块和构建缓存。`go.mod` 保留在根目录，后台入口为 `./server`。单独构建 Go 后台无需 CMake、MinGW 或 StreamRelay。
 
 ```sh
 go build ./...
@@ -163,10 +163,10 @@ go test -tags 'sessiontest,cachetest' -count=1 -v -run 'TestConcurrentWindows|Te
 在专用 PostgreSQL 数据库中首次初始化。使用 PowerShell 7，配置保留在后台终端。管理命令不需要 A、B 的登录凭据，也不监听网络。
 
 ```powershell
-go build -o ./out/livemesh.exe ./server
+go build -o E:/Cache/Build/live-mesh/out/livemesh.exe ./server
 $env:LIVEMESH_DATABASE_URL = Read-Host '演示库 PostgreSQL URL' -MaskInput
-./out/livemesh.exe room init
-./out/livemesh.exe room show
+E:/Cache/Build/live-mesh/out/livemesh.exe room init
+E:/Cache/Build/live-mesh/out/livemesh.exe room show
 ```
 
 初次输出 `CREATED`，查看得到 `room=1001 title="晚间直播" owner=A version=1`。再次初始化输出 `EXISTS`，已有资料不变。初始化需要在目标 schema 建表和读写权限，查看与服务启动只需要读权限。
@@ -178,9 +178,9 @@ $env:LIVEMESH_DATABASE_URL = Read-Host '演示库 PostgreSQL URL' -MaskInput
 先退出后台，在原后台终端查看资料，用当前版本号提交新标题。下面的例子假设资料版本为 1。
 
 ```powershell
-./out/livemesh.exe room show
-./out/livemesh.exe room rename --expected-version 1 --title "周末直播"
-./out/livemesh.exe room show
+E:/Cache/Build/live-mesh/out/livemesh.exe room show
+E:/Cache/Build/live-mesh/out/livemesh.exe room rename --expected-version 1 --title "周末直播"
+E:/Cache/Build/live-mesh/out/livemesh.exe room show
 ```
 
 成功后版本变为 2。重新启动后台、重新登录进房才能看到新标题。停服是操作约定，命令不检测其他进程，也不推送。标题最多 128 个 UTF-8 字节，不能全为空白或带控制字符、行段分隔符。当前版本提交同名标题返回 `UNCHANGED`，版本不变。
@@ -235,26 +235,30 @@ pacman -S --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake mingw-w64-x86_64-
 
 ### 构建与测试
 
-在仓库根目录的 PowerShell 中运行。按实际安装位置调整前两行，只影响当前终端。首次配置使用空的 `client/build/`，迁移工程或切换工具链后先移开旧构建目录。
+在仓库根目录的 PowerShell 中运行。下文以本机的 `E:\Cache` 为缓存根；外置客户端、Go 二进制及诊断结果分别存放在 `Build/live-mesh/client`、`Build/live-mesh/out` 和 `TestResults/live-mesh`。在其他环境按实际安装位置和缓存根调整。首次配置使用空的构建目录，不复用其他工作区的 CMake 缓存。
 
 ```powershell
+. E:\env.ps1  # 本机缓存变量，不设置 CMake 的 -B
 $env:VCPKG_ROOT = 'D:\Dev\Toolchains\vcpkg'
 $mingw = 'D:/Dev/Toolchains/MSYS2/mingw64/bin'
 $env:Path = "$mingw;$env:Path"
-cmake -S client -B client/build -G Ninja "-DCMAKE_CXX_COMPILER=$mingw/g++.exe" -DCMAKE_BUILD_TYPE=Debug
-cmake --build client/build
-ctest --test-dir client/build --no-tests=error --output-on-failure
+cmake -S client -B E:/Cache/Build/live-mesh/client -G Ninja "-DCMAKE_CXX_COMPILER=$mingw/g++.exe" -DCMAKE_BUILD_TYPE=Debug
+cmake --build E:/Cache/Build/live-mesh/client
+ctest --test-dir E:/Cache/Build/live-mesh/client --no-tests=error --output-on-failure
 ```
 
 [`client/CMakeLists.txt`](client/CMakeLists.txt) 首次配置从 `VCPKG_ROOT` 选择工具链。宿主工具和目标库默认都用 `x64-mingw-dynamic`。当前 CTest 共 136 项，覆盖构建冒烟、RTP 头与 H.264/AAC RTP 分包组帧、信令、会话、房间、开关播、观看授权、麦位与主播订阅私发、互动、C2 本机预览、C3 单路推拉流和 C1×C3 桥接测试。客户端的 WebSocket 传输使用系统 WinHTTP。目录索引见 [AGENTS.md](AGENTS.md)。
 
 ## 本机一键开发与集成测试脚本
 
-日常重复验证不需要手写 WSL 与 Windows 环境变量桥接，在 PowerShell 7 中执行（或从 Git Bash 调 `pwsh -NoProfile -File ...`）：
+完成上面的首次 CMake 配置后，在 PowerShell 7 中执行（或从 Git Bash 调 `pwsh -NoProfile -File ...`）。脚本共用 `scripts/paths.ps1`，使用进程级 `CACHE_ROOT`（默认 `E:\Cache`）。RTC 联调另需先在 WSL 构建 StreamRelay 的 `debug` 预设；脚本将同级 `StreamRelay` 与 `Build/StreamRelay/debug/streamrelay` 分别转换为 Linux 路径，也可以用 `-StreamRelayDir` 和 `-StreamRelayBin` 显式指定。手动运行 `rtc_it` 需同时设置 `LIVEMESH_SR_WSL_DIR`、`LIVEMESH_SR_WSL_BIN` 与下文的 Windows 进程和测试库变量。
 
 ```powershell
 # 环境体检：Go、MinGW、可用 protoc、StreamRelay 与 pg_virtualenv 是否就绪
 pwsh -NoProfile -File scripts/dev.ps1 doctor
+
+# 构建后台、压测工具、客户端和互通程序
+pwsh -NoProfile -File scripts/dev.ps1 build
 
 # 常规全量门禁：Go build/vet/test + 客户端 CTest（加 -Race 同时跑网关/房间/适配器竞争检测）
 pwsh -NoProfile -File scripts/dev.ps1 test
@@ -268,6 +272,8 @@ pwsh -NoProfile -File scripts/dev.ps1 interop
 
 # 集成测试：自动起一次性 PostgreSQL（默认先重新构建后台与客户端），测完自动销毁
 pwsh -NoProfile -File scripts/itest.ps1 -Package ./server/acceptance/mic -Run '^TestMic'
+pwsh -NoProfile -File scripts/itest.ps1 -Tags 'dbtest,cachetest' -WithRedis
+pwsh -NoProfile -File scripts/itest.ps1 -Tags 'sessiontest,cachetest' -WithRedis -Timeout 360s
 pwsh -NoProfile -File scripts/itest.ps1 -Tags rtc_it -VerboseGo   # StreamRelay 真实联调
 pwsh -NoProfile -File scripts/itest.ps1 -Tags sessiontest -WithRedis -Package ./server/acceptance/recovery -Run TestMultiInstanceCrossGatewayFlow
 ```
@@ -283,9 +289,9 @@ pwsh -NoProfile -File scripts/itest.ps1 -Tags sessiontest -WithRedis -Package ./
 ```powershell
 $env:LIVEMESH_TOKEN_A = Read-Host '临时测试值 A' -MaskInput
 $env:LIVEMESH_TOKEN_B = Read-Host '临时测试值 B' -MaskInput
-go build -o ./out/livemesh.exe ./server
+go build -o E:/Cache/Build/live-mesh/out/livemesh.exe ./server
 if ($LASTEXITCODE) { throw '后台构建失败' }
-.\out\livemesh.exe -listen 127.0.0.1:8787
+E:/Cache/Build/live-mesh/out/livemesh.exe -listen 127.0.0.1:8787
 ```
 
 看到 `READY ws://127.0.0.1:8787/ws` 后再启动客户端。端口被占用时可改用 `-listen 127.0.0.1:0`，把实际输出的端点传给客户端。缺少凭据、凭据相同、地址非法或监听失败会以 `START_FAILED` 非零退出。
@@ -312,7 +318,7 @@ if ($LASTEXITCODE) { throw '后台构建失败' }
 ```powershell
 $env:Path = "D:/Dev/Toolchains/MSYS2/mingw64/bin;$env:Path"
 $env:LIVEMESH_TOKEN = Read-Host '临时测试值 A' -MaskInput
-.\client\build\live_mesh_client.exe --endpoint ws://127.0.0.1:8787/ws --heartbeats 4
+E:/Cache/Build/live-mesh/client/live_mesh_client.exe --endpoint ws://127.0.0.1:8787/ws --heartbeats 4
 ```
 
 正常输出依次是 `CONNECTED connect-1`、`PONG ping-1 rtt_us=...` 至 `PONG ping-4 rtt_us=...` 和 `CLOSED`，约 20 秒。省略 `--heartbeats` 会持续运行，设为 0 则登录后退出。
@@ -359,7 +365,7 @@ $env:LIVEMESH_TOKEN = Read-Host '临时测试值 A' -MaskInput
 
 ```powershell
 go test -count=1 -run TestRecover ./server/internal/gateway ./server/internal/room ./server/internal/signaling
-ctest --test-dir client/build -R 'Recover|Resume|Reconnect|GapDuringLeave|LeaveIntent' --output-on-failure
+ctest --test-dir E:/Cache/Build/live-mesh/client -R 'Recover|Resume|Reconnect|GapDuringLeave|LeaveIntent' --output-on-failure
 go test -tags sessiontest -count=1 -v -run '^TestRecovery' ./server/acceptance/recovery
 go test -tags 'sessiontest,cachetest' -count=1 -v -run '^TestRecoveryRank' ./server/acceptance/recovery
 ```
@@ -453,7 +459,7 @@ B 输入 `watch-status W1` 可查看本人的结果。A 查询同一编号收到
 **复现未决操作**　在已设置临时凭据的后台终端退出旧进程，以以下命令重新启动。两个客户端重新登录、进房，重复上述流程。重启保留房间资料，清空会话和业务内存记录，编号从头开始。
 
 ```powershell
-.\out\livemesh.exe -listen 127.0.0.1:8787 -mock-media hold-revoke
+E:/Cache/Build/live-mesh/out/livemesh.exe -listen 127.0.0.1:8787 -mock-media hold-revoke
 ```
 
 | `-mock-media` | 如何核对 |
@@ -487,7 +493,7 @@ B 重新入房后可输入 `watch-status W1` 核对本人旧记录。个人撤�
 
 ```powershell
 $env:LIVEMESH_TOKEN_C = Read-Host '临时测试值 C' -MaskInput
-.\out\livemesh.exe -listen 127.0.0.1:8787 -mock-rtc normal -mock-address path
+E:/Cache/Build/live-mesh/out/livemesh.exe -listen 127.0.0.1:8787 -mock-rtc normal -mock-address path
 ```
 
 分别在三个客户端窗口设置 `LIVEMESH_TOKEN`，输入对应的 A、B、C 测试值。按上文运行客户端，省略 `--heartbeats`。每步等到出现预期结果再继续。
@@ -564,15 +570,18 @@ Redis 不可读时提示 `RANK_UNAVAILABLE`。互动不等写榜，短时故障�
 
 若用脚本启动后台并将标准错误重定向到管道，脚本应持续读取日志。管道写满会阻塞同步日志输出，可能导致客户端等不到回复。
 
-在已配置 MinGW 路径的终端按[PostgreSQL 测试环境](#postgresql-测试环境)设置 `LIVEMESH_TEST_DATABASE_URL`。测试自备临时凭据和随机回环端口，启动真实进程及受控对端，普通 Go 测试和 CTest 不启动对端。两个可执行文件都必须存在。`sessiontest` 覆盖登录、房间资料、升级限速、场次、观看、麦位、互动及断线恢复。三客户端场景按两种地址规则分别验证满席、断开换人、观看恢复和立即重开。观看测试分别用 `path` 和 `query` 核对换发、到期、明确拒绝和未决撤权。覆盖双客户端演示、受控对端、异常断开与单侧心跳超时。
+在已配置 MinGW 路径的终端按[PostgreSQL 测试环境](#postgresql-测试环境)设置 `LIVEMESH_TEST_DATABASE_URL`。测试自备临时凭据和随机回环端口，启动真实进程及受控对端，普通 Go 测试和 CTest 不启动对端。全量套件需要后台、客户端和 M4 压测工具三个可执行文件。`sessiontest` 覆盖登录、房间资料、升级限速、场次、观看、麦位、互动及断线恢复。三客户端场景按两种地址规则分别验证满席、断开换人、观看恢复和立即重开。观看测试分别用 `path` 和 `query` 核对换发、到期、明确拒绝和未决撤权。覆盖双客户端演示、受控对端、异常断开与单侧心跳超时。
 
 ```powershell
-go build -o ./out/livemesh.exe ./server
-if ($LASTEXITCODE) { throw '后台构建失败' }
-cmake --build client/build
-if ($LASTEXITCODE) { throw '客户端构建失败' }
-$env:LIVEMESH_SERVER = (Resolve-Path './out/livemesh.exe' -ErrorAction Stop).Path
-$env:LIVEMESH_CLIENT = (Resolve-Path './client/build/live_mesh_client.exe' -ErrorAction Stop).Path
+# 全量会话套件还需按「房间缓存测试环境」提供独立的 LIVEMESH_TEST_REDIS_URL。
+# 也可直接用 pwsh -NoProfile -File scripts/itest.ps1 -Tags sessiontest -WithRedis 代替本段。
+pwsh -NoProfile -File scripts/dev.ps1 build
+if ($LASTEXITCODE) { throw '构建失败' }
+$env:LIVEMESH_SERVER = (Resolve-Path 'E:/Cache/Build/live-mesh/out/livemesh.exe' -ErrorAction Stop).Path
+$env:LIVEMESH_LOADGEN = (Resolve-Path 'E:/Cache/Build/live-mesh/out/loadgen.exe' -ErrorAction Stop).Path
+$env:LIVEMESH_CLIENT = (Resolve-Path 'E:/Cache/Build/live-mesh/client/live_mesh_client.exe' -ErrorAction Stop).Path
+$env:LIVEMESH_TEST_RESULTS = 'E:/Cache/TestResults/live-mesh'
+[IO.Directory]::CreateDirectory($env:LIVEMESH_TEST_RESULTS) | Out-Null
 go test -tags sessiontest -count=1 -timeout 240s -v ./server/acceptance/...
 if ($LASTEXITCODE) { throw '本机会话验证失败' }
 ```
@@ -581,7 +590,7 @@ if ($LASTEXITCODE) { throw '本机会话验证失败' }
 
 M0 已于 2026-12-19 验收。[现行规格](openspec/specs/signaling/spec.md)与[归档证据](openspec/changes/archive/2026-12-19-add-signaling-protobuf/tasks.md#验证记录)覆盖离线互读、请求关联和拒绝条件。
 
-两端使用同一份 [signaling.proto](shared/protobuf/client/v1/signaling.proto)。CMake 通过 vcpkg 基线中的 Protobuf `6.33.4#2` 自动生成 C++ 文件到 `client/build/`，无需 Go。Go 生成文件 [signaling.pb.go](generated/go/client/v1/signaling.pb.go) 随源码维护。
+两端使用同一份 [signaling.proto](shared/protobuf/client/v1/signaling.proto)。CMake 通过 vcpkg 基线中的 Protobuf `6.33.4#2` 自动生成 C++ 文件到 `E:/Cache/Build/live-mesh/client/`，无需 Go。Go 生成文件 [signaling.pb.go](generated/go/client/v1/signaling.pb.go) 随源码维护。
 
 在线场次命令使用 `StartLive`、`StopLive` 和 `GetOperation`。`OperationStatus` 单独回复发起者，`LiveSnapshot` 向在房成员同步公开状态，`PublishAccess` 只送达首次申请时的主播入房记录。`Joined.live` 携带最新场次，首次开播前该字段为空。
 
@@ -604,7 +613,7 @@ M0 已于 2026-12-19 验收。[现行规格](openspec/specs/signaling/spec.md)�
 $env:GOBIN = Join-Path $PWD '.agents/bin'
 $env:Path = "$env:GOBIN;$env:Path"
 go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
-$protoc = './client/build/vcpkg_installed/x64-mingw-dynamic/tools/protobuf/protoc.exe'
+$protoc = 'E:/Cache/Build/live-mesh/client/vcpkg_installed/x64-mingw-dynamic/tools/protobuf/protoc.exe'
 & $protoc --version
 protoc-gen-go --version
 go list -m google.golang.org/protobuf
@@ -619,9 +628,9 @@ go test -count=1 ./server/internal/signaling
 在同一终端完成客户端配置后，从仓库根目录执行。每次使用新的临时目录，C++ 写出 `JoinRoom`，Go 读取并回写合成的 `Joined`，C++ 读回并检查标题、请求 ID 和房间 ID。测试辅助程序只在显式构建时生成。
 
 ```powershell
-cmake --build client/build --target signaling_interop
+cmake --build E:/Cache/Build/live-mesh/client --target signaling_interop
 if ($LASTEXITCODE) { throw '互通辅助程序构建失败' }
-$env:LIVEMESH_INTEROP_HELPER = (Resolve-Path './client/build/signaling_interop.exe').Path
+$env:LIVEMESH_INTEROP_HELPER = (Resolve-Path 'E:/Cache/Build/live-mesh/client/signaling_interop.exe').Path
 $results = go test -tags interop -count=1 -v -run '^TestInterop' ./server/internal/signaling
 $results
 if ($LASTEXITCODE -or ($results -match '^--- PASS: TestInteropAC0[1-8] ').Count -ne 8) { throw '互通用例失败或未执行完整' }
