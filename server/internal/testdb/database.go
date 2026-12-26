@@ -1,4 +1,4 @@
-//go:build dbtest || sessiontest || cachetest
+//go:build dbtest || sessiontest || cachetest || rtc_it
 
 package testdb
 

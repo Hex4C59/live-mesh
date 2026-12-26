@@ -3,520 +3,345 @@
 package media
 
 import (
-	"bufio"
+	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
-	"net"
-	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	pb "github.com/Hex4C59/live-mesh/generated/go/client/v1"
+	. "github.com/Hex4C59/live-mesh/server/internal/processtest"
 	"github.com/coder/websocket"
 	"google.golang.org/protobuf/proto"
 )
 
 type itWSClient struct {
+	t         *testing.T
 	conn      *websocket.Conn
 	sessionID string
 	requestID int
-	roomID    uint64
-	t         *testing.T
+	joined    uint64
 }
 
-func dialITClient(t *testing.T, ctx context.Context, wsURL, credential string) *itWSClient {
+func joinRTCClient(t *testing.T, ctx context.Context, wsURL, credential, user string) *itWSClient {
 	t.Helper()
-	conn, _, err := websocket.Dial(ctx, wsURL, nil)
-	if err != nil {
-		t.Fatalf("dial: %v", err)
-	}
-	c := &itWSClient{conn: conn, requestID: 0, t: t}
-	env := &pb.Envelope{Version: 1, RequestId: "connect", Payload: &pb.Envelope_Connect{Connect: &pb.Connect{Credential: credential}}}
-	raw, _ := proto.Marshal(env)
-	if err := conn.Write(ctx, websocket.MessageBinary, raw); err != nil {
+	c := &itWSClient{t: t, conn: TestDial(t, ctx, wsURL)}
+	login := &pb.Envelope{Version: 1, RequestId: "connect", Payload: &pb.Envelope_Connect{Connect: &pb.Connect{Credential: credential}}}
+	if err := Send(ctx, c.conn, login); err != nil {
 		t.Fatal(err)
 	}
-	_, data, err := conn.Read(ctx)
-	if err != nil {
-		t.Fatal(err)
+	c.sessionID = c.expect("login", func(e *pb.Envelope) bool { return e.GetConnected() != nil }).SessionId
+	c.send(&pb.Envelope{Payload: &pb.Envelope_JoinRoom{JoinRoom: &pb.JoinRoom{}}})
+	joined := c.expect("join", func(e *pb.Envelope) bool { return e.GetJoined() != nil }).GetJoined()
+	if joined.SelfUserId != user {
+		t.Fatal("wrong RTC test identity")
 	}
-	var reply pb.Envelope
-	if err := proto.Unmarshal(data, &reply); err != nil || reply.GetConnected() == nil {
-		t.Fatalf("connect failed: %+v err=%v", reply.GetError(), err)
+	c.joined = joined.Roster.Revision
+	if user != "A" {
+		c.expect("watch", func(e *pb.Envelope) bool {
+			return e.GetWatchChanged().GetStatus().GetState() == pb.WatchState_WATCH_GRANTED
+		})
 	}
-	c.sessionID = reply.GetSessionId()
 	return c
 }
 
 func (c *itWSClient) send(e *pb.Envelope) {
 	c.t.Helper()
 	c.requestID++
-	e.Version = 1
+	e.Version, e.SessionId, e.RoomId = 1, c.sessionID, 1001
 	e.RequestId = fmt.Sprintf("it-req-%d", c.requestID)
-	e.SessionId = c.sessionID
-	if e.RoomId == 0 {
-		e.RoomId = c.roomID
-	}
-	raw, err := proto.Marshal(e)
-	if err != nil {
-		c.t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(c.t.Context(), 3*time.Second)
 	defer cancel()
-	if err := c.conn.Write(ctx, websocket.MessageBinary, raw); err != nil {
+	if err := Send(ctx, c.conn, e); err != nil {
 		c.t.Fatal(err)
 	}
 }
 
-func (c *itWSClient) read(timeout time.Duration) *pb.Envelope {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	_, data, err := c.conn.Read(ctx)
-	if err != nil {
-		return nil
-	}
-	var env pb.Envelope
-	if proto.Unmarshal(data, &env) != nil {
-		return nil
-	}
-	return &env
-}
-
-func (c *itWSClient) waitFor(timeout time.Duration, pred func(*pb.Envelope) bool) *pb.Envelope {
+func (c *itWSClient) expect(label string, matches func(*pb.Envelope) bool) *pb.Envelope {
 	c.t.Helper()
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		env := c.read(time.Until(deadline))
-		if env == nil {
-			break
+	ctx, cancel := context.WithTimeout(c.t.Context(), 8*time.Second)
+	defer cancel()
+	for {
+		_, data, err := c.conn.Read(ctx)
+		if err != nil {
+			c.t.Fatalf("reading %s: %v", label, err)
 		}
-		if pred(env) {
-			return env
+		var msg pb.Envelope
+		if err := proto.Unmarshal(data, &msg); err != nil || msg.GetError() != nil {
+			c.t.Fatalf("invalid response waiting for %s (%s)", label, msg.GetError().GetCode())
+		}
+		if c.sessionID != "" && (msg.SessionId != c.sessionID || msg.RoomId != 1001) {
+			c.t.Fatalf("wrong connection or room for %s", label)
+		}
+		if matches(&msg) {
+			return &msg
+		}
+		if u := msg.GetMicUpdated(); u.GetAccess() != "" || u.GetSubscribeAccess() != "" {
+			c.t.Fatalf("unexpected private grant while waiting for %s", label)
 		}
 	}
-	return nil
 }
 
-type hostConsole struct {
-	cmd   *exec.Cmd
-	in    io.WriteCloser
-	mu    sync.Mutex
-	lines []string
+func (c *itWSClient) activeMic(live, app string) *pb.MicUpdated {
+	c.t.Helper()
+	e := c.expect("private ACTIVE", func(e *pb.Envelope) bool {
+		return e.GetMicUpdated().GetStatus().GetState() == pb.MicState_MIC_ACTIVE
+	})
+	u := e.GetMicUpdated()
+	if e.EventSeq != 0 || u.JoinedRevision != c.joined || u.Status.UserId != "B" || u.Status.LiveId != live || u.Status.ApplicationId != app {
+		c.t.Fatal("private grant did not match current seat and membership")
+	}
+	return u
 }
 
-func startHostConsole(ctx context.Context, bin, wsURL, token string) (*hostConsole, error) {
-	absBin, err := filepath.Abs(bin)
-	if err != nil {
-		return nil, err
+func (c *itWSClient) expectSeat(live, guest string) {
+	c.t.Helper()
+	e := c.expect("public seat", func(e *pb.Envelope) bool { return e.GetMicChanged() != nil })
+	if seat := e.GetMicChanged(); e.EventSeq == 0 || seat.LiveId != live || seat.UserId != guest {
+		c.t.Fatal("unexpected public seat")
 	}
-	cmd := exec.CommandContext(ctx, absBin, "--endpoint", wsURL, "--headless",
-		"--video", "synthetic", "--audio", "synthetic", "--auto-access")
-	cmd.Env = append(os.Environ(),
-		"PATH="+`D:\Dev\Toolchains\MSYS2\mingw64\bin;`+os.Getenv("PATH"),
-		"LIVEMESH_TOKEN="+token)
-	in, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, err
-	}
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		return nil, err
-	}
-	h := &hostConsole{cmd: cmd, in: in}
-	go func() {
-		sc := bufio.NewScanner(out)
-		sc.Buffer(make([]byte, 65536), 65536)
-		for sc.Scan() {
-			h.mu.Lock()
-			h.lines = append(h.lines, sc.Text())
-			h.mu.Unlock()
+}
+
+func (c *itWSClient) waitMicRevoked(app string) {
+	c.t.Helper()
+	for deadline := time.Now().Add(8 * time.Second); ; {
+		query := &pb.Envelope{Payload: &pb.Envelope_MicQuery{MicQuery: &pb.GetMicStatus{ApplicationId: app}}}
+		c.send(query)
+		result := c.expect("mic revoke", func(e *pb.Envelope) bool { return e.RequestId == query.RequestId }).GetMicStatus()
+		if result.GetApplicationId() != app || result.GetState() != pb.MicState_MIC_ENDED || result.Revoke == pb.OperationState_FAILED {
+			c.t.Fatal("unexpected mic termination or revocation result")
 		}
-	}()
-	return h, nil
+		if result.Revoke == pb.OperationState_SUCCEEDED {
+			return
+		}
+		if time.Now().After(deadline) {
+			c.t.Fatal("mic leave did not confirm revocation")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
-func (h *hostConsole) send(line string) {
-	_, _ = io.WriteString(h.in, line+"\n")
-}
-
-func (h *hostConsole) snapshot() []string {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return append([]string(nil), h.lines...)
-}
-
-func (h *hostConsole) waitFor(substr string, timeout time.Duration) string {
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		for _, line := range h.snapshot() {
-			if strings.Contains(line, substr) {
-				return line
+func startRTCBackend(t *testing.T) (*rtcRelay, context.Context, string, func() string) {
+	t.Helper()
+	// Keep the rtc_it runner's existing environment contract and reuse the schema
+	// isolation and process lifecycle of the other black-box acceptance suites.
+	if os.Getenv("LIVEMESH_TEST_DATABASE_URL") == "" {
+		t.Setenv("LIVEMESH_TEST_DATABASE_URL", os.Getenv("LIVEMESH_DATABASE_URL"))
+	}
+	for name, rel := range map[string]string{"LIVEMESH_SERVER": "out/livemesh.exe", "LIVEMESH_CLIENT": "client/build/live_mesh_client.exe"} {
+		if os.Getenv(name) == "" {
+			bin, err := filepath.Abs(filepath.Join("..", "..", "..", rel))
+			if err != nil {
+				t.Fatal(err)
 			}
+			t.Setenv(name, bin)
 		}
-		time.Sleep(50 * time.Millisecond)
 	}
-	return ""
-}
-
-func wslExec(dir, script string) (string, error) {
-	cmd := exec.Command("wsl", "-e", "bash", "-lc", fmt.Sprintf("cd %s && %s", dir, script))
-	out, err := cmd.CombinedOutput()
-	return string(out), err
+	relay := startRTCRelay(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	t.Cleanup(cancel)
+	wsURL, stop := StartConfigured(t, ctx, ServiceDatabase(t), true,
+		[]string{"LIVEMESH_MEDIA_CONTROL_TOKEN=" + relay.token}, "-media-provider=streamrelay",
+		"-publish-base="+relay.rtmp, "-play-base="+relay.http, "-media-control-url="+relay.control, "-rtc-url="+relay.rtc)
+	return relay, ctx, wsURL, stop
 }
 
 func TestStreamRelayRTCMicJointAC135(t *testing.T) {
-	srDir := os.Getenv("LIVEMESH_SR_WSL_DIR")
-	dsn := os.Getenv("LIVEMESH_DATABASE_URL")
-	if srDir == "" || dsn == "" {
-		t.Skip("set LIVEMESH_SR_WSL_DIR and LIVEMESH_DATABASE_URL")
+	relay, ctx, wsURL, stop := startRTCBackend(t)
+	// A's test session receives its own private grants, never a console dump or B's subscription.
+	host := joinRTCClient(t, ctx, wsURL, TestToken, "A")
+	host.send(&pb.Envelope{CommandId: hexCmd(1), Payload: &pb.Envelope_StartLive{StartLive: &pb.StartLive{}}})
+	grant := host.expect("RTMP publish access", func(e *pb.Envelope) bool { return e.GetPublishAccess() != nil }).GetPublishAccess()
+	live := grant.LiveId
+	if !strings.HasPrefix(grant.Access, relay.rtmp+"/") || live == "" {
+		t.Fatal("missing authorized RTMP target")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
-	defer cancel()
-
-	// Isolate control state in a new schema derived from the DSN.
-	parsedDSN, err := url.Parse(dsn)
-	if err != nil {
+	publisher := exec.CommandContext(ctx, Executable(t, "LIVEMESH_CLIENT"), "--publish", grant.Access,
+		"--video", "synthetic", "--audio", "synthetic", "--headless", "--duration-ms", "60000")
+	publisher.Env = ChildEnv()
+	var console bytes.Buffer
+	publisher.Stdout, publisher.Stderr = &console, &console
+	if err := publisher.Start(); err != nil {
 		t.Fatal(err)
 	}
-	itSchema := fmt.Sprintf("rtc_it_%d", time.Now().UnixNano()%1000000000)
-	setup := fmt.Sprintf(`CREATE SCHEMA %s; SET search_path TO %s;`, itSchema, itSchema)
-	createOut, err := exec.Command("wsl", "-e", "bash", "-lc",
-		fmt.Sprintf(`psql '%s' -v ON_ERROR_STOP=1 -c %q`, dsn, setup)).CombinedOutput()
-	if err != nil {
-		t.Fatalf("create isolated schema failed: %v %s", err, string(createOut))
-	}
-	itDSN := *parsedDSN
-	itDSN.RawQuery = parsedDSN.RawQuery + "&options=-c%20search_path%3D" + itSchema
-	_ = itSchema
-
-	freeTCPPort := func() int {
-		l, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
+	t.Cleanup(func() {
+		if publisher.ProcessState == nil {
+			_ = publisher.Process.Kill()
+			_ = publisher.Wait()
 		}
-		p := l.Addr().(*net.TCPAddr).Port
-		l.Close()
-		return p
-	}
-	freeUDPPort := func() int {
-		c, err := net.ListenPacket("udp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		p := c.LocalAddr().(*net.UDPAddr).Port
-		c.Close()
-		return p
-	}
-	rtmpPort := freeTCPPort()
-	httpPort := freeTCPPort()
-	controlPort := freeTCPPort()
-	rtcPort := freeUDPPort()
-	wsPort := freeTCPPort()
-	const ctlToken = "it-rtc-control-secret-9c8b7a"
-
-	logDir := filepath.Join("..", "..", "..", "test-results")
-	sr := exec.Command("wsl", "-e", "bash", "-lc",
-		fmt.Sprintf("cd %s && exec ./build/debug/streamrelay --rtmp --port %d --http-port %d --control-port %d --control-token %s --rtc-port %d",
-			srDir, rtmpPort, httpPort, controlPort, ctlToken, rtcPort))
-	srLog, _ := os.Create(filepath.Join(logDir, "rtc_it_streamrelay.log"))
-	if srLog != nil {
-		sr.Stdout, sr.Stderr = srLog, srLog
-		defer srLog.Close()
-	}
-	if err := sr.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		_, _ = wslExec(srDir, fmt.Sprintf("fuser -k %d/tcp %d/tcp %d/udp %d/tcp 2>/dev/null || true",
-			controlPort, httpPort, rtcPort, rtmpPort))
-		_ = sr.Process.Kill()
-	}()
-
-	readySR := false
-	for i := 0; i < 60; i++ {
-		rq, _ := http.NewRequest("GET", fmt.Sprintf("http://127.0.0.1:%d/control/v1/rtc/sessions?stream_key=x", controlPort), nil)
-		rq.Header.Set("X-Control-Token", ctlToken)
-		r, err := http.DefaultClient.Do(rq)
-		if err == nil {
-			r.Body.Close()
-			if r.StatusCode == 200 {
-				readySR = true
-				break
-			}
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-	if !readySR {
-		t.Fatal("StreamRelay control/RTC not ready")
-	}
-
-	goBin, err := filepath.Abs(filepath.Join("..", "..", "..", "out", "livemesh.exe"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	goCmd := exec.Command(goBin, "-listen", fmt.Sprintf("127.0.0.1:%d", wsPort),
-		"-media-provider=streamrelay",
-		"-publish-base=rtmp://127.0.0.1:"+itoa(rtmpPort)+"/live",
-		"-play-base=http://127.0.0.1:"+itoa(httpPort)+"/live",
-		"-media-control-url=http://127.0.0.1:"+itoa(controlPort),
-		"-media-control-token="+ctlToken,
-		"-rtc-url=rtc://127.0.0.1:"+itoa(rtcPort),
-	)
-	goCmd.Env = append(os.Environ(), "LIVEMESH_DATABASE_URL="+itDSN.String(),
-		"LIVEMESH_TOKEN_A=it-rtc-token-a", "LIVEMESH_TOKEN_B=it-rtc-token-b")
-	initCmd := exec.Command(goBin, "room", "init")
-	initCmd.Env = goCmd.Env
-	if initOut, err := initCmd.CombinedOutput(); err != nil {
-		t.Fatalf("room init failed: %v %s", err, string(initOut))
-	}
-	goLog, _ := os.Create(filepath.Join(logDir, "rtc_it_go.log"))
-	if goLog != nil {
-		goCmd.Stderr = goLog
-		defer goLog.Close()
-	}
-	goOutReader, err := goCmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := goCmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = goCmd.Process.Kill() }()
-	goReadyCh := make(chan bool, 1)
-	go func() {
-		sc := bufio.NewScanner(goOutReader)
-		for sc.Scan() {
-			if strings.HasPrefix(sc.Text(), "READY ws://") {
-				goReadyCh <- true
-				return
-			}
-		}
-		goReadyCh <- false
-	}()
-	select {
-	case ok := <-goReadyCh:
-		if !ok {
-			t.Fatal("Go server exited before READY")
-		}
-	case <-time.After(15 * time.Second):
-		t.Fatal("Go server READY timeout")
-	}
-
-	wsURL := fmt.Sprintf("ws://127.0.0.1:%d/ws", wsPort)
-	host, err := startHostConsole(ctx, filepath.Join("..", "..", "..", "client", "build", "live_mesh_client.exe"), wsURL, "it-rtc-token-a")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		host.send("quit")
-		time.Sleep(300 * time.Millisecond)
-		_ = host.cmd.Process.Kill()
-	}()
-	if host.waitFor("CONNECTED", 10*time.Second) == "" {
-		t.Fatalf("host client not connected, lines=%v", host.snapshot())
-	}
-	host.send("join 1001")
-	if host.waitFor("JOINED", 10*time.Second) == "" {
-		t.Fatal("host did not join")
-	}
-	host.send("start")
-	if host.waitFor("PUBLISH_STARTED", 15*time.Second) == "" {
-		t.Fatalf("host did not start publishing, lines=%v", host.snapshot())
-	}
-	if host.waitFor("phase=LIVE", 25*time.Second) == "" {
-		t.Fatalf("live did not reach LIVE, lines=%v", host.snapshot())
-	}
-	t.Log("HOST LIVE WITH REAL RTMP MEDIA READY")
-
-	viewer := dialITClient(t, ctx, wsURL, "it-rtc-token-b")
-	defer viewer.conn.CloseNow()
-	viewer.roomID = 1001
-	viewer.send(&pb.Envelope{Payload: &pb.Envelope_JoinRoom{JoinRoom: &pb.JoinRoom{}}})
-	if viewer.waitFor(8*time.Second, func(e *pb.Envelope) bool { return e.GetJoined() != nil }) == nil {
-		t.Fatal("viewer join failed")
-	}
-	if viewer.waitFor(10*time.Second, func(e *pb.Envelope) bool {
-		w := e.GetWatchChanged()
-		return w != nil && w.GetStatus().GetState() == pb.WatchState_WATCH_GRANTED
-	}) == nil {
-		t.Fatal("viewer did not get watch grant")
-	}
-
-	liveID := "L1"
-	viewer.send(&pb.Envelope{CommandId: hexCmd(1), Payload: &pb.Envelope_ApplyMic{ApplyMic: &pb.ApplyMic{LiveId: liveID}}})
-	appID := ""
-	waitAppDeadline := time.Now().Add(8 * time.Second)
-	for appID == "" && time.Now().Before(waitAppDeadline) {
-		for _, line := range host.snapshot() {
-			if strings.HasPrefix(line, "MOCK_MIC ") && strings.Contains(line, "WAITING") {
-				fields := strings.Fields(line)
-				if len(fields) >= 4 {
-					appID = fields[1]
-				}
-			}
-		}
-		if appID == "" {
-			time.Sleep(100 * time.Millisecond)
-		}
-	}
-	if appID == "" {
-		t.Fatalf("could not parse application_id from host console: %v", host.snapshot())
-	}
-	t.Log("APPLICATION ID:", appID)
-
-	host.send("mic-approve " + liveID + " " + appID)
-	micUpd := viewer.waitFor(8*time.Second, func(e *pb.Envelope) bool {
-		u := e.GetMicUpdated()
-		return u != nil && u.GetStatus().GetState() == pb.MicState_MIC_ACTIVE
+		relay.checkLogs(t, console.String())
 	})
-	if micUpd == nil {
-		t.Fatal("viewer did not get MIC_ACTIVE")
-	}
-	access := micUpd.GetMicUpdated().GetAccess()
-	var parsed struct {
-		PublishURL string `json:"publish_url"`
-		ListenURL  string `json:"listen_url"`
-	}
-	if err := json.Unmarshal([]byte(access), &parsed); err != nil {
-		t.Fatalf("mic access not JSON: %q (%v)", access, err)
-	}
-	if strings.Contains(access, ctlToken) {
-		t.Fatal("control token leaked in access")
-	}
-	t.Logf("MIC_ACTIVE access ok publish_url=%s", redactURL(parsed.PublishURL))
-
-	recvScript := fmt.Sprintf("timeout 15 python3 tools/rtc_peer.py recv '%s' --count 3 --timeout-ms 6000", parsed.ListenURL)
-	sendScript := fmt.Sprintf("timeout 15 python3 tools/rtc_peer.py send '%s' --count 5 --interval-ms 50", parsed.PublishURL)
-
-	recvOut := make(chan string, 1)
-	go func() {
-		out, _ := wslExec(srDir, recvScript)
-		recvOut <- out
-	}()
-	time.Sleep(700 * time.Millisecond)
-	if out, err := wslExec(srDir, sendScript); err != nil {
-		t.Fatalf("rtc send failed: %v %s", err, out)
-	}
-	recvRes := <-recvOut
-	if !strings.Contains(recvRes, "RECEIVED 3") {
-		t.Fatalf("expected 3 forwarded RTP packets, got %q", recvRes)
-	}
-	t.Log("REAL RTP FORWARDED: RECEIVED 3")
-
-	// Leave mic revokes tickets and disconnects endpoints.
-	viewer.send(&pb.Envelope{CommandId: hexCmd(3), Payload: &pb.Envelope_LeaveMic{LeaveMic: &pb.LeaveMic{
-		LiveId: liveID, ApplicationId: appID,
-	}}})
-	revoked := false
-	pollDeadline := time.Now().Add(8 * time.Second)
-	for !revoked && time.Now().Before(pollDeadline) {
-		viewer.requestID++
-		viewer.send(&pb.Envelope{RequestId: fmt.Sprintf("it-status-%d", viewer.requestID),
-			Payload: &pb.Envelope_MicQuery{MicQuery: &pb.GetMicStatus{ApplicationId: appID}}})
-		if env := viewer.waitFor(2*time.Second, func(e *pb.Envelope) bool {
-			st := e.GetMicStatus()
-			return st != nil && st.GetApplicationId() == appID
-		}); env != nil && env.GetMicStatus().GetRevoke() == pb.OperationState_SUCCEEDED {
-			revoked = true
-		}
-		if !revoked {
-			time.Sleep(100 * time.Millisecond)
-		}
-	}
-	if !revoked {
-		t.Fatal("mic leave did not report revoke SUCCEEDED via mic-status")
-	}
-	replayOut, _ := wslExec(srDir, fmt.Sprintf("python3 tools/rtc_peer.py send '%s' --count 1 2>&1 || true", parsed.PublishURL))
-	if !strings.Contains(replayOut, "HELLO rejected") {
-		t.Fatalf("revoked publish ticket was not rejected on replay: %q", replayOut)
-	}
-	t.Log("REVOKED TICKET REPLAY REJECTED: HELLO rejected")
-
-	// Re-grant then host stop -> RevokeLive revokes RTC tickets too.
-	viewer.send(&pb.Envelope{CommandId: hexCmd(4), Payload: &pb.Envelope_ApplyMic{ApplyMic: &pb.ApplyMic{LiveId: liveID}}})
-	appID2 := ""
-	waitApp2 := time.Now().Add(8 * time.Second)
-	for appID2 == "" && time.Now().Before(waitApp2) {
-		for _, line := range host.snapshot() {
-			if strings.HasPrefix(line, "MOCK_MIC ") && strings.Contains(line, "WAITING") {
-				fields := strings.Fields(line)
-				if len(fields) >= 4 && fields[1] != appID {
-					appID2 = fields[1]
-				}
-			}
-		}
-		if appID2 == "" {
-			time.Sleep(100 * time.Millisecond)
-		}
-	}
-	if appID2 == "" {
-		t.Fatalf("second mic app id missing: %v", host.snapshot())
-	}
-	host.send("mic-approve " + liveID + " " + appID2)
-	micUpd2 := viewer.waitFor(8*time.Second, func(e *pb.Envelope) bool {
-		u := e.GetMicUpdated()
-		return u != nil && u.GetStatus().GetState() == pb.MicState_MIC_ACTIVE
+	host.expect("LIVE", func(e *pb.Envelope) bool {
+		return e.GetLiveSnapshot().GetLiveId() == live && e.GetLiveSnapshot().GetPhase() == pb.LivePhase_LIVE
 	})
-	if micUpd2 == nil {
-		t.Fatal("second MIC_ACTIVE missing")
-	}
-	var parsed2 struct {
-		PublishURL string `json:"publish_url"`
-	}
-	if err := json.Unmarshal([]byte(micUpd2.GetMicUpdated().GetAccess()), &parsed2); err != nil {
-		t.Fatalf("second mic access not JSON: %v", err)
-	}
+	t.Log("Windows synthetic RTMP reached LIVE")
+	guest := joinRTCClient(t, ctx, wsURL, SecondToken, "B")
+	observer := joinRTCClient(t, ctx, wsURL, ThirdToken, "C")
 
-	host.send("stop " + liveID)
-	if host.waitFor("phase=ENDED", 15*time.Second) == "" {
-		t.Fatal("live did not reach ENDED")
+	approve := func(n int) (string, rtcGrants) {
+		t.Helper()
+		guest.send(&pb.Envelope{CommandId: hexCmd(n), Payload: &pb.Envelope_ApplyMic{ApplyMic: &pb.ApplyMic{LiveId: live}}})
+		app := host.expect("mic request", func(e *pb.Envelope) bool { return e.GetMicRequested() != nil }).GetMicRequested().Status.ApplicationId
+		host.send(&pb.Envelope{CommandId: hexCmd(n + 1), Payload: &pb.Envelope_DecideMic{DecideMic: &pb.DecideMic{
+			LiveId: live, ApplicationId: app, Decision: pb.MicDecision_MIC_APPROVE,
+		}}})
+		b := guest.activeMic(live, app)
+		host.expectSeat(live, "B")
+		a := host.activeMic(live, app)
+		observer.expectSeat(live, "B")
+		if b.SubscribeAccess != "" || a.Access != "" || !proto.Equal(a.Status, b.Status) {
+			t.Fatal("RTC grant delivered to the wrong role or seat")
+		}
+		return app, relay.grants(t, b.Access, a.SubscribeAccess)
 	}
-	time.Sleep(500 * time.Millisecond)
-	replayOut2, _ := wslExec(srDir, fmt.Sprintf("python3 tools/rtc_peer.py send '%s' --count 1 2>&1 || true", parsed2.PublishURL))
-	if !strings.Contains(replayOut2, "HELLO rejected") {
-		t.Fatalf("stop-live RTC ticket not revoked: %q", replayOut2)
+	app, first := approve(2)
+	received := make(chan string, 1)
+	go func() { received <- relay.peer("recv", first.listen, "--count", "3", "--timeout-ms", "6000") }()
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		if s, ok := relay.sessions(first.key); ok && s.Subscribers == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("host subscriber did not attach")
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
-	t.Log("REVOKELIVE RTC TICKET REJECTED AFTER STOP")
+	if relay.peer("send", first.publish, "--count", "5", "--interval-ms", "50") != "SENT 5" || <-received != "RECEIVED 3" {
+		t.Fatal("failed real RTP forwarding between independent grants")
+	}
+	t.Log("B publish only, A listen only, C public seat; RECEIVED 3")
+	guest.send(&pb.Envelope{CommandId: hexCmd(4), Payload: &pb.Envelope_LeaveMic{LeaveMic: &pb.LeaveMic{LiveId: live, ApplicationId: app}}})
+	host.expectSeat(live, "")
+	observer.expectSeat(live, "")
+	guest.waitMicRevoked(app)
+	relay.requireRevoked(t, first)
+	t.Log("RevokeMic SUCCEEDED; both HELLO_DENIED; endpoints cleared")
 
-	for _, line := range host.snapshot() {
-		if strings.Contains(line, "token=") || strings.Contains(line, ctlToken) {
-			t.Fatalf("client console leaked credential: %q", line)
+	app2, second := approve(5)
+	host.send(&pb.Envelope{Payload: &pb.Envelope_LeaveRoom{LeaveRoom: &pb.LeaveRoom{}}})
+	host.expect("host left", func(e *pb.Envelope) bool { return e.GetLeft() != nil })
+	host.send(&pb.Envelope{Payload: &pb.Envelope_JoinRoom{JoinRoom: &pb.JoinRoom{}}})
+	rejoin := host.expect("host rejoin", func(e *pb.Envelope) bool { return e.GetJoined() != nil }).GetJoined()
+	host.joined = rejoin.Roster.Revision
+	managed := host.activeMic(live, app2)
+	if app2 == app || rejoin.GetMic().GetUserId() != "B" || managed.Access != "" || managed.SubscribeAccess != "" {
+		t.Fatal("host rejoin must keep the seat but not reissue access")
+	}
+	if relay.peer("recv", second.listen, "--count", "0") != "RECEIVED 0" || relay.peer("send", second.publish, "--count", "1") != "SENT 1" {
+		t.Fatal("host departure unexpectedly revoked a ticket for an active guest")
+	}
+	host.send(&pb.Envelope{CommandId: hexCmd(7), Payload: &pb.Envelope_LeaveMic{LeaveMic: &pb.LeaveMic{LiveId: live, ApplicationId: app2}}})
+	host.expectSeat(live, "")
+	observer.expectSeat(live, "")
+	guest.waitMicRevoked(app2)
+	relay.requireRevoked(t, second)
+	t.Log("Host returned without a new credential; host removal revoked both tickets")
+
+	app3, third := approve(8)
+	guest.conn.CloseNow()
+	host.expectSeat(live, "")
+	observer.expectSeat(live, "")
+	host.waitMicRevoked(app3)
+	relay.requireRevoked(t, third)
+	t.Log("Guest disconnect revoked both tickets")
+	guest = joinRTCClient(t, ctx, wsURL, SecondToken, "B")
+	_, last := approve(10)
+	if relay.peer("recv", last.listen, "--count", "0") != "RECEIVED 0" || relay.peer("send", last.publish, "--count", "1") != "SENT 1" {
+		t.Fatal("new mic grants not usable after previous leave")
+	}
+	host.send(&pb.Envelope{CommandId: hexCmd(12), Payload: &pb.Envelope_StopLive{StopLive: &pb.StopLive{LiveId: live}}})
+	op := host.expect("stop", func(e *pb.Envelope) bool { return e.GetOperationStatus().GetKind() == pb.OperationKind_STOP }).GetOperationStatus()
+	for _, c := range []*itWSClient{host, guest, observer} {
+		c.expect("ENDED", func(e *pb.Envelope) bool { return e.GetLiveSnapshot().GetPhase() == pb.LivePhase_ENDED })
+	}
+	for deadline := time.Now().Add(8 * time.Second); op.Status != pb.OperationState_SUCCEEDED; {
+		if time.Now().After(deadline) || op.Status == pb.OperationState_FAILED {
+			t.Fatal("stop did not confirm revocation")
+		}
+		host.send(&pb.Envelope{Payload: &pb.Envelope_GetOperation{GetOperation: &pb.GetOperation{OperationId: op.OperationId}}})
+		op = host.expect("stop revoke", func(e *pb.Envelope) bool { return e.GetOperationStatus().GetOperationId() == op.OperationId }).GetOperationStatus()
+		if op.Status != pb.OperationState_SUCCEEDED {
+			time.Sleep(100 * time.Millisecond)
 		}
 	}
-	for _, p := range []string{filepath.Join(logDir, "rtc_it_streamrelay.log"), filepath.Join(logDir, "rtc_it_go.log")} {
-		b, err := os.ReadFile(p)
-		if err == nil {
-			if strings.Contains(string(b), ctlToken) || strings.Contains(string(b), "token=") {
-				t.Fatalf("secret or token query leaked in %s", p)
+	relay.requireRevoked(t, last)
+	t.Log("RevokeLive SUCCEEDED; both HELLO_DENIED; endpoints cleared")
+	for _, c := range []*itWSClient{guest, observer, host} {
+		c.conn.CloseNow()
+	}
+	relay.checkLogs(t, stop())
+}
+
+// Exercise the product sessions as well as the wire-level assertions in AC-135.
+// No credential is extracted from the Windows clients or their console output.
+func TestStreamRelayWindowsMicDeliveryAC149AC151AC152(t *testing.T) {
+	relay, ctx, wsURL, stop := startRTCBackend(t)
+	host := StartConsole(t, ctx, wsURL, TestToken, "--auto-access", "--headless", "--video", "synthetic", "--audio", "synthetic")
+	guest := StartConsole(t, ctx, wsURL, SecondToken)
+	// Auto-publishing interleaves redacted media lifecycle lines with control replies.
+	waitHost := func(prefix string) {
+		t.Helper()
+		deadline := time.After(12 * time.Second)
+		for {
+			select {
+			case line, ok := <-host.Lines:
+				if !ok || strings.HasPrefix(line, "REJECTED") || strings.HasPrefix(line, "RECONNECTING") {
+					t.Fatalf("host failed while waiting for %s", prefix)
+				}
+				relay.checkLogs(t, line)
+				if strings.HasPrefix(line, prefix) {
+					return
+				}
+			case <-deadline:
+				t.Fatalf("no host output for %s", prefix)
 			}
 		}
 	}
-}
-
-func hexCmd(n int) string {
-	return fmt.Sprintf("%032x", n)
-}
-
-func itoa(v int) string {
-	return fmt.Sprintf("%d", v)
-}
-
-func redactURL(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return "<redacted>"
+	host.Send(t, "join 1001")
+	waitHost("JOINED")
+	host.Send(t, "start")
+	waitHost("PUBLISH_STARTED")
+	waitHost("LIVE id=L1 phase=LIVE")
+	guest.Send(t, "join 1001")
+	guest.Expect(t, "JOINED", "self=B")
+	ExpectGrant(t, guest, "W1", "L1", "1")
+	guest.Send(t, "mic-apply L1")
+	guest.Expect(t, "MOCK_MIC Q1 L1 WAITING")
+	waitHost("MOCK_MIC Q1 L1 WAITING")
+	host.Send(t, "mic-approve L1 Q1")
+	waitHost("MOCK_MIC Q1 L1 RESERVED")
+	waitHost("MOCK_SEAT L1 guest=B")
+	waitHost("MOCK_MIC Q1 L1 ACTIVE")
+	guest.Expect(t, "MOCK_MIC Q1 L1 RESERVED")
+	guest.Expect(t, "MOCK_MIC Q1 L1 ACTIVE")
+	guest.Expect(t, "MOCK_SEAT L1 guest=B")
+	host.Send(t, "leave 1001")
+	waitHost("LEFT")
+	guest.Expect(t, "SNAPSHOT", "count=1")
+	host.Send(t, "join 1001")
+	waitHost("JOINED")
+	waitHost("MOCK_MIC Q1 L1 ACTIVE")
+	guest.Expect(t, "SNAPSHOT", "count=2")
+	host.Send(t, "mic-leave L1 Q1")
+	waitHost("MOCK_MIC Q1 L1 ENDED")
+	guest.Expect(t, "MOCK_SEAT L1 guest=empty")
+	guest.Expect(t, "MOCK_MIC Q1 L1 ENDED", "REMOVED")
+	guest.Send(t, "watch-status W1")
+	guest.Expect(t, "WATCH W1 L1 GRANTED")
+	host.Send(t, "stop L1")
+	waitHost("LIVE id=L1 phase=ENDED")
+	guest.Expect(t, "LIVE id=L1 phase=ENDED")
+	guest.Quit(t)
+	host.Send(t, "quit")
+	waitHost("CLOSED")
+	if err := host.Cmd.Wait(); err != nil {
+		t.Fatal(err)
 	}
-	u.RawQuery = "token=REDACTED"
-	return u.String()
+	relay.checkLogs(t, host.Stderr.String(), guest.Stderr.String(), stop())
 }
+
+func hexCmd(n int) string { return fmt.Sprintf("%032x", n) }

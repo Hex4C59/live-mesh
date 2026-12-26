@@ -1,4 +1,4 @@
-//go:build sessiontest || cachetest || dbtest
+//go:build sessiontest || cachetest || dbtest || rtc_it
 
 // Package processtest provides the shared black-box acceptance harness:
 // launching the real server and client binaries, driving WebSocket sessions
@@ -241,9 +241,10 @@ type Console struct {
 	Stderr bytes.Buffer
 }
 
-func StartConsole(t *testing.T, ctx context.Context, url, token string) *Console {
+func StartConsole(t *testing.T, ctx context.Context, url, token string, options ...string) *Console {
 	t.Helper()
-	cmd := exec.CommandContext(ctx, Executable(t, "LIVEMESH_CLIENT"), "--endpoint", url)
+	args := append([]string{"--endpoint", url}, options...)
+	cmd := exec.CommandContext(ctx, Executable(t, "LIVEMESH_CLIENT"), args...)
 	cmd.Env = append(ChildEnv(), "LIVEMESH_TOKEN="+token)
 	in, err := cmd.StdinPipe()
 	if err != nil {
@@ -373,7 +374,8 @@ func InitProfile(t *testing.T, bin, dsn string) {
 }
 
 func ContainsAccess(line string) bool {
-	return strings.Contains(line, "mock://") || strings.Contains(line, "mock-access-") || strings.Contains(line, "ticket=")
+	return strings.Contains(line, "mock://") || strings.Contains(line, "mock-access-") || strings.Contains(line, "ticket=") ||
+		strings.Contains(line, "rtc://") || strings.Contains(line, "token=")
 }
 
 func ExpectGrant(t *testing.T, b *Console, id, live, generation string) {

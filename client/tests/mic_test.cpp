@@ -226,6 +226,85 @@ TEST_F(MicTest, HostMustNotReceiveAccessAC23) {
     EXPECT_THROW(receive(update(pb::MIC_ACTIVE, 3)), std::runtime_error);
 }
 
+TEST_F(MicTest, HostSubscribeAccessAC149AC152) {
+    enter(true, true);
+    auto legal = update(pb::MIC_ACTIVE, 3);
+    legal.mutable_mic_updated()->clear_access();
+    legal.mutable_mic_updated()->set_subscribe_access("host-subscribe-secret");
+    auto ev = receive(legal);
+    EXPECT_EQ(ev.kind, Kind::Mic);
+    EXPECT_EQ(ev.mic.state, "ACTIVE");
+    EXPECT_EQ(ev.mic.subscribe_access, "host-subscribe-secret");
+    EXPECT_TRUE(ev.mic.access.empty());
+    EXPECT_EQ(ev.mic.user, "B");
+
+    // Late or non-ACTIVE updates never carry the private subscribe access.
+    auto ended = update(pb::MIC_ENDED, 4);
+    ended.mutable_mic_updated()->set_subscribe_access("host-subscribe-secret");
+    EXPECT_THROW(receive(ended), std::runtime_error);
+    auto wrong_seat = update(pb::MIC_ACTIVE, 4);
+    wrong_seat.mutable_mic_updated()->clear_access();
+    wrong_seat.mutable_mic_updated()->mutable_status()->set_user_id("C");
+    wrong_seat.mutable_mic_updated()->set_subscribe_access("host-subscribe-secret");
+    EXPECT_THROW(receive(wrong_seat), std::runtime_error);
+    EXPECT_EQ(receive(legal).kind, Kind::Ignored);
+    auto query = issue(Action::MicQuery, "Q1", "");
+    auto reply = frame(query.request_id());
+    *reply.mutable_mic_status() = status(pb::MIC_ACTIVE, 3);
+    auto history = receive(reply);
+    EXPECT_EQ(history.mic.id, "Q1");
+    EXPECT_TRUE(history.mic.access.empty());
+    EXPECT_TRUE(history.mic.subscribe_access.empty());
+    receive(seat(3, ""));
+    EXPECT_EQ(receive(update(pb::MIC_ENDED, 4)).mic.state, "ENDED");
+    auto stale = receive(legal);
+    EXPECT_EQ(stale.kind, Kind::Ignored);
+    EXPECT_TRUE(stale.mic.subscribe_access.empty());
+}
+
+TEST_F(MicTest, HostSubscriptionFollowsApprovedSeatAC152) {
+    enter(true);
+    auto requested = frame();
+    auto* q = requested.mutable_mic_requested();
+    q->set_joined_revision(2);
+    *q->mutable_status() = status(pb::MIC_WAITING, 1);
+    ASSERT_EQ(receive(requested).kind, Kind::Mic);
+    auto approval = issue(Action::MicApprove);
+    auto reserved = frame(approval.request_id());
+    *reserved.mutable_mic_status() = status(pb::MIC_RESERVED, 2);
+    ASSERT_EQ(receive(reserved).mic.state, "RESERVED");
+    auto grant = update(pb::MIC_ACTIVE, 3);
+    grant.mutable_mic_updated()->clear_access();
+    grant.mutable_mic_updated()->set_subscribe_access("host-only");
+    EXPECT_THROW(receive(grant), std::runtime_error); // no matching seat yet
+    ASSERT_EQ(receive(seat(2, "B")).kind, Kind::Seat);
+    auto stale = grant;
+    stale.mutable_mic_updated()->set_joined_revision(1);
+    EXPECT_EQ(receive(stale).kind, Kind::Ignored);
+    auto active = receive(grant);
+    EXPECT_EQ(active.mic.subscribe_access, "host-only");
+    EXPECT_TRUE(active.mic.access.empty());
+    EXPECT_EQ(receive(grant).kind, Kind::Ignored);
+}
+
+TEST_F(MicTest, ViewerMustNotReceiveSubscribeAccessAC152) {
+    enter();
+    apply();
+    receive(update(pb::MIC_RESERVED, 2));
+    auto bad = update(pb::MIC_ACTIVE, 3);
+    bad.mutable_mic_updated()->set_subscribe_access("host-subscribe-secret");
+    EXPECT_THROW(receive(bad), std::runtime_error);
+    bad.mutable_mic_updated()->clear_access();
+    EXPECT_THROW(receive(bad), std::runtime_error);
+    auto good = update(pb::MIC_ACTIVE, 3);
+    auto grant = receive(good);
+    EXPECT_EQ(grant.mic.access, "guest-secret");
+    EXPECT_TRUE(grant.mic.subscribe_access.empty());
+    auto duplicate = receive(good);
+    EXPECT_EQ(duplicate.kind, Kind::Ignored);
+    EXPECT_TRUE(duplicate.mic.access.empty());
+}
+
 TEST_F(MicTest, StaleCommandAC26) {
     enter();
     auto cmd = issue(Action::MicApply, "", "old");

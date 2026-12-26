@@ -2,7 +2,7 @@
 
 ## Purpose
 
-定义 LiveMesh `streamrelay` 适配器在配置 `--rtc-url` 与真实控制面后，通过 StreamRelay 最小 RTP/SFU 能力完成真实麦位授权、私发紧凑 JSON 接入信息与按上游结果撤权的行为契约（`AC-131`–`AC-135`，`AC-133` 含双票据全部尝试与失败票据重试）。
+定义 LiveMesh `streamrelay` 适配器在配置 `--rtc-url` 与真实控制面后，通过 StreamRelay 最小 RTP/SFU 能力完成真实麦位授权、分别私发嘉宾发布与主播订阅紧凑 JSON 接入信息以及按上游结果撤权的行为契约（`AC-131`–`AC-135`，`AC-133` 含双票据全部尝试与失败票据重试）。
 
 ## Requirements
 
@@ -17,12 +17,12 @@
 
 ### Requirement: 真实麦位授权与私发接入信息
 
-`RequestMic` MUST 按 `live_id` 与 `application_id` 构造内部 RTC 流键，分别登记 `rtc_publish` 与 `rtc_listen` 两枚 32 字节随机不透明票据；两枚都登记成功才发 `Granted`，`Reference` 保留原发布引用，`Access` 为含 `publish_url` 与 `listen_url` 的紧凑 JSON。公开消息、历史与日志 MUST NOT 包含票据或控制令牌。
+`RequestMic` MUST 按 `live_id` 与 `application_id` 构造内部 RTC 流键，分别登记 `rtc_publish`（嘉宾发布）与 `rtc_listen`（主播订阅）两枚 32 字节随机不透明票据；两枚都登记成功才发 `Granted`，`Reference` 保留原发布引用，`Access` 为仅含 `publish_url` 的紧凑 JSON，`SubscribeAccess` 为仅含 `listen_url` 的紧凑 JSON。公开消息、历史与日志 MUST NOT 包含票据或控制令牌。
 
 #### Scenario: AC-132 真实麦位授权
-- **GIVEN** 适配器已启用 RTC 且场次处于 `LIVE`，观众已获观看授权
-- **WHEN** 主播审批麦位触发 `RequestMic`，检查控制面登记与私发 `MicUpdated.access`
-- **THEN** 控制面新增 `rtc_publish` 与 `rtc_listen` 两枚不同票据，均绑定同一 RTC 流键；仅申请人收到含 `publish_url` 与 `listen_url` 的紧凑 JSON，`Reference` 与 `Job` 保持不变
+- **GIVEN** 适配器已启用 RTC 且场次处于 `LIVE`，观众已获观看授权，主播在房
+- **WHEN** 主播审批麦位触发 `RequestMic`，检查控制面登记、私发给申请人的 `MicUpdated.access` 与私发给主播的 `MicUpdated.subscribe_access`
+- **THEN** 控制面新增 `rtc_publish` 与 `rtc_listen` 两枚不同票据，均绑定同一 RTC 流键；仅申请人收到含 `publish_url` 的紧凑 JSON 且不含 `listen_url`；仅主播收到含 `listen_url` 的紧凑 JSON 且不含 `publish_url`；`Reference` 与 `Job` 保持不变
 
 ### Requirement: 下麦与关播撤权结果
 
@@ -48,5 +48,5 @@
 
 #### Scenario: AC-135 双项目真实联调
 - **GIVEN** Linux StreamRelay 开启 `--rtc-port` 与控制面，Windows Go 后台配置 `--media-provider=streamrelay --rtc-url`，主播客户端真实 RTMP 推流进入 `LIVE`，观众获批麦位
-- **WHEN** 从 `MicUpdated.access` 取出 `publish_url` / `listen_url` 并分别运行 RTP 发送与接收对端；再执行观众下麦和主播关播后重放旧票据
-- **THEN** 订阅端逐包收到真实 RTP 转发；下麦与关播后旧票据重放均被 `HELLO_DENIED` 拒绝；日志与控制台不含控制令牌或票据查询参数
+- **WHEN** 用申请人 `MicUpdated.access` 的 `publish_url` 运行 RTP 发送对端，用主播 `MicUpdated.subscribe_access` 的 `listen_url` 运行 RTP 接收对端；再执行观众下麦和主播关播后重放两枚旧票据
+- **THEN** 订阅端逐包收到真实 RTP 转发；下麦与关播后旧发布票据与旧订阅票据重放均被 `HELLO_DENIED` 拒绝；日志与控制台不含控制令牌或票据查询参数

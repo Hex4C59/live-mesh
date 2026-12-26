@@ -3999,13 +3999,15 @@ func (x *MicRequested) GetStatus() *MicStatus {
 }
 
 // Access is delivered once, only to the approved viewer.
+// SubscribeAccess is delivered once, only to the authorized subscriber (host) of an active seat.
 type MicUpdated struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	JoinedRevision uint64                 `protobuf:"varint,1,opt,name=joined_revision,json=joinedRevision,proto3" json:"joined_revision,omitempty"`
-	Status         *MicStatus             `protobuf:"bytes,2,opt,name=status,proto3" json:"status,omitempty"`
-	Access         string                 `protobuf:"bytes,3,opt,name=access,proto3" json:"access,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	JoinedRevision  uint64                 `protobuf:"varint,1,opt,name=joined_revision,json=joinedRevision,proto3" json:"joined_revision,omitempty"`
+	Status          *MicStatus             `protobuf:"bytes,2,opt,name=status,proto3" json:"status,omitempty"`
+	Access          string                 `protobuf:"bytes,3,opt,name=access,proto3" json:"access,omitempty"`
+	SubscribeAccess string                 `protobuf:"bytes,4,opt,name=subscribe_access,json=subscribeAccess,proto3" json:"subscribe_access,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *MicUpdated) Reset() {
@@ -4055,6 +4057,13 @@ func (x *MicUpdated) GetStatus() *MicStatus {
 func (x *MicUpdated) GetAccess() string {
 	if x != nil {
 		return x.Access
+	}
+	return ""
+}
+
+func (x *MicUpdated) GetSubscribeAccess() string {
+	if x != nil {
+		return x.SubscribeAccess
 	}
 	return ""
 }
@@ -4835,12 +4844,13 @@ const file_client_v1_signaling_proto_rawDesc = "" +
 	"\rrevoke_reason\x18\b \x01(\tR\frevokeReason\"n\n" +
 	"\fMicRequested\x12'\n" +
 	"\x0fjoined_revision\x18\x01 \x01(\x04R\x0ejoinedRevision\x125\n" +
-	"\x06status\x18\x02 \x01(\v2\x1d.livemesh.client.v1.MicStatusR\x06status\"\x84\x01\n" +
+	"\x06status\x18\x02 \x01(\v2\x1d.livemesh.client.v1.MicStatusR\x06status\"\xaf\x01\n" +
 	"\n" +
 	"MicUpdated\x12'\n" +
 	"\x0fjoined_revision\x18\x01 \x01(\x04R\x0ejoinedRevision\x125\n" +
 	"\x06status\x18\x02 \x01(\v2\x1d.livemesh.client.v1.MicStatusR\x06status\x12\x16\n" +
-	"\x06access\x18\x03 \x01(\tR\x06access\"n\n" +
+	"\x06access\x18\x03 \x01(\tR\x06access\x12)\n" +
+	"\x10subscribe_access\x18\x04 \x01(\tR\x0fsubscribeAccess\"n\n" +
 	"\n" +
 	"MicChanged\x12\x17\n" +
 	"\alive_id\x18\x01 \x01(\tR\x06liveId\x12\x1a\n" +

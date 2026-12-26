@@ -654,14 +654,13 @@ func (s StreamRelay) processRequestMic(ctx context.Context, j room.MediaJob, st 
 		_ = s.revokeBatch(context.Background(), st, []revokeTicket{publishTicket}, s.currentTime())
 		return deny()
 	}
-	access, err := json.Marshal(struct {
+	access, pubErr := json.Marshal(struct {
 		PublishURL string `json:"publish_url"`
-		ListenURL  string `json:"listen_url"`
-	}{
-		PublishURL: s.rtcURL(streamKey, publishToken),
-		ListenURL:  s.rtcURL(streamKey, listenToken),
-	})
-	if err != nil {
+	}{s.rtcURL(streamKey, publishToken)})
+	subscribeAccess, listenErr := json.Marshal(struct {
+		ListenURL string `json:"listen_url"`
+	}{s.rtcURL(streamKey, listenToken)})
+	if pubErr != nil || listenErr != nil {
 		listenTicket := revokeTicket{token: listenToken, live: j.LiveID, appID: j.ApplicationID,
 			expiresAt: expiresAt}
 		_ = s.revokeBatch(context.Background(), st, []revokeTicket{publishTicket, listenTicket}, s.currentTime())
@@ -671,7 +670,7 @@ func (s StreamRelay) processRequestMic(ctx context.Context, j room.MediaJob, st 
 		publishToken: publishToken, listenToken: listenToken,
 		publishExpiresAt: expiresAt, listenExpiresAt: expiresAt}
 	return s.emit(ctx, events, room.MediaEvent{Job: j, Result: room.Granted,
-		Reference: j.Reference, Access: string(access)})
+		Reference: j.Reference, Access: string(access), SubscribeAccess: string(subscribeAccess)})
 }
 
 func (s StreamRelay) processRevokeMic(ctx context.Context, j room.MediaJob, st *streamRelayState,

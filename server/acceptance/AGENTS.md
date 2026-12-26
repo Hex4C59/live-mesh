@@ -28,4 +28,4 @@
   - `sessiontest`：`LIVEMESH_SERVER`、`LIVEMESH_CLIENT` 指向两个可执行文件，`LIVEMESH_TEST_DATABASE_URL` 指向独立测试库。
   - `sessiontest,cachetest`：另设 `LIVEMESH_TEST_REDIS_URL=redis://127.0.0.1:6379/0`。
   - `dbtest`：仅 `server/acceptance/admin` 需要 `dbtest` 标签（其 `TestMain` 提供离线命令子进程）。
-  - `rtc_it`：需 `LIVEMESH_DATABASE_URL`、`LIVEMESH_SR_WSL_DIR`（Linux 路径）与 `MSYS_NO_PATHCONV=1`。
+  - `rtc_it`：需 `LIVEMESH_TEST_DATABASE_URL`（或原 `LIVEMESH_DATABASE_URL`，仅隔离回环测试库）、`LIVEMESH_SR_WSL_DIR`（Linux 路径）与 `MSYS_NO_PATHCONV=1`。

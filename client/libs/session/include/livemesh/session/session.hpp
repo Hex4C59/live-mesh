@@ -67,6 +67,8 @@ struct Watch {
 struct Mic {
     std::string id, live, user, state, reason, revoke, revoke_reason;
     std::uint64_t revision = 0;
+    // Private per-grant access values (set only on fresh private grants, never in public views/logs).
+    std::string access{}, subscribe_access{};
 };
 struct Seat {
     std::string user;
@@ -279,7 +281,8 @@ private:
     std::optional<Watch> watch_;
     bool IsHost() const;
     Event MicReply(Mic result, const std::string& request);
-    Event MicUpdate(Mic next, bool requested, bool access);
+    Event MicUpdate(Mic next, bool requested, const std::string& access = {},
+                    const std::string& subscribe_access = {});
     std::unordered_map<std::string, Mic> mics_;
     View view_;
     Time expires_;

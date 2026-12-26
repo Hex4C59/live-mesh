@@ -407,10 +407,12 @@ message MicRequested {
 }
 
 // Access is delivered once, only to the approved viewer.
+// SubscribeAccess is delivered once, only to the authorized subscriber (host) of an active seat.
 message MicUpdated {
   uint64 joined_revision = 1;
   MicStatus status = 2;
   string access = 3;
+  string subscribe_access = 4;
 }
 
 // Public seat only. Empty user_id means vacant.

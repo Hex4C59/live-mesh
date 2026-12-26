@@ -249,7 +249,7 @@ M2.1 仅房间资料持久化，M1 在线状态仍随进程退出而丢失。下
 | 房间 | `JoinRoom`、`LeaveRoom` | `Joined`、`Left`、`RoomSnapshot`、`MemberChanged` | 房间 ID、角色、成员摘要、状态版本 |
 | 开关播 | `StartLive`、`StopLive`、`GetOperation` | `LiveSnapshot`、`OperationStatus`、`PublishAccess` | 场次、操作 ID、状态、失败原因 |
 | M1.4 观看授权 | `GetWatchStatus`（50） | `WatchStatus`（51）、`WatchChanged`（52） | 场次、观看编号、代次、私有版本、授权和撤权状态。仅发给本次进房成员的授权成功推送带接入值 |
-| M1.5 麦位协商 | `ApplyMic`、`DecideMic`、`LeaveMic`、`GetMicStatus`（60–63） | `MicStatus`、`MicRequested`、`MicUpdated`、`MicChanged`（64–67） | 申请号、场次、席位、结果和版本。`Joined.mic`（5）携带直播中公开麦位。请求按会话与请求号去重 |
+| M1.5 麦位协商 | `ApplyMic`、`DecideMic`、`LeaveMic`、`GetMicStatus`（60–63） | `MicStatus`、`MicRequested`、`MicUpdated`、`MicChanged`（64–67） | 申请号、场次、席位、结果和版本。`Joined.mic`（5）只含公开麦位。`MicUpdated` 的 `access`（3）与 `subscribe_access`（4）分别供嘉宾和主播使用，互斥且不补发。请求按会话与请求号去重 |
 | 后续真实媒体接入候选 | `Publish`、`Unpublish`、`Subscribe`、`Unsubscribe` | `MediaGrant`、`StreamChanged`、`MediaRevoked` | 媒体引用、用途、接入协议、地址及可选凭据、有效期。私发给获准连接 |
 | M2.3a 弹幕 | `SendChat`（70） | `InteractionAck`（71）、`InteractionBatch`（72） | 本次进房版本、场次、事件号、重复标识、批次号与公开文字 |
 | M2.3b 直播点赞 | `Like`（73） | `InteractionAck`（71）、`InteractionBatch`（72）、`Joined.like_total`（6） | 回执标明互动种类，按类型分批，点赞推送带本批增量与本场总数 |
@@ -269,7 +269,11 @@ M2.1 仅房间资料持久化，M1 在线状态仍随进程退出而丢失。下
 | 撤销接入 | 已确认、待确认或失败 | 停止发新授权，记录上游限制，不承诺已断开现有连接 |
 | 连麦 | 支持 RTC 时获取独立发布与接收权限 | 返回不支持，不在业务进程内转发 |
 
-**StreamRelay 联调**　采用 RTMP 输入与 HTTP-FLV 输出。地址与票据规则封装在适配器内：配置 `--media-control-url` 与 `--media-control-token` 后，适配器通过上游回环控制接口登记/撤销不透明票据并轮询真实 `ready`（收到视频配置与 IDR 才推进 `LIVE`），关播与单观众撤权由上游按票据主动断流；批次内票据逐张尝试，失败票据在内存保留待重试记录并由适配器定时重试至成功或票据到期（不持久化、不发房间事件）。客户端在真实模式下用 `--auto-access` 直接使用私发 `access` 建流，HTTP-FLV 收到 `401`/`403` 停止重连。另配 `--rtc-url` 且 StreamRelay 开启 `--rtc-port` 时，`RequestMic` 登记 `rtc_publish` / `rtc_listen` 票据并私发含 `publish_url` / `listen_url` 的紧凑 JSON，`RevokeMic` / `RevokeLive` 由上游撤销对应端点；混流、转码不在范围，客户端 C4 多路渲染另立变更。未配置控制参数时保留无鉴权隔离单路模式；`mock` 适配器不变。
+**StreamRelay 联调**　采用 RTMP 输入与 HTTP-FLV 输出。地址与票据规则封装在适配器内：配置 `--media-control-url` 与 `--media-control-token` 后，适配器通过上游回环控制接口登记/撤销不透明票据并轮询真实 `ready`（收到视频配置与 IDR 才推进 `LIVE`），关播与单观众撤权由上游按票据主动断流；批次内票据逐张尝试，失败票据在内存保留待重试记录并由适配器定时重试至成功或票据到期（不持久化、不发房间事件）。客户端在真实模式下用 `--auto-access` 直接使用私发 `access` 建流，HTTP-FLV 收到 `401`/`403` 停止重连。未配置控制参数时保留无鉴权隔离单路模式；`mock` 适配器不变。
+
+**单嘉宾 RTC 凭据（C4.2 前置，2026-12-26 已验收）**　另配 `--rtc-url` 且 StreamRelay 开启 `--rtc-port` 时，`RequestMic` 成功须同时登记嘉宾 `rtc_publish` 和主播 `rtc_listen`。适配器分别返回 `Access` 与 `SubscribeAccess`，房间不解析 URL。持久化确认并复核资格后，向原嘉宾连接私发 `MicUpdated.access`，广播公开席位后再单独向主播私发 `MicUpdated.subscribe_access`。Windows 会话核对角色、进房版本、场次、申请和公开席位，接入值仅放入当次事件，不写入状态缓存、控制历史或日志。
+
+下麦或关播取消两端待发接入，由 `RevokeMic` / `RevokeLive` 撤销两票。主播暂离只取消其未发订阅，不释放已确认嘉宾，回房不重发接入。跨网关消息走定向通道，远端收到席位、离房或场次终止信息后使对应排队订阅失效；已经写出的凭据仍受上游撤权及 TTL 约束。客户端 RTC 收发、解码与设备释放由 C4.2 另行验收。
 
 **更换提供方**　以相同业务请求分别运行模拟适配器和其他适配器。对共同支持的能力，房间状态、权限判定、错误处理和业务消息保持一致。推拉流协议变化时客户端需支持对应协议。
 

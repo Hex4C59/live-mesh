@@ -30,8 +30,9 @@
 | [`client-single-stream/`](client-single-stream/AGENTS.md) | 目录 | 已验收的 Windows 客户端 C3 单路推拉流、Media Foundation H.264/AAC 编解码、A/V 同步与 StreamRelay 真实单路互通规格（AC-105～AC-112），详见其内部 AGENTS.md |
 | [`client-media-control-binding/`](client-media-control-binding/AGENTS.md) | 目录 | 已验收的 Windows 客户端 C1 × C3 控制面驱动单路媒体自动启停、代次隔离、断线对账与三段 TTFF 联动规格（AC-113～AC-118），详见其内部 AGENTS.md |
 | [`real-media-authorization/`](real-media-authorization/AGENTS.md) | 目录 | 已验收的真实媒体授权与撤权、就绪确认、客户端凭据使用与脱敏、失败票据批量尝试与重试规格（AC-119～AC-130、AC-136～AC-141），详见其内部 AGENTS.md |
-| [`streamrelay-rtc-mic/`](streamrelay-rtc-mic/AGENTS.md) | 目录 | 已验收的 StreamRelay 适配器真实 RTC 麦位授权、双票据签发与撤权规格（AC-131～AC-135，AC-133 含失败票据重试），详见其内部 AGENTS.md |
+| [`streamrelay-rtc-mic/`](streamrelay-rtc-mic/AGENTS.md) | 目录 | 已验收的 StreamRelay 适配器真实 RTC 麦位授权、嘉宾发布/主播订阅双票据签发与撤权规格（AC-131～AC-135，AC-133 含失败票据重试），详见其内部 AGENTS.md |
 | [`client-rtp-framing/`](client-rtp-framing/AGENTS.md) | 目录 | 已验收的 Windows 客户端 C4.1 RTP 时钟换算、H.264 单 NALU/FU-A 打包与访问单元组帧、AAC RFC 3640 负载规格（AC-142～AC-148），详见其内部 AGENTS.md |
+| [`rtc-subscription-access/`](rtc-subscription-access/AGENTS.md) | 目录 | 已验收的 C4.2 前置主播 RTC 订阅凭据签发与隔离、释放撤权、离房不重放与客户端校验规格（AC-149～AC-153），详见其内部 AGENTS.md |
 
 ## 模块约束
 

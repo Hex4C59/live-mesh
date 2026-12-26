@@ -11,6 +11,7 @@ import (
 
 	pb "github.com/Hex4C59/live-mesh/generated/go/client/v1"
 	"github.com/Hex4C59/live-mesh/server/internal/adapters"
+	"github.com/Hex4C59/live-mesh/server/internal/cluster"
 	"github.com/coder/websocket"
 	"google.golang.org/protobuf/proto"
 )
@@ -458,6 +459,67 @@ func TestWatchHeartbeatWindowAC09AC10AC11(t *testing.T) {
 	}
 }
 
+// A remote notification has crossed NATS and no longer carries the actor's Go channel.
+func TestRemoteMicSubscriptionQueueAC150AC151(t *testing.T) {
+	for _, end := range []string{"vacant", "ended", "left", "live-ended"} {
+		t.Run(end, func(t *testing.T) {
+			ctx, cancel := context.WithCancelCause(t.Context())
+			defer cancel(nil)
+			x := &session{id: "host-session", user: "A", out: newOutbox(cancel, slog.Default())}
+			c := clusterCoordinator{server: &Server{active: map[string]*session{"A": x}, profile: testProfile(), log: slog.Default()}}
+			deliver := func(env *pb.Envelope, epoch int64) {
+				t.Helper()
+				env.RoomId, env.SessionId = 1001, x.id
+				data, err := proto.Marshal(env)
+				if err != nil {
+					t.Fatal(err)
+				}
+				c.handleDirectMessage(cluster.DirectMessage{OwnerEpoch: epoch, Kind: "CONTROL", RoomID: 1001, UserID: "A", SessionID: x.id, Payload: data})
+			}
+			seat := func(seq uint64, user string) *pb.Envelope {
+				return &pb.Envelope{EventSeq: seq, Payload: &pb.Envelope_MicChanged{MicChanged: &pb.MicChanged{LiveId: "L1", Seat: 1, Revision: seq, UserId: user}}}
+			}
+			update := func(app string, phase pb.MicState, access string) *pb.Envelope {
+				return &pb.Envelope{Payload: &pb.Envelope_MicUpdated{MicUpdated: &pb.MicUpdated{JoinedRevision: 1, SubscribeAccess: access,
+					Status: &pb.MicStatus{LiveId: "L1", UserId: "B", ApplicationId: app, State: phase, Revision: 3}}}}
+			}
+			deliver(seat(2, "B"), 2)
+			deliver(update("old", pb.MicState_MIC_ACTIVE, "wrong-owner"), 1)
+			deliver(update("Q1", pb.MicState_MIC_ACTIVE, "host-only"), 2)
+			public, _ := x.out.next()
+			grant, ok := x.out.next()
+			if !ok || public.message.GetMicChanged() == nil || grant.message.GetMicUpdated().GetSubscribeAccess() != "host-only" || ended(grant.invalid) {
+				t.Fatal("missing active host grant after public seat")
+			}
+			deliver(update("Q1", pb.MicState_MIC_ACTIVE, "host-only"), 2)
+			deliver(update("other", pb.MicState_MIC_ENDED, ""), 2)
+			if ended(grant.invalid) {
+				t.Fatal("unrelated application cancelled the host grant")
+			}
+			switch end {
+			case "vacant":
+				deliver(seat(3, ""), 2)
+			case "ended":
+				deliver(update("Q1", pb.MicState_MIC_ENDED, ""), 2)
+			case "left":
+				x.out.enqueue(&pb.Envelope{Payload: &pb.Envelope_Left{Left: &pb.Left{Revision: 3}}}, nil, nil)
+			case "live-ended":
+				deliver(&pb.Envelope{EventSeq: 3, Payload: &pb.Envelope_LiveSnapshot{LiveSnapshot: &pb.LiveSnapshot{LiveId: "L1", Phase: pb.LivePhase_ENDED}}}, 2)
+			}
+			if !ended(grant.invalid) || ctx.Err() != nil {
+				t.Fatal("unwritten remote subscription survived termination")
+			}
+			deliver(update("Q1", pb.MicState_MIC_ACTIVE, "stale"), 1)
+			deliver(update("Q1", pb.MicState_MIC_ACTIVE, "delayed"), 2)
+			for d, ok := x.out.next(); ok; d, ok = x.out.next() {
+				if d.message.GetMicUpdated().GetSubscribeAccess() != "" {
+					t.Fatal("stale owner or terminated seat queued a private subscription")
+				}
+			}
+		})
+	}
+}
+
 // Hold the reserved notification in the socket. The grant behind it must
 // never be delivered after removal, even though public updates still drain.
 func TestMicTransportAC23AC27AC30(t *testing.T) {
@@ -513,7 +575,7 @@ func TestMicTransportAC23AC27AC30(t *testing.T) {
 				if a.exchange(yes).GetMicStatus().GetState() != pb.MicState_MIC_RESERVED {
 					t.Fatal("not reserved")
 				}
-				if u := (<-a.output).GetMicUpdated(); u.GetStatus().GetState() != pb.MicState_MIC_ACTIVE || u.Access != "" {
+				if u := (<-a.output).GetMicUpdated(); u.GetStatus().GetState() != pb.MicState_MIC_ACTIVE || u.Access != "" || u.SubscribeAccess != "" {
 					t.Fatal("private grant leaked to host")
 				}
 				if (<-a.output).GetMicChanged().GetUserId() != "B" {

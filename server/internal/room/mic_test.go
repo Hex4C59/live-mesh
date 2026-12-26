@@ -250,7 +250,8 @@ func (f *micFixture) reserve(t *testing.T) MediaJob {
 }
 
 func micGrant(j MediaJob) MediaEvent {
-	return MediaEvent{Job: j, Result: Granted, Reference: j.Reference, Access: "mic-private"}
+	return MediaEvent{Job: j, Result: Granted, Reference: j.Reference,
+		Access: "mic-private", SubscribeAccess: "mic-subscribe"}
 }
 
 func (f *micFixture) seatView() *pb.MicChanged { return act(f.a, f.host, Join, "same", "").Seat }
@@ -275,20 +276,36 @@ func TestMicConfirmAC12AC21AC23(t *testing.T) {
 		t.Fatal("missing active guest")
 	}
 	for _, id := range []string{"A", "B", "C"} {
-		broadcasts, grants := 0, 0
+		broadcasts, grants, subscribes := 0, 0, 0
 		for _, u := range f.events(id) {
 			if u.Seat != nil {
 				broadcasts++
 			}
 			if u.Updated.GetAccess() != "" {
 				grants++
-				if u.Invalid == nil || u.Updated.Access != "mic-private" {
-					t.Fatal("invalid delivery")
+				if u.Invalid == nil || u.Updated.Access != "mic-private" || u.Updated.SubscribeAccess != "" {
+					t.Fatal("invalid guest delivery")
+				}
+			}
+			if u.Updated.GetSubscribeAccess() != "" {
+				if broadcasts != 1 || u.Seq != 0 || u.Updated.Status.GetState() != pb.MicState_MIC_ACTIVE || u.Updated.Status.GetUserId() != "B" {
+					t.Fatal("host needs the matching public seat before the private subscription")
+				}
+				subscribes++
+				if u.Invalid == nil || u.Updated.SubscribeAccess != "mic-subscribe" || u.Updated.Access != "" {
+					t.Fatal("invalid host subscribe delivery")
 				}
 			}
 		}
-		if broadcasts != 1 || (id == "B" && grants != 1) || (id != "B" && grants != 0) {
-			t.Fatalf("%s broadcasts=%d grants=%d", id, broadcasts, grants)
+		wantGrants, wantSubscribes := 0, 0
+		if id == "B" {
+			wantGrants = 1
+		}
+		if id == "A" {
+			wantSubscribes = 1
+		}
+		if broadcasts != 1 || grants != wantGrants || subscribes != wantSubscribes {
+			t.Fatalf("%s broadcasts=%d grants=%d subscribes=%d", id, broadcasts, grants, subscribes)
 		}
 	}
 }
@@ -485,7 +502,7 @@ func TestMicHostAwayAC17(t *testing.T) {
 		}
 		if active {
 			list := f.events("A")
-			if x := list[len(list)-1].Updated; x.GetStatus().GetApplicationId() != "Q2" || x.Access != "" || x.JoinedRevision != r.Roster.Revision {
+			if x := list[len(list)-1].Updated; x.GetStatus().GetApplicationId() != "Q2" || x.Access != "" || x.SubscribeAccess != "" || x.JoinedRevision != r.Roster.Revision {
 				t.Fatal("missing management state")
 			}
 		}

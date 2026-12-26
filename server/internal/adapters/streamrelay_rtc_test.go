@@ -10,29 +10,27 @@ import (
 	"github.com/Hex4C59/live-mesh/server/internal/room"
 )
 
-type rtcAccess struct {
-	PublishURL string `json:"publish_url"`
-	ListenURL  string `json:"listen_url"`
-}
-
-func parseRTCAccess(t *testing.T, access string) (rtcAccess, string, string) {
+func parseRTCAccess(t *testing.T, grant room.MediaEvent) (string, string) {
 	t.Helper()
-	var parsed rtcAccess
-	if err := json.Unmarshal([]byte(access), &parsed); err != nil {
-		t.Fatalf("invalid rtc access json %q: %v", access, err)
+	parse := func(raw, field string) *url.URL {
+		t.Helper()
+		var obj map[string]string
+		if json.Unmarshal([]byte(raw), &obj) != nil || len(obj) != 1 || obj[field] == "" {
+			t.Fatalf("expected only %s in private RTC grant", field)
+		}
+		u, err := url.Parse(obj[field])
+		if err != nil || u.Scheme != "rtc" || u.Host != "127.0.0.1:1990" || u.Path == "" || u.Query().Get("token") == "" {
+			t.Fatalf("invalid RTC %s", field)
+		}
+		return u
 	}
-	pub, err := url.Parse(parsed.PublishURL)
-	if err != nil {
-		t.Fatalf("invalid publish_url %q: %v", parsed.PublishURL, err)
+	pub := parse(grant.Access, "publish_url")
+	lis := parse(grant.SubscribeAccess, "listen_url")
+	pubToken, lisToken := pub.Query().Get("token"), lis.Query().Get("token")
+	if pub.Path != lis.Path || pubToken == lisToken || strings.Contains(grant.Access, lisToken) || strings.Contains(grant.SubscribeAccess, pubToken) {
+		t.Fatal("expected separate tickets for the same RTC stream")
 	}
-	lis, err := url.Parse(parsed.ListenURL)
-	if err != nil {
-		t.Fatalf("invalid listen_url %q: %v", parsed.ListenURL, err)
-	}
-	if pub.Scheme != "rtc" || lis.Scheme != "rtc" || pub.Host != lis.Host {
-		t.Fatalf("unexpected rtc urls: %+v", parsed)
-	}
-	return parsed, pub.Query().Get("token"), lis.Query().Get("token")
+	return pubToken, lisToken
 }
 
 func newRTCAdapter(srvURL, token string) StreamRelay {
@@ -79,25 +77,18 @@ func TestStreamRelayRTCMicGrantAndRevokeAC132AC133(t *testing.T) {
 		ApplicationID: "A1", Reference: "streamrelay:L1"}
 	grant := <-events
 	if grant.Result != room.Granted {
-		t.Fatalf("expected RTC mic grant, got %+v", grant)
+		t.Fatalf("expected RTC mic grant, got result=%v", grant.Result)
 	}
 	if grant.Job.OperationID != "M1" || grant.Reference != "streamrelay:L1" {
-		t.Fatalf("grant must preserve operation and publish reference: %+v", grant)
+		t.Fatalf("grant must preserve operation and publish reference: result=%v", grant.Result)
 	}
-	parsed, pubToken, lisToken := parseRTCAccess(t, grant.Access)
-	if pubToken == "" || lisToken == "" || pubToken == lisToken {
-		t.Fatalf("expected distinct publish and listen tickets: %+v", parsed)
-	}
+	pubToken, lisToken := parseRTCAccess(t, grant)
 	key := "__defaultVhost__/rtc/L1_A1"
 	if !stub.hasGrant(pubToken, key, "rtc_publish") {
 		t.Fatal("publish ticket was not registered with rtc_publish purpose")
 	}
 	if !stub.hasGrant(lisToken, key, "rtc_listen") {
 		t.Fatal("listen ticket was not registered with rtc_listen purpose")
-	}
-	if !strings.HasPrefix(parsed.PublishURL, "rtc://127.0.0.1:1990/") ||
-		!strings.HasPrefix(parsed.ListenURL, "rtc://127.0.0.1:1990/") {
-		t.Fatalf("unexpected rtc url base: %+v", parsed)
 	}
 	if strings.Contains(grant.Reference, pubToken) || strings.Contains(grant.Reference, lisToken) {
 		t.Fatal("reference must not contain tickets")
@@ -107,7 +98,7 @@ func TestStreamRelayRTCMicGrantAndRevokeAC132AC133(t *testing.T) {
 		ApplicationID: "A1"}
 	revoked := <-events
 	if revoked.Result != room.Revoked || revoked.Job.OperationID != "RM1" {
-		t.Fatalf("unexpected revoke mic result: %+v", revoked)
+		t.Fatalf("unexpected revoke mic result: result=%v", revoked.Result)
 	}
 	if !stub.revoked(pubToken) || !stub.revoked(lisToken) {
 		t.Fatal("revoke mic did not revoke both RTC tickets")
@@ -117,7 +108,7 @@ func TestStreamRelayRTCMicGrantAndRevokeAC132AC133(t *testing.T) {
 	jobs <- room.MediaJob{Action: room.RevokeMic, LiveID: "L1", OperationID: "RM1b",
 		ApplicationID: "A1"}
 	if ev := <-events; ev.Result != room.Revoked || ev.Job.OperationID != "RM1b" {
-		t.Fatalf("repeat revoke mic should succeed: %+v", ev)
+		t.Fatalf("repeat revoke mic should succeed: result=%v", ev.Result)
 	}
 }
 
@@ -137,13 +128,13 @@ func TestStreamRelayRTCLiveRevokeAC133(t *testing.T) {
 		ApplicationID: "A1", Reference: "streamrelay:L1"}
 	mic := <-events
 	if mic.Result != room.Granted {
-		t.Fatalf("expected mic grant: %+v", mic)
+		t.Fatalf("expected mic grant: result=%v", mic.Result)
 	}
-	_, pubToken, lisToken := parseRTCAccess(t, mic.Access)
+	pubToken, lisToken := parseRTCAccess(t, mic)
 
 	jobs <- room.MediaJob{Action: room.RevokeLive, LiveID: "L1", OperationID: "S1", PublishID: "P1"}
 	if ev := <-events; ev.Result != room.Revoked || ev.Job.OperationID != "S1" {
-		t.Fatalf("unexpected revoke live result: %+v", ev)
+		t.Fatalf("unexpected revoke live result: result=%v", ev.Result)
 	}
 	if !stub.revoked(pubToken) || !stub.revoked(lisToken) {
 		t.Fatal("revoke live did not revoke active RTC tickets")
@@ -165,14 +156,14 @@ func TestStreamRelayRTCRegistrationFailureAC134(t *testing.T) {
 
 	jobs <- room.MediaJob{Action: room.RequestMic, LiveID: "L1", OperationID: "M1",
 		ApplicationID: "A1", Reference: "streamrelay:L1"}
-	if ev := <-events; ev.Result != room.MicDenied || ev.Reference != "streamrelay:L1" {
-		t.Fatalf("expected MicDenied when listen ticket registration fails: %+v", ev)
+	if ev := <-events; ev.Result != room.MicDenied || ev.Reference != "streamrelay:L1" || ev.Access != "" || ev.SubscribeAccess != "" {
+		t.Fatalf("expected MicDenied when listen ticket registration fails: result=%v", ev.Result)
 	}
 	stub.mu.Lock()
 	defer stub.mu.Unlock()
-	for tok, g := range stub.grants {
+	for _, g := range stub.grants {
 		if g.purpose == "rtc_publish" && !g.revoked {
-			t.Fatalf("orphan publish ticket %q was not cleaned up", tok)
+			t.Fatal("orphan publish ticket was not cleaned up")
 		}
 	}
 }
@@ -193,9 +184,9 @@ func TestStreamRelayRTCMicRevokeFailureAC133(t *testing.T) {
 		ApplicationID: "A1", Reference: "streamrelay:L1"}
 	mic := <-events
 	if mic.Result != room.Granted {
-		t.Fatalf("expected mic grant: %+v", mic)
+		t.Fatalf("expected mic grant: result=%v", mic.Result)
 	}
-	_, pubToken, lisToken := parseRTCAccess(t, mic.Access)
+	pubToken, lisToken := parseRTCAccess(t, mic)
 	stub.mu.Lock()
 	stub.revokeFails[lisToken] = true
 	stub.mu.Unlock()
@@ -203,7 +194,7 @@ func TestStreamRelayRTCMicRevokeFailureAC133(t *testing.T) {
 	jobs <- room.MediaJob{Action: room.RevokeMic, LiveID: "L1", OperationID: "RM1",
 		ApplicationID: "A1"}
 	if ev := <-events; ev.Result != room.RevokeDenied {
-		t.Fatalf("expected RevokeDenied on upstream failure: %+v", ev)
+		t.Fatalf("expected RevokeDenied on upstream failure: result=%v", ev.Result)
 	}
 	if !stub.revoked(pubToken) {
 		t.Fatal("publish ticket should be revoked even when listen revoke fails")
@@ -225,6 +216,6 @@ func TestStreamRelayRTCDisabledKeepsMicDenied(t *testing.T) {
 	jobs <- room.MediaJob{Action: room.RequestMic, LiveID: "L1", OperationID: "M1",
 		ApplicationID: "A1", Reference: "streamrelay:L1"}
 	if ev := <-events; ev.Result != room.MicDenied {
-		t.Fatalf("expected MicDenied without RTCURL: %+v", ev)
+		t.Fatalf("expected MicDenied without RTCURL: result=%v", ev.Result)
 	}
 }

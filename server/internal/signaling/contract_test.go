@@ -107,7 +107,7 @@ func TestSignalingContract(t *testing.T) {
 		"GetMicStatus":       {{"application_id", 1, protoreflect.StringKind, ""}},
 		"MicStatus":          {{"application_id", 1, protoreflect.StringKind, ""}, {"live_id", 2, protoreflect.StringKind, ""}, {"user_id", 3, protoreflect.StringKind, ""}, {"revision", 4, protoreflect.Uint64Kind, ""}, {"state", 5, protoreflect.EnumKind, "livemesh.client.v1.MicState"}, {"reason", 6, protoreflect.StringKind, ""}, {"revoke", 7, protoreflect.EnumKind, "livemesh.client.v1.OperationState"}, {"revoke_reason", 8, protoreflect.StringKind, ""}},
 		"MicRequested":       {{"joined_revision", 1, protoreflect.Uint64Kind, ""}, {"status", 2, protoreflect.MessageKind, "livemesh.client.v1.MicStatus"}},
-		"MicUpdated":         {{"joined_revision", 1, protoreflect.Uint64Kind, ""}, {"status", 2, protoreflect.MessageKind, "livemesh.client.v1.MicStatus"}, {"access", 3, protoreflect.StringKind, ""}},
+		"MicUpdated":         {{"joined_revision", 1, protoreflect.Uint64Kind, ""}, {"status", 2, protoreflect.MessageKind, "livemesh.client.v1.MicStatus"}, {"access", 3, protoreflect.StringKind, ""}, {"subscribe_access", 4, protoreflect.StringKind, ""}},
 		"MicChanged":         {{"live_id", 1, protoreflect.StringKind, ""}, {"revision", 2, protoreflect.Uint64Kind, ""}, {"seat", 3, protoreflect.Uint32Kind, ""}, {"user_id", 4, protoreflect.StringKind, ""}},
 		"GetWatchStatus":     {{"watch_id", 1, protoreflect.StringKind, ""}},
 		"WatchStatus": {

@@ -32,7 +32,7 @@ func expectNoEvent(t *testing.T, events <-chan room.MediaEvent, wait time.Durati
 	t.Helper()
 	select {
 	case ev := <-events:
-		t.Fatalf("unexpected media event: %+v", ev)
+		t.Fatalf("unexpected media event: result=%v", ev.Result)
 	case <-time.After(wait):
 	}
 }
@@ -53,16 +53,16 @@ func TestStreamRelayRevokeMicTriesBothTicketsAndRetriesAC133AC136AC137(t *testin
 		ApplicationID: "A1", Reference: "streamrelay:L1"}
 	mic := <-events
 	if mic.Result != room.Granted {
-		t.Fatalf("expected mic grant: %+v", mic)
+		t.Fatalf("expected mic grant: result=%v", mic.Result)
 	}
-	_, pubToken, lisToken := parseRTCAccess(t, mic.Access)
+	pubToken, lisToken := parseRTCAccess(t, mic)
 
 	// Fail the first ticket: the listen ticket must still be attempted and revoked.
 	stub.setRevokeFail(pubToken, true)
 	jobs <- room.MediaJob{Action: room.RevokeMic, LiveID: "L1", OperationID: "RM1", ApplicationID: "A1"}
 	ev := <-events
 	if ev.Result != room.RevokeDenied || ev.Job.OperationID != "RM1" {
-		t.Fatalf("expected RevokeDenied while publish ticket fails: %+v", ev)
+		t.Fatalf("expected RevokeDenied while publish ticket fails: result=%v", ev.Result)
 	}
 	if stub.revokeCallCount(lisToken) == 0 || !stub.revoked(lisToken) {
 		t.Fatal("listen ticket must be attempted and revoked even when publish revoke fails")
@@ -81,13 +81,13 @@ func TestStreamRelayRevokeMicTriesBothTicketsAndRetriesAC133AC136AC137(t *testin
 		ApplicationID: "A2", Reference: "streamrelay:L1"}
 	mic2 := <-events
 	if mic2.Result != room.Granted {
-		t.Fatalf("expected second mic grant: %+v", mic2)
+		t.Fatalf("expected second mic grant: result=%v", mic2.Result)
 	}
-	_, pub2, lis2 := parseRTCAccess(t, mic2.Access)
+	pub2, lis2 := parseRTCAccess(t, mic2)
 	stub.setRevokeFail(lis2, true)
 	jobs <- room.MediaJob{Action: room.RevokeMic, LiveID: "L1", OperationID: "RM2", ApplicationID: "A2"}
 	if ev := <-events; ev.Result != room.RevokeDenied || ev.Job.OperationID != "RM2" {
-		t.Fatalf("expected RevokeDenied while listen ticket fails: %+v", ev)
+		t.Fatalf("expected RevokeDenied while listen ticket fails: result=%v", ev.Result)
 	}
 	if !stub.revoked(pub2) {
 		t.Fatal("publish ticket must be revoked even when listen revoke fails")
@@ -119,11 +119,11 @@ func TestStreamRelayRevokeLiveTriesAllTicketsAndRetriesAC136AC137(t *testing.T) 
 	jobs <- room.MediaJob{Action: room.Publish, LiveID: "L1", OperationID: "P1", PublishID: "P1"}
 	grant := <-events
 	if grant.Result != room.Granted {
-		t.Fatalf("expected publish grant: %+v", grant)
+		t.Fatalf("expected publish grant: result=%v", grant.Result)
 	}
 	pubToken := tokenFromAccess(t, grant.Access)
 	if ev := <-events; ev.Result != room.Ready {
-		t.Fatalf("expected publish ready: %+v", ev)
+		t.Fatalf("expected publish ready: result=%v", ev.Result)
 	}
 	jobs <- room.MediaJob{Action: room.RequestWatch, LiveID: "L1", OperationID: "W1", WatchID: "W1",
 		Generation: 1, Reference: grant.Reference}
@@ -135,19 +135,19 @@ func TestStreamRelayRevokeLiveTriesAllTicketsAndRetriesAC136AC137(t *testing.T) 
 		ApplicationID: "A1", Reference: grant.Reference}
 	mic := <-events
 	if mic.Result != room.Granted {
-		t.Fatalf("expected mic grant: %+v", mic)
+		t.Fatalf("expected mic grant: result=%v", mic.Result)
 	}
-	_, rtcPub, rtcLis := parseRTCAccess(t, mic.Access)
+	rtcPub, rtcLis := parseRTCAccess(t, mic)
 
 	// Fail a watch ticket in the middle of the batch: everything else must still be revoked.
 	stub.setRevokeFail(w1Token, true)
 	jobs <- room.MediaJob{Action: room.RevokeLive, LiveID: "L1", OperationID: "S1", PublishID: "P1"}
 	if ev := <-events; ev.Result != room.RevokeDenied || ev.Job.OperationID != "S1" {
-		t.Fatalf("expected RevokeDenied when a watch ticket fails: %+v", ev)
+		t.Fatalf("expected RevokeDenied when a watch ticket fails: result=%v", ev.Result)
 	}
 	for _, tok := range []string{pubToken, w2Token, rtcPub, rtcLis} {
 		if !stub.revoked(tok) {
-			t.Fatalf("ticket %q must be revoked even when another revoke fails", tok)
+			t.Fatal("ticket must be revoked even when another revoke fails")
 		}
 	}
 	if stub.revoked(w1Token) {
@@ -163,27 +163,27 @@ func TestStreamRelayRevokeLiveTriesAllTicketsAndRetriesAC136AC137(t *testing.T) 
 	jobs <- room.MediaJob{Action: room.Publish, LiveID: "L2", OperationID: "P2", PublishID: "P2"}
 	grant2 := <-events
 	if grant2.Result != room.Granted {
-		t.Fatalf("expected second publish grant: %+v", grant2)
+		t.Fatalf("expected second publish grant: result=%v", grant2.Result)
 	}
 	pub2 := tokenFromAccess(t, grant2.Access)
 	if ev := <-events; ev.Result != room.Ready {
-		t.Fatalf("expected second publish ready: %+v", ev)
+		t.Fatalf("expected second publish ready: result=%v", ev.Result)
 	}
 	jobs <- room.MediaJob{Action: room.RequestMic, LiveID: "L2", OperationID: "M2",
 		ApplicationID: "A2", Reference: grant2.Reference}
 	mic2 := <-events
 	if mic2.Result != room.Granted {
-		t.Fatalf("expected second mic grant: %+v", mic2)
+		t.Fatalf("expected second mic grant: result=%v", mic2.Result)
 	}
-	_, rtcPub2, rtcLis2 := parseRTCAccess(t, mic2.Access)
+	rtcPub2, rtcLis2 := parseRTCAccess(t, mic2)
 	stub.setRevokeFail(rtcLis2, true)
 	jobs <- room.MediaJob{Action: room.RevokeLive, LiveID: "L2", OperationID: "S2", PublishID: "P2"}
 	if ev := <-events; ev.Result != room.RevokeDenied || ev.Job.OperationID != "S2" {
-		t.Fatalf("expected RevokeDenied when an RTC ticket fails: %+v", ev)
+		t.Fatalf("expected RevokeDenied when an RTC ticket fails: result=%v", ev.Result)
 	}
 	for _, tok := range []string{pub2, rtcPub2} {
 		if !stub.revoked(tok) {
-			t.Fatalf("ticket %q must be revoked even when the RTC listen ticket fails", tok)
+			t.Fatal("ticket must be revoked even when the RTC listen ticket fails")
 		}
 	}
 	stub.setRevokeFail(rtcLis2, false)
@@ -209,13 +209,13 @@ func TestStreamRelayRevokeRetryDoesNotAffectNewLiveAC138(t *testing.T) {
 		ApplicationID: "A1", Reference: "streamrelay:L1"}
 	mic1 := <-events
 	if mic1.Result != room.Granted {
-		t.Fatalf("expected L1 mic grant: %+v", mic1)
+		t.Fatalf("expected L1 mic grant: result=%v", mic1.Result)
 	}
-	_, _, lis1 := parseRTCAccess(t, mic1.Access)
+	_, lis1 := parseRTCAccess(t, mic1)
 	stub.setRevokeFail(lis1, true)
 	jobs <- room.MediaJob{Action: room.RevokeMic, LiveID: "L1", OperationID: "RM1", ApplicationID: "A1"}
 	if ev := <-events; ev.Result != room.RevokeDenied {
-		t.Fatalf("expected L1 RevokeDenied: %+v", ev)
+		t.Fatalf("expected L1 RevokeDenied: result=%v", ev.Result)
 	}
 
 	// L2 is granted and revoked normally while L1 still has a failing pending ticket.
@@ -223,12 +223,12 @@ func TestStreamRelayRevokeRetryDoesNotAffectNewLiveAC138(t *testing.T) {
 		ApplicationID: "A2", Reference: "streamrelay:L2"}
 	mic2 := <-events
 	if mic2.Result != room.Granted {
-		t.Fatalf("expected L2 mic grant: %+v", mic2)
+		t.Fatalf("expected L2 mic grant: result=%v", mic2.Result)
 	}
-	_, pub2, lis2 := parseRTCAccess(t, mic2.Access)
+	pub2, lis2 := parseRTCAccess(t, mic2)
 	jobs <- room.MediaJob{Action: room.RevokeMic, LiveID: "L2", OperationID: "RM2", ApplicationID: "A2"}
 	if ev := <-events; ev.Result != room.Revoked {
-		t.Fatalf("expected L2 RevokeMic to succeed: %+v", ev)
+		t.Fatalf("expected L2 RevokeMic to succeed: result=%v", ev.Result)
 	}
 	if !stub.revoked(pub2) || !stub.revoked(lis2) {
 		t.Fatal("L2 tickets must be revoked")
@@ -242,9 +242,9 @@ func TestStreamRelayRevokeRetryDoesNotAffectNewLiveAC138(t *testing.T) {
 		ApplicationID: "A3", Reference: "streamrelay:L2"}
 	mic3 := <-events
 	if mic3.Result != room.Granted {
-		t.Fatalf("expected new L2 mic grant: %+v", mic3)
+		t.Fatalf("expected new L2 mic grant: result=%v", mic3.Result)
 	}
-	_, pub3, lis3 := parseRTCAccess(t, mic3.Access)
+	pub3, lis3 := parseRTCAccess(t, mic3)
 	stub.setRevokeFail(lis1, false)
 	if !waitFor(t, time.Second, func() bool { return stub.revoked(lis1) }) {
 		t.Fatal("old L1 ticket was not retried to success")
@@ -260,17 +260,17 @@ func TestStreamRelayRevokeRetryDoesNotAffectNewLiveAC138(t *testing.T) {
 		ApplicationID: "A4", Reference: "streamrelay:L1"}
 	mic4 := <-events
 	if mic4.Result != room.Granted {
-		t.Fatalf("expected L1 mic grant: %+v", mic4)
+		t.Fatalf("expected L1 mic grant: result=%v", mic4.Result)
 	}
-	_, _, lis4 := parseRTCAccess(t, mic4.Access)
+	_, lis4 := parseRTCAccess(t, mic4)
 	stub.setRevokeFail(lis4, true)
 	jobs <- room.MediaJob{Action: room.RevokeMic, LiveID: "L1", OperationID: "RM4", ApplicationID: "A4"}
 	if ev := <-events; ev.Result != room.RevokeDenied {
-		t.Fatalf("expected L1 RevokeDenied: %+v", ev)
+		t.Fatalf("expected L1 RevokeDenied: result=%v", ev.Result)
 	}
 	jobs <- room.MediaJob{Action: room.RevokeLive, LiveID: "L2", OperationID: "S2", PublishID: "P2"}
 	if ev := <-events; ev.Result != room.Revoked {
-		t.Fatalf("expected L2 RevokeLive to succeed: %+v", ev)
+		t.Fatalf("expected L2 RevokeLive to succeed: result=%v", ev.Result)
 	}
 	if stub.revoked(lis4) {
 		t.Fatal("L2 RevokeLive must not revoke pending L1 tickets")
@@ -303,18 +303,18 @@ func TestStreamRelayRepeatRevokeWhilePendingAC139(t *testing.T) {
 		ApplicationID: "A1", Reference: "streamrelay:L1"}
 	mic := <-events
 	if mic.Result != room.Granted {
-		t.Fatalf("expected mic grant: %+v", mic)
+		t.Fatalf("expected mic grant: result=%v", mic.Result)
 	}
-	_, pub, lis := parseRTCAccess(t, mic.Access)
+	pub, lis := parseRTCAccess(t, mic)
 	stub.setRevokeFail(lis, true)
 	jobs <- room.MediaJob{Action: room.RevokeMic, LiveID: "L1", OperationID: "RM1", ApplicationID: "A1"}
 	if ev := <-events; ev.Result != room.RevokeDenied {
-		t.Fatalf("expected first RevokeDenied: %+v", ev)
+		t.Fatalf("expected first RevokeDenied: result=%v", ev.Result)
 	}
 	// Repeating while unconfirmed retries the remaining ticket and still reports denied.
 	jobs <- room.MediaJob{Action: room.RevokeMic, LiveID: "L1", OperationID: "RM2", ApplicationID: "A1"}
 	if ev := <-events; ev.Result != room.RevokeDenied || ev.Job.OperationID != "RM2" {
-		t.Fatalf("repeat while pending must stay RevokeDenied: %+v", ev)
+		t.Fatalf("repeat while pending must stay RevokeDenied: result=%v", ev.Result)
 	}
 	if !stub.revoked(pub) || stub.revoked(lis) {
 		t.Fatal("repeat revoke must keep confirmed ticket revoked and pending ticket unconfirmed")
@@ -322,24 +322,24 @@ func TestStreamRelayRepeatRevokeWhilePendingAC139(t *testing.T) {
 	stub.setRevokeFail(lis, false)
 	jobs <- room.MediaJob{Action: room.RevokeMic, LiveID: "L1", OperationID: "RM3", ApplicationID: "A1"}
 	if ev := <-events; ev.Result != room.Revoked || ev.Job.OperationID != "RM3" {
-		t.Fatalf("repeat after recovery must confirm: %+v", ev)
+		t.Fatalf("repeat after recovery must confirm: result=%v", ev.Result)
 	}
 	if !stub.revoked(lis) {
 		t.Fatal("remaining ticket must be revoked by the repeated request")
 	}
 	jobs <- room.MediaJob{Action: room.RevokeMic, LiveID: "L1", OperationID: "RM4", ApplicationID: "A1"}
 	if ev := <-events; ev.Result != room.Revoked {
-		t.Fatalf("confirmed repeat must be idempotent: %+v", ev)
+		t.Fatalf("confirmed repeat must be idempotent: result=%v", ev.Result)
 	}
 
 	// Same behavior for RevokeLive.
 	jobs <- room.MediaJob{Action: room.Publish, LiveID: "L2", OperationID: "P2", PublishID: "P2"}
 	grant := <-events
 	if grant.Result != room.Granted {
-		t.Fatalf("expected publish grant: %+v", grant)
+		t.Fatalf("expected publish grant: result=%v", grant.Result)
 	}
 	if ev := <-events; ev.Result != room.Ready {
-		t.Fatalf("expected publish ready: %+v", ev)
+		t.Fatalf("expected publish ready: result=%v", ev.Result)
 	}
 	jobs <- room.MediaJob{Action: room.RequestWatch, LiveID: "L2", OperationID: "W1", WatchID: "W1",
 		Generation: 1, Reference: grant.Reference}
@@ -347,16 +347,16 @@ func TestStreamRelayRepeatRevokeWhilePendingAC139(t *testing.T) {
 	stub.setRevokeFail(w1Token, true)
 	jobs <- room.MediaJob{Action: room.RevokeLive, LiveID: "L2", OperationID: "S1", PublishID: "P2"}
 	if ev := <-events; ev.Result != room.RevokeDenied {
-		t.Fatalf("expected RevokeDenied: %+v", ev)
+		t.Fatalf("expected RevokeDenied: result=%v", ev.Result)
 	}
 	jobs <- room.MediaJob{Action: room.RevokeLive, LiveID: "L2", OperationID: "S2", PublishID: "P2"}
 	if ev := <-events; ev.Result != room.RevokeDenied {
-		t.Fatalf("repeat RevokeLive while pending must stay RevokeDenied: %+v", ev)
+		t.Fatalf("repeat RevokeLive while pending must stay RevokeDenied: result=%v", ev.Result)
 	}
 	stub.setRevokeFail(w1Token, false)
 	jobs <- room.MediaJob{Action: room.RevokeLive, LiveID: "L2", OperationID: "S3", PublishID: "P2"}
 	if ev := <-events; ev.Result != room.Revoked {
-		t.Fatalf("repeat RevokeLive after recovery must confirm: %+v", ev)
+		t.Fatalf("repeat RevokeLive after recovery must confirm: result=%v", ev.Result)
 	}
 	if !stub.revoked(w1Token) {
 		t.Fatal("remaining watch ticket must be revoked by the repeated RevokeLive")
@@ -382,16 +382,16 @@ func TestStreamRelayRevokeRetryStopsAtTicketExpiryAC140(t *testing.T) {
 		WatchID: "W1", Generation: 1, Reference: "streamrelay:L1"}
 	w1 := <-events
 	if w1.Result != room.Granted {
-		t.Fatalf("expected watch grant: %+v", w1)
+		t.Fatalf("expected watch grant: result=%v", w1.Result)
 	}
 	token := tokenFromAccess(t, w1.Access)
 	stub.setRevokeFail(token, true)
 	jobs <- room.MediaJob{Action: room.RevokeWatch, LiveID: "L1", OperationID: "RW1", WatchID: "W1"}
 	revokeEvent := <-events
 	if revokeEvent.Result != room.RevokeDenied {
-		t.Fatalf("expected RevokeDenied: %+v", revokeEvent)
+		t.Fatalf("expected RevokeDenied: result=%v", revokeEvent.Result)
 	}
-	if strings.Contains(revokeEvent.Reference+revokeEvent.Access, token) {
+	if strings.Contains(revokeEvent.Reference+revokeEvent.Access+revokeEvent.SubscribeAccess, token) {
 		t.Fatal("revoke event must not contain the ticket")
 	}
 	if !waitFor(t, time.Second, func() bool { return stub.revokeCallCount(token) > 1 }) {
@@ -433,7 +433,7 @@ func TestStreamRelayPendingRevokesBoundedAC140(t *testing.T) {
 			WatchID: id, Generation: uint64(i + 1), Reference: "streamrelay:L1"}
 		ev := <-events
 		if ev.Result != room.Granted {
-			t.Fatalf("expected watch grant %s: %+v", id, ev)
+			t.Fatalf("expected watch grant %s: result=%v", id, ev.Result)
 		}
 		tokens = append(tokens, tokenFromAccess(t, ev.Access))
 	}
@@ -443,7 +443,7 @@ func TestStreamRelayPendingRevokesBoundedAC140(t *testing.T) {
 	for _, id := range []string{"W1", "W2", "W3"} {
 		jobs <- room.MediaJob{Action: room.RevokeWatch, LiveID: "L1", OperationID: "R" + id, WatchID: id}
 		if ev := <-events; ev.Result != room.RevokeDenied {
-			t.Fatalf("expected RevokeDenied for %s: %+v", id, ev)
+			t.Fatalf("expected RevokeDenied for %s: result=%v", id, ev.Result)
 		}
 	}
 	for _, token := range tokens {
@@ -490,12 +490,12 @@ func TestStreamRelayRevokeRetryDoesNotBlockNewJobsAC140(t *testing.T) {
 		WatchID: "W1", Generation: 1, Reference: "streamrelay:L1"}
 	w1 := <-events
 	if w1.Result != room.Granted {
-		t.Fatalf("expected watch grant: %+v", w1)
+		t.Fatalf("expected watch grant: result=%v", w1.Result)
 	}
 	token1 := tokenFromAccess(t, w1.Access)
 	jobs <- room.MediaJob{Action: room.RevokeWatch, LiveID: "L1", OperationID: "RW1", WatchID: "W1"}
 	if ev := <-events; ev.Result != room.RevokeDenied {
-		t.Fatalf("expected RevokeDenied: %+v", ev)
+		t.Fatalf("expected RevokeDenied: result=%v", ev.Result)
 	}
 	// While failing retries run, a new watch request must still be served promptly.
 	jobs <- room.MediaJob{Action: room.RequestWatch, LiveID: "L1", OperationID: "W2",
@@ -503,7 +503,7 @@ func TestStreamRelayRevokeRetryDoesNotBlockNewJobsAC140(t *testing.T) {
 	select {
 	case ev := <-events:
 		if ev.Result != room.Granted {
-			t.Fatalf("expected new watch grant: %+v", ev)
+			t.Fatalf("expected new watch grant: result=%v", ev.Result)
 		}
 		token2 := tokenFromAccess(t, ev.Access)
 		stub.setRevokeFailByPurpose("watch", false)
@@ -536,14 +536,14 @@ func TestStreamRelayInternalRevokesAreRetriedAC137(t *testing.T) {
 		WatchID: "W1", Generation: 1, Reference: "streamrelay:L1"}
 	w1 := <-events
 	if w1.Result != room.Granted {
-		t.Fatalf("expected watch grant: %+v", w1)
+		t.Fatalf("expected watch grant: result=%v", w1.Result)
 	}
 	oldToken := tokenFromAccess(t, w1.Access)
 	stub.setRevokeFail(oldToken, true)
 	jobs <- room.MediaJob{Action: room.RenewWatch, LiveID: "L1", OperationID: "W1R",
 		WatchID: "W1", Generation: 2, Reference: "streamrelay:L1"}
 	if ev := <-events; ev.Result != room.Granted {
-		t.Fatalf("expected renewed watch grant: %+v", ev)
+		t.Fatalf("expected renewed watch grant: result=%v", ev.Result)
 	}
 	if !waitFor(t, time.Second, func() bool { return stub.revokeCallCount(oldToken) > 0 }) {
 		t.Fatal("renew did not attempt the old ticket revoke")
@@ -562,7 +562,7 @@ func TestStreamRelayInternalRevokesAreRetriedAC137(t *testing.T) {
 	jobs <- room.MediaJob{Action: room.RequestMic, LiveID: "L2", OperationID: "M2",
 		ApplicationID: "A2", Reference: "streamrelay:L2"}
 	if ev := <-events; ev.Result != room.MicDenied {
-		t.Fatalf("expected MicDenied: %+v", ev)
+		t.Fatalf("expected MicDenied: result=%v", ev.Result)
 	}
 	orphans := stub.grantsByPurpose("rtc_publish")
 	if len(orphans) != 1 {
@@ -583,13 +583,13 @@ func TestStreamRelayInternalRevokesAreRetriedAC137(t *testing.T) {
 	jobs <- room.MediaJob{Action: room.Publish, LiveID: "L3", OperationID: "P3", PublishID: "P3"}
 	grant := <-events
 	if grant.Result != room.Granted {
-		t.Fatalf("expected publish grant: %+v", grant)
+		t.Fatalf("expected publish grant: result=%v", grant.Result)
 	}
 	pubToken := tokenFromAccess(t, grant.Access)
 	select {
 	case ev := <-events:
 		if ev.Result != room.PublishDenied || ev.Job.OperationID != "P3" {
-			t.Fatalf("expected PublishDenied on timeout: %+v", ev)
+			t.Fatalf("expected PublishDenied on timeout: result=%v", ev.Result)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("missing PublishDenied on timeout")

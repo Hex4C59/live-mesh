@@ -58,6 +58,7 @@ type MediaEvent struct {
 	Job               MediaJob
 	Result            MediaResult
 	Reference, Access string
+	SubscribeAccess   string // RequestMic only: independent host grant; never sent to the guest.
 }
 
 func opActive(st pb.OperationState) bool {

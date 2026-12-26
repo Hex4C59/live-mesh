@@ -23,11 +23,12 @@ type transportLoss struct {
 func (l transportLoss) Error() string { return l.reason }
 
 type delivery struct {
-	queued  time.Time
-	size    int
-	invalid <-chan struct{}
-	message *pb.Envelope
-	sent    chan struct{} // nil for unsolicited snapshots
+	queued     time.Time
+	size       int
+	invalid    <-chan struct{}
+	message    *pb.Envelope
+	sent       chan struct{} // nil for unsolicited snapshots
+	remoteHost bool          // direct message to the host via another gateway
 }
 
 type deliveryQueue struct {
@@ -93,7 +94,15 @@ func ended(invalid <-chan struct{}) bool {
 	}
 }
 
+// The room's cancellation channel cannot cross NATS. Keep only the identity
+// and cancellation signal of the current remote seat, never the grant itself.
+type remoteMicDelivery struct {
+	live, guest, application string
+	invalid                  chan struct{}
+}
+
 type outbox struct {
+	remoteMic                             *remoteMicDelivery
 	progress                              *subscription
 	mu                                    sync.Mutex
 	control, receipt, chat, likes, notice deliveryQueue
@@ -102,7 +111,7 @@ type outbox struct {
 	wake                                  chan struct{}
 	cancel                                context.CancelCauseFunc
 	done                                  chan struct{}
-	turn                                  int // writer only
+	turn                                  int    // writer only
 	marshalBuf                            []byte // writer only: reused across proto.MarshalAppend (M4 single-variable tuning)
 	log                                   *slog.Logger
 	obs                                   *observability.Metrics
@@ -127,6 +136,10 @@ func (o *outbox) signal() {
 func (o *outbox) send(q *deliveryQueue, d delivery) bool {
 	d.size = proto.Size(d.message)
 	o.mu.Lock()
+	if q == &o.control && !o.trackRemoteMic(&d) {
+		o.mu.Unlock()
+		return true // intentionally ignored, not a full queue
+	}
 	d.queued = time.Now()
 	ok := q.offer(d)
 	o.mu.Unlock()
@@ -136,8 +149,45 @@ func (o *outbox) send(q *deliveryQueue, d delivery) bool {
 	return ok
 }
 
+// Called under o.mu. Only a new seat announcement to the remote host can
+// arm a grant; rejoin snapshots and status-only updates never do so.
+func (o *outbox) trackRemoteMic(d *delivery) bool {
+	m := d.message
+	u := m.GetMicUpdated()
+	status := u.GetStatus()
+	if u.GetSubscribeAccess() != "" && d.invalid == nil {
+		seat := o.remoteMic
+		if seat == nil || seat.invalid != nil || seat.live != status.GetLiveId() || seat.guest != status.GetUserId() {
+			return false
+		}
+		seat.application = status.ApplicationId
+		seat.invalid = make(chan struct{})
+		d.invalid = seat.invalid
+	}
+	change := m.GetMicChanged()
+	if prev := o.remoteMic; prev != nil {
+		live := m.GetLiveSnapshot()
+		if change != nil || m.GetLeft() != nil ||
+			(live != nil && (live.LiveId != prev.live || live.Phase == pb.LivePhase_ENDED)) ||
+			(status.GetState() == pb.MicState_MIC_ENDED && status.LiveId == prev.live && status.ApplicationId == prev.application) {
+			if prev.invalid != nil {
+				close(prev.invalid)
+			}
+			o.remoteMic = nil
+		}
+	}
+	if d.remoteHost && change.GetUserId() != "" {
+		o.remoteMic = &remoteMicDelivery{live: change.LiveId, guest: change.UserId}
+	}
+	return true
+}
+
 func (o *outbox) enqueue(message *pb.Envelope, sent chan struct{}, invalid <-chan struct{}) {
-	if !o.send(&o.control, delivery{invalid: invalid, message: message, sent: sent}) {
+	o.enqueueControl(delivery{invalid: invalid, message: message, sent: sent})
+}
+
+func (o *outbox) enqueueControl(d delivery) {
+	if !o.send(&o.control, d) {
 		o.obs.IncSlowConsumerDisconnect("control_queue_full")
 		o.cancel(transportLoss{"SLOW_CONSUMER", time.Now()})
 	}

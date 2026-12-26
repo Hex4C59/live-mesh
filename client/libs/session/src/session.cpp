@@ -368,11 +368,13 @@ Event Session::MicReply(Mic m, const std::string& request) {
     return e;
 }
 
-Event Session::MicUpdate(Mic next, bool requested, bool access) {
+Event Session::MicUpdate(Mic next, bool requested, const std::string& access,
+                         const std::string& subscribe_access) {
     if (next.live != view_.live.id || view_.live.phase != "LIVE") return {Kind::Ignored};
     const bool host = IsHost();
     if (requested && !HasViewer(view_, next.user)) throw std::runtime_error("CORRELATION_MISMATCH");
-    if (host ? access || next.user == view_.self : requested || next.user != view_.self)
+    if (host ? !access.empty() || next.user == view_.self
+             : requested || next.user != view_.self || !subscribe_access.empty())
         throw std::runtime_error("CORRELATION_MISMATCH");
     auto prior = mics_.find(next.id);
     if (prior != mics_.end()) {
@@ -386,11 +388,17 @@ Event Session::MicUpdate(Mic next, bool requested, bool access) {
     } else if (!host || (!requested && (next.state != "ACTIVE" || view_.seat.user != next.user))) {
         throw std::runtime_error("CORRELATION_MISMATCH");
     }
-    if (!host && next.state == "ACTIVE" && (!access || !watch_ || watch_->state != "GRANTED"))
+    // Check the current seat only for a fresh grant: a duplicate can arrive after release.
+    if (!subscribe_access.empty() && (next.state != "ACTIVE" || view_.seat.user != next.user))
         throw std::runtime_error("CORRELATION_MISMATCH");
+    if (!host && next.state == "ACTIVE" && (access.empty() || !watch_ || watch_->state != "GRANTED"))
+        throw std::runtime_error("CORRELATION_MISMATCH");
+    // Store only status for correlation. Private values belong to the one outgoing event.
     mics_[next.id] = next;
     Event e{Kind::Mic};
     e.mic = std::move(next);
+    e.mic.access = access;
+    e.mic.subscribe_access = subscribe_access;
     return e;
 }
 
@@ -534,11 +542,11 @@ Event Session::Handle(const Envelope& msg, Time now) {
         if (msg.has_mic_requested()) {
             const auto& q = msg.mic_requested();
             if (q.joined_revision() != joined_) return {Kind::Ignored};
-            return MicUpdate(DescribeMic(q.status()), true, false);
+            return MicUpdate(DescribeMic(q.status()), true);
         }
         const auto& u = msg.mic_updated();
         if (u.joined_revision() != joined_) return {Kind::Ignored};
-        return MicUpdate(DescribeMic(u.status()), false, !u.access().empty());
+        return MicUpdate(DescribeMic(u.status()), false, u.access(), u.subscribe_access());
     }
     if (msg.has_watch_status()) {
         const auto& status = msg.watch_status();

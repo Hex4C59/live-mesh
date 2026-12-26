@@ -202,7 +202,7 @@ func TestMockMicAC12AC13AC14AC19(t *testing.T) {
 					t.Fatal("not held")
 				}
 			default:
-				if len(e) != 1 || e[0].Access == "" || e[0].Result != room.Granted || strings.Contains(e[0].Access, "?") != (format == "query") {
+				if len(e) != 1 || e[0].Access == "" || e[0].SubscribeAccess != "" || e[0].Result != room.Granted || strings.Contains(e[0].Access, "?") != (format == "query") {
 					t.Fatal("no private grant")
 				}
 			}

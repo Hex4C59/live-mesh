@@ -414,6 +414,17 @@ TEST(Signaling, MicAC26) {
     EXPECT_FALSE(valid());
     s->set_state(MIC_ACTIVE);
     EXPECT_TRUE(valid());
+    const auto* field = MicUpdated::descriptor()->FindFieldByName("subscribe_access");
+    ASSERT_NE(field, nullptr);
+    EXPECT_EQ(field->number(), 4);
+    EXPECT_EQ(field->type(), google::protobuf::FieldDescriptor::TYPE_STRING);
+    u->set_subscribe_access("host-only");
+    EXPECT_FALSE(valid()); // one recipient, never both grants
+    u->clear_access();
+    EXPECT_TRUE(valid());
+    s->set_state(MIC_RESERVED);
+    EXPECT_FALSE(valid());
+    s->set_state(MIC_ACTIVE);
     s->clear_application_id();
     EXPECT_FALSE(valid());
     e.mutable_apply_mic()->set_live_id("L1");

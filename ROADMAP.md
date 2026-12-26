@@ -110,7 +110,7 @@ Windows 客户端位于 `client/`（独立 C++20 + CMake + vcpkg 工程），遵
 | C4.5 四宫格与设备控制 | Windows 客户端多路解码、本地预览与远端动态布局、PCM 重采样与混音、独立静音和音量、摄像头开关与设备切换；评估回声消除、降噪和自动增益 | 四席画面与成员对应；切换设备或增减席位时其他路连续播放，无残影、重复放音或设备占用残留 |
 | C4.6 四端联合验收 | 主播与三名嘉宾四开，另接普通观众；双项目记录版本、机器、网络、码率与持续时长 | 实测四端同时发布和接收、抢席、上下麦、撤权、断网恢复和热切换；报告延迟、音画偏移、CPU、内存、线程和句柄变化。无 RTC 时明确拒绝上麦，保留普通观看 |
 
-**C4.2 前必须确认订阅凭据如何交付。** 现行 `MicUpdated.access` 只向获批嘉宾私发 `publish_url` 和 `listen_url`，主播没有独立的订阅凭据。先明确单嘉宾场景下主播如何取得和释放订阅权限，不能转交嘉宾的整份接入信息。C4.4 再扩展到多席位，避免把双端验证推迟到四端阶段。
+**C4.2 前置：主播订阅凭据交付（2026-12-26 已验收）。** [归档变更](openspec/changes/archive/2026-12-26-add-host-rtc-subscription-access/proposal.md)将嘉宾 `MicUpdated.access`（只含 `publish_url`）与主播 `MicUpdated.subscribe_access`（只含 `listen_url`）分开私发，麦位结束或关播一并撤销；现行规格见 [rtc-subscription-access](openspec/specs/rtc-subscription-access/spec.md)，验证记录见[归档记录](openspec/changes/archive/2026-12-26-add-host-rtc-subscription-access/tasks.md)。主播暂离不单独撤票，重进不补发。C4.2 开始前还需确认 AAC `AudioSpecificConfig` 的交付方式，C4.4 再扩展到多席位。
 
 **C4.3 测试条件草案**　以正常局域网为基线，分别注入 1%、5%、10% 丢包和 20～100 ms 抖动。以上是建议的输入条件，不是已达到的性能指标。
 

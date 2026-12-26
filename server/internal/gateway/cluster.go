@@ -769,7 +769,12 @@ func (c *clusterCoordinator) handleDirectMessage(dm cluster.DirectMessage) {
 			x.out.status(&env, nil)
 		}
 	default:
-		if env.EventSeq > 0 {
+		mic := env.GetMicUpdated()
+		if mic.GetSubscribeAccess() != "" && (x.user != c.server.profile.Owner || env.RoomId != c.server.profile.ID ||
+			mic.Access != "" || mic.GetStatus().GetState() != pb.MicState_MIC_ACTIVE || env.EventSeq != 0) {
+			return
+		}
+		if env.EventSeq > 0 || mic != nil {
 			switch x.cursor.Accept(dm.OwnerEpoch, env.EventSeq) {
 			case cluster.EventStaleEpoch, cluster.EventDuplicate:
 				return
@@ -781,7 +786,7 @@ func (c *clusterCoordinator) handleDirectMessage(dm cluster.DirectMessage) {
 				)
 			}
 		}
-		x.out.enqueue(&env, nil, nil)
+		x.out.enqueueControl(delivery{message: &env, remoteHost: x.user == c.server.profile.Owner})
 	}
 }
 

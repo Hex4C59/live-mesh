@@ -319,7 +319,9 @@ DecodeResult DecodeSession(const std::string& data) {
         if (response->has_mic_updated()) {
             const auto& u = response->mic_updated();
             if (!u.joined_revision() || !ValidMic(u.status()) ||
-                (!u.access().empty() && u.status().state() != client::v1::MIC_ACTIVE))
+                (!u.access().empty() && !u.subscribe_access().empty()) ||
+                ((!u.access().empty() || !u.subscribe_access().empty()) &&
+                 u.status().state() != client::v1::MIC_ACTIVE))
                 return DecodeError::InvalidEnvelope;
         }
         if (response->has_mic_requested()) {

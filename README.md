@@ -246,7 +246,7 @@ cmake --build client/build
 ctest --test-dir client/build --no-tests=error --output-on-failure
 ```
 
-[`client/CMakeLists.txt`](client/CMakeLists.txt) 首次配置从 `VCPKG_ROOT` 选择工具链。宿主工具和目标库默认都用 `x64-mingw-dynamic`。当前 CTest 共 133 项，覆盖构建冒烟、RTP 头与 H.264/AAC RTP 分包组帧、信令、会话、房间、开关播、观看授权、麦位、互动、C2 本机预览、C3 单路推拉流和 C1×C3 桥接测试。客户端的 WebSocket 传输使用系统 WinHTTP。目录索引见 [AGENTS.md](AGENTS.md)。
+[`client/CMakeLists.txt`](client/CMakeLists.txt) 首次配置从 `VCPKG_ROOT` 选择工具链。宿主工具和目标库默认都用 `x64-mingw-dynamic`。当前 CTest 共 136 项，覆盖构建冒烟、RTP 头与 H.264/AAC RTP 分包组帧、信令、会话、房间、开关播、观看授权、麦位与主播订阅私发、互动、C2 本机预览、C3 单路推拉流和 C1×C3 桥接测试。客户端的 WebSocket 传输使用系统 WinHTTP。目录索引见 [AGENTS.md](AGENTS.md)。
 
 ## 本机会话演示
 
@@ -278,7 +278,8 @@ if ($LASTEXITCODE) { throw '后台构建失败' }
 - 发布：`Publish` 由适配器生成 32 字节随机票据并登记到 StreamRelay（15 分钟有效），仅向主播私发 `PublishAccess.access`（`rtmp://.../live/<live_id>?token=...`），此时场次仍为 `PREPARING`；客户端推流产生视频配置与 IDR 后，适配器轮询到 `ready=true` 才发 `Ready` 进入 `LIVE`（默认 5 秒超时或上游失败发 `PublishDenied` 结束本场）。
 - 观看：`RequestWatch` / `RenewWatch` 生成 10 分钟有效的 `watch` 票据并私发带票据的 HTTP-FLV URL；换发时先签发新票据再撤销旧票据。
 - 撤权：`RevokeWatch` 撤销单个观看票据，仅断开目标观众；关播派发单个 `RevokeLive`，撤销本场发布票据与全部观看票据并由 StreamRelay 主动断开对应连接，按上游结果回 `Revoked` / `RevokeDenied`。批次内票据逐张尝试，单张失败不跳过其余；未全部确认回报 `RevokeDenied` 并在内存保留失败票据的待重试记录，由适配器按固定间隔（默认 1 秒）在票据有效期内重试，成功或到期后移除，重试不改变已记录的操作结果。重复撤权会连同待重试票据一起重试，未确认前仍回报 `RevokeDenied`；待重试记录不持久化，进程重启后未撤销票据依赖自身 TTL 过期。客户端 HTTP-FLV 播放器收到 `401`/`403` 时停止自动重连并输出 `PLAY_AUTH_FAILED`。
-- 边界：未配置 `--rtc-url` 时 RTC 麦位仍不支持（`MicDenied`）；配置 `--rtc-url rtc://127.0.0.1:<rtc-port>`（或 `LIVEMESH_RTC_URL`）并具备控制面后，`streamrelay` 适配器为获批麦位签发 `rtc_publish` / `rtc_listen` 两枚票据并通过 `MicUpdated.access` 私发 `{"publish_url":"...","listen_url":"..."}`，下麦与关播由上游按票据撤权（见[正式规格](openspec/specs/streamrelay-rtc-mic/spec.md)与[验收记录](openspec/changes/archive/2026-12-25-add-streamrelay-rtc-mic/tasks.md)）。未提供 `--media-control-url`/`--media-control-token` 时，`streamrelay` 适配器保留原有的无鉴权隔离单路行为；`mock` 适配器行为不变。终端输出中私发授权显示 `ACCESS_GRANTED`，`PUBLISH_STARTED`/`PLAY_STARTED`/`MEDIA_*_START` 输出不含查询参数的脱敏 URL，票据与控制令牌不进入日志。
+- RTC 麦位：未配置 `--rtc-url` 时不支持（`MicDenied`）；配置 `--rtc-url rtc://127.0.0.1:<rtc-port>`（或 `LIVEMESH_RTC_URL`）并具备控制面后，`streamrelay` 适配器为同一麦位登记两枚独立票据。按 [C4.2 前置规格](openspec/specs/rtc-subscription-access/spec.md)，确认 `ACTIVE` 后只有获批嘉宾收到 `MicUpdated.access`（`{"publish_url":"..."}`），只有主播收到 `MicUpdated.subscribe_access`（`{"listen_url":"..."}`）。普通观众只能看到公开席位。下麦或关播撤销两票；主播暂离取消未投递订阅，已发票据不单独撤销，最迟自签发起 15 分钟过期。主播回房只收到席位与管理状态，不自动恢复订阅。
+- 升级：Protobuf v1 新增字段 4，原字段 3 的真实 RTC JSON 不再含 `listen_url`。使用同批构建的后台和客户端，旧版双 URL 取值方式不再适用；StreamRelay 接口与数据库不变。Windows 客户端目前只交付 RTC 授权事件，不自动收发 RTC 音视频。未提供控制参数时保留无鉴权隔离单路行为；`mock` 仍只给嘉宾模拟接入。终端输出的单路媒体 URL 不含查询参数，RTC 接入、票据与控制令牌不进入日志。
 
 **终端二 · Windows 客户端**　完成上面的 CMake 构建后，输入和 A 相同的测试值。
 

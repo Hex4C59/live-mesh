@@ -333,14 +333,14 @@ func (s *state) decideMicAsync(c command) {
 						Revision:      watchRev,
 					}
 					st.dispatchMedia(q.job)
-					st.notifyMic(q, q.user, "")
+					st.notifyMic(q, q.user, nil)
 				} else if rec.State == controlstore.MicEnded {
 					delete(st.micByUser, q.user)
 					q.phase = pb.MicState_MIC_ENDED
 					q.reason = rec.Reason
 					q.deadline = time.Time{}
 					q.revision = rec.Revision
-					st.notifyMic(q, q.user, "")
+					st.notifyMic(q, q.user, nil)
 				}
 			}
 			if q != nil {
@@ -403,6 +403,7 @@ func (s *state) leaveMicAsync(c command) {
 				if st.seat == q {
 					st.seat = nil
 					st.invalidate(q.user, speaking)
+					st.invalidate(st.profile.Owner, speaking)
 					if out.resp.SeatChanged && st.live.current.GetPhase() == pb.LivePhase_LIVE {
 						st.announceSeatAt(out.resp.SeatRevision)
 					}
@@ -416,7 +417,7 @@ func (s *state) leaveMicAsync(c command) {
 				q.phase, q.reason, q.deadline, q.revision = pb.MicState_MIC_ENDED, rec.Reason, time.Time{}, rec.Revision
 				for _, recipient := range []string{st.profile.Owner, q.user} {
 					if recipient != p.User {
-						st.notifyMic(q, recipient, "")
+						st.notifyMic(q, recipient, nil)
 					}
 				}
 			}
@@ -439,13 +440,25 @@ func (s *state) recheckMic(q *micApplication) string {
 	return ""
 }
 
-func (s *state) notifyMic(q *micApplication, recipient, access string) {
+func (s *state) notifyMic(q *micApplication, recipient string, grant *MediaEvent) {
 	m, ok := s.members[recipient]
-	if !ok || m.peer.Notify == nil || recipient != s.profile.Owner && m.joined != q.joined {
+	if !ok || m.peer.Notify == nil {
 		return
 	}
-	u := Update{Updated: &pb.MicUpdated{JoinedRevision: m.joined, Status: q.status(), Access: access}}
-	if access != "" {
+	host := recipient == s.profile.Owner
+	if !host && (recipient != q.user || m.joined != q.joined) {
+		return
+	}
+	msg := &pb.MicUpdated{JoinedRevision: m.joined, Status: q.status()}
+	if grant != nil && q.phase == pb.MicState_MIC_ACTIVE {
+		if host {
+			msg.SubscribeAccess = grant.SubscribeAccess
+		} else {
+			msg.Access = grant.Access
+		}
+	}
+	u := Update{Updated: msg}
+	if msg.Access != "" || msg.SubscribeAccess != "" {
 		u.Invalid = s.delivery(recipient, speaking)
 	}
 	m.peer.Notify(u)
@@ -460,6 +473,7 @@ func (s *state) endMic(q *micApplication, reason, caller string, persist bool) {
 	if s.seat == q {
 		s.seat = nil
 		s.invalidate(q.user, speaking)
+		s.invalidate(s.profile.Owner, speaking)
 		if q.phase == pb.MicState_MIC_ACTIVE && s.live.current.GetPhase() == pb.LivePhase_LIVE {
 			s.announceSeat()
 		}
@@ -471,7 +485,7 @@ func (s *state) endMic(q *micApplication, reason, caller string, persist bool) {
 	q.revision++
 	for _, recipient := range []string{s.profile.Owner, q.user} {
 		if recipient != caller {
-			s.notifyMic(q, recipient, "")
+			s.notifyMic(q, recipient, nil)
 		}
 	}
 	if !persist {
@@ -599,7 +613,6 @@ func (s *state) consumeMic(e MediaEvent) {
 	if s.recheckMic(q) != "" {
 		return
 	}
-	access := e.Access
 	s.enqueueTx(txTask{
 		priority: priorityNormal,
 		prepare: func(st *state) (func(context.Context) any, bool) {
@@ -630,9 +643,16 @@ func (s *state) consumeMic(e MediaEvent) {
 			q.phase = pb.MicState_MIC_ACTIVE
 			q.deadline = time.Time{}
 			q.revision = out.resp.Mic.Revision
-			st.notifyMic(q, q.user, access)
-			st.notifyMic(q, st.profile.Owner, "")
+			st.notifyMic(q, q.user, &e)
+			if e.SubscribeAccess == "" {
+				// Keep the existing status-only notification order for mock media.
+				st.notifyMic(q, st.profile.Owner, nil)
+			}
 			st.announceSeatAt(out.resp.SeatRevision)
+			if e.SubscribeAccess != "" {
+				// The host validates the subscriber grant against its public seat view.
+				st.notifyMic(q, st.profile.Owner, &e)
+			}
 		},
 	})
 }

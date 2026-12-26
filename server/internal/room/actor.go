@@ -472,7 +472,7 @@ func (s *state) finishSyncRoomCommand(c command, r Result, before uint64) {
 	if joined {
 		s.applyWatch(s.members[c.peer.User])
 		if c.peer.User == s.profile.Owner && s.seat != nil && s.seat.phase == pb.MicState_MIC_ACTIVE {
-			s.notifyMic(s.seat, s.profile.Owner, "")
+			s.notifyMic(s.seat, s.profile.Owner, nil)
 		}
 	}
 	if c.done != nil {
